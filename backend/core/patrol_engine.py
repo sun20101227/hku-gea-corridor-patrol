@@ -220,6 +220,12 @@ FULL_FRAME_POLYGON: tuple[tuple[float, float], ...] = ((0.0, 0.0), (1.0, 0.0), (
 POSE_MATCH_YAW_TOL = 90
 POSE_MATCH_PITCH_TOL = 90
 
+# Repeat dumping (occupied -> cleared -> occupied) on a real camera: "cleared"
+# needs this many clear checks spanning at least this long, so a flickering
+# low-confidence detection does not count as clear-then-dumped-again.
+REDUMP_CLEAR_MIN_CHECKS = 3
+REDUMP_CLEAR_MIN_SEC = 60.0
+
 
 def _effective_zone(spot: Any) -> tuple[float, float, float, float]:
     """Inspection polygon for a spot: always the full frame."""
@@ -467,6 +473,8 @@ class PatrolEngine:
         self._spot_currently_occupied: dict[str, bool] = {}
         self._spot_cleared_after_occupied: dict[str, bool] = {}
         self._spot_cleared_grace_until: dict[str, float] = {}
+        # spot -> (monotonic time the spot first looked clear, clear checks since)
+        self._spot_clear_since: dict[str, tuple[float, int]] = {}
         self._spot_needs_round_increment: set[str] = set()
         self._last_round_counted_at: dict[str, float] = {}
         self._last_recognized_spot_id: str | None = None
@@ -1441,13 +1449,29 @@ class PatrolEngine:
             was_occ = self._spot_currently_occupied.get(matched.id, False)
             grace_until = self._spot_cleared_grace_until.get(matched.id, 0.0)
             redump_inc, new_redump, new_repeat = False, matched.redump_count, matched.repeat_dumping
+            # On a real camera one missed detection must not count as "cleared":
+            # the spot has to look clear on several checks spanning a minute.
+            # (Simulator scenes switch instantly, so one clear frame is enough there.)
+            real = not self.camera.is_simulated
+            min_checks = REDUMP_CLEAR_MIN_CHECKS if real else 1
+            min_sec = REDUMP_CLEAR_MIN_SEC if real else 0.0
             if not now_occupied:
                 # Genuine observed CLEAR frame cancels any post-mark_cleared grace window
                 self._spot_cleared_grace_until[matched.id] = 0.0
                 if was_occ:
                     self._spot_currently_occupied[matched.id] = False
-                    self._spot_cleared_after_occupied[matched.id] = True
-            elif not was_occ and now_occupied:
+                    self._spot_clear_since[matched.id] = (now_mono, 0)
+                since = self._spot_clear_since.get(matched.id)
+                if since is not None:
+                    started, checks = since[0], since[1] + 1
+                    self._spot_clear_since[matched.id] = (started, checks)
+                    if checks >= min_checks and (now_mono - started) >= min_sec:
+                        self._spot_cleared_after_occupied[matched.id] = True
+                        self._spot_clear_since.pop(matched.id, None)
+            elif now_occupied:
+                # Occupied again before the clear was confirmed: same pile, no redump.
+                self._spot_clear_since.pop(matched.id, None)
+            if not was_occ and now_occupied:
                 self._spot_currently_occupied[matched.id] = True
                 if now_mono < grace_until:
                     # Item still physically in frame right after mark_cleared -> do not misfire redump

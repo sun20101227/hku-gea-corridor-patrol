@@ -962,7 +962,8 @@ export function App() {
         return;
       }
 
-      if (key === 'n') {
+      // Manual round advance is a demo aid; on real hardware rounds only advance on a real revisit.
+      if (key === 'n' && data.connection !== 'live_hardware') {
         event.preventDefault();
         void handleAdvanceRound();
         return;

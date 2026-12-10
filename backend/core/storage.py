@@ -19,6 +19,7 @@ import re
 import shutil
 import sqlite3
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -37,6 +38,9 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Constants (OpenSpec V3: openspec/changes/flammable-patrol-v3/proposal.md)
 # ---------------------------------------------------------------------------
+
+# See _SpotLogTracker.last_alert_mono.
+INCIDENT_REOPEN_SEC = 120.0
 
 ALERT_STATES: frozenset[str] = frozenset(
     {"BLOCKED", "DETECTED", "UNKNOWN_OBJ", "UNREADABLE", "UNKNOWN_SPOT", "MISALIGNED"}
@@ -402,6 +406,11 @@ class _SpotLogTracker:
     consecutive_alert_checks: int = 0
     checks_since_last_csv: int = 0
     active_incident_id: str | None = None
+    # monotonic time of the last alert check: a BLOCKED -> CLEAR -> BLOCKED flicker
+    # (low-confidence detections, patrol revisits) within INCIDENT_REOPEN_SEC
+    # continues the same incident instead of logging a new one every few seconds.
+    last_alert_mono: float = 0.0
+    active_priority: str = "NONE"
 
 
 # ---------------------------------------------------------------------------
@@ -1360,7 +1369,18 @@ class StorageManager:
             created_incident: IncidentRecord | None = None
 
             if now_in_alert:
-                is_transition = state != prev_state
+                mono = time.monotonic()
+                recently_alerting = (
+                    tracker.active_incident_id is not None
+                    and (mono - tracker.last_alert_mono) < INCIDENT_REOPEN_SEC
+                )
+                tracker.last_alert_mono = mono
+                # Within the cooldown only a higher priority than the open incident's
+                # opens a new one (UNREADABLE <-> BLOCKED flips stay one incident).
+                is_transition = state != prev_state and not (
+                    recently_alerting
+                    and PRIORITY_RANK.get(priority, 0) <= PRIORITY_RANK.get(tracker.active_priority, 0)
+                )
                 is_escalation = (
                     state == prev_state
                     and PRIORITY_RANK.get(priority, 0) > PRIORITY_RANK.get(prev_priority, 0)
@@ -1381,7 +1401,7 @@ class StorageManager:
                         frame_bgr=frame_bgr,
                         is_simulated=sim_flag,
                     )
-                    tracker.active_incident_id = created_incident.id
+                    tracker.active_incident_id, tracker.active_priority = created_incident.id, priority
                     if write_csv:
                         snap_name = (
                             created_incident.snapshot_url.rsplit("/", 1)[-1]
@@ -1432,7 +1452,7 @@ class StorageManager:
                             frame_bgr=frame_bgr,
                             is_simulated=sim_flag,
                         )
-                        tracker.active_incident_id = created_incident.id
+                        tracker.active_incident_id, tracker.active_priority = created_incident.id, priority
                         tracker.checks_since_last_csv = 0
             else:
                 if prev_in_alert and state == "CLEAR" and write_csv:
@@ -1724,6 +1744,17 @@ class StorageManager:
             if rows:
                 results: list[WeeklyHotspot] = []
                 for row in rows:
+                    if bool(row["is_simulated"]) and not self._simulated:
+                        # Demo seed rows (written by an earlier simulation run) never
+                        # show on real hardware: report the spot as having no data.
+                        results.append(
+                            WeeklyHotspot(
+                                spot_id=str(row["spot_id"]), spot_name=str(row["spot_name"]),
+                                floor=str(row["floor"]), total_blocks=0, ebike_blocks=0,
+                                avg_duration_min=0.0, daily_counts=[0] * 7, is_simulated=False,
+                            )
+                        )
+                        continue
                     try:
                         counts = [int(v) for v in json.loads(row["daily_counts_json"])]
                     except Exception:
