@@ -1381,9 +1381,13 @@ class StorageManager:
                     recently_alerting
                     and PRIORITY_RANK.get(priority, 0) <= PRIORITY_RANK.get(tracker.active_priority, 0)
                 )
+                # P2 -> P1 flips (top item's class wobbling) are not an escalation
+                # unless they exceed what the open incident already recorded.
+                baseline_priority = tracker.active_priority if recently_alerting else prev_priority
                 is_escalation = (
                     state == prev_state
                     and PRIORITY_RANK.get(priority, 0) > PRIORITY_RANK.get(prev_priority, 0)
+                    and PRIORITY_RANK.get(priority, 0) > PRIORITY_RANK.get(baseline_priority, 0)
                 )
 
                 if is_transition or is_escalation:
@@ -1475,7 +1479,8 @@ class StorageManager:
                 if state != "CHECKING":
                     tracker.consecutive_alert_checks = 0
                     tracker.checks_since_last_csv = 0
-                    tracker.active_incident_id = None
+                    # Keep active_incident_id: an alert again within INCIDENT_REOPEN_SEC
+                    # continues it (last_alert_mono expires it after that).
 
             tracker.last_state = state
             tracker.last_priority = priority

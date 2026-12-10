@@ -1534,3 +1534,26 @@ class TestPoseSpotRecognition(unittest.TestCase):
         self.assertIsNone(self._engine(self._pose(1800, 2048))._spot_from_pose(presets))
         self.assertIsNone(self._engine(self._pose(2048, 2048, moving=True))._spot_from_pose(presets))
         self.assertIsNone(self._engine(self._pose(2048, 2048, simulated=True))._spot_from_pose(presets))
+
+
+class TestIncidentFlickerDedup(unittest.TestCase):
+    """Real-camera flicker (seen on the Pi): BLOCKED/CLEAR/UNREADABLE and P1/P2 flips
+    every few seconds must not log a new incident each time."""
+
+    def test_flicker_within_cooldown_is_one_incident(self) -> None:
+        from backend.core.storage import StorageManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sm = StorageManager(data_dir=Path(tmp) / "data", simulated=False)
+            seq = [
+                ("BLOCKED", "P1_FLAMMABLE"), ("CLEAR", "NONE"), ("BLOCKED", "P1_FLAMMABLE"),
+                ("BLOCKED", "P2_OBSTACLE"), ("BLOCKED", "P1_FLAMMABLE"), ("UNREADABLE", "P3_REVIEW"),
+                ("BLOCKED", "P1_FLAMMABLE"), ("CLEAR", "NONE"), ("BLOCKED", "P1_FLAMMABLE"),
+            ]
+            created = [
+                sm.record_inspection(spot_id="B", spot_name="b", state=st, priority=pr, label="x",
+                                     occupancy_ratio=0.2, streak=1)
+                for st, pr in seq
+            ]
+            self.assertEqual(sum(c is not None for c in created), 1)
+            sm.close()
