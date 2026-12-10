@@ -113,6 +113,15 @@ export interface CleanupItemCardProps {
   onGotoSpot: (spotId: string) => Promise<unknown> | void;
 }
 
+function formatAgo(sec: number, lang: 'zh' | 'en'): string {
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return lang === 'zh' ? `${s} 秒` : `${s}s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return lang === 'zh' ? `${m} 分钟` : `${m} min`;
+  const h = Math.floor(m / 60);
+  return lang === 'zh' ? `${h} 小时${m % 60 ? ` ${m % 60} 分` : ''}` : `${h} h${m % 60 ? ` ${m % 60} min` : ''}`;
+}
+
 export const CleanupItemCard = memo(function CleanupItemCard({
   item, displayRank, isActiveSpot = false, onCleanupAction, onGotoSpot,
 }: CleanupItemCardProps) {
@@ -502,6 +511,26 @@ export const CleanupItemCard = memo(function CleanupItemCard({
           <span className="num-mono">{fullClock}</span>
         </span>
       </div>
+
+      {/* ROW 2b: where it is + when it was last seen / next auto-recheck */}
+      {item.location && (
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-[28px] text-[11px] text-[var(--text-muted)]">
+          <span title={t(`云台朝向 水平 ${item.location.yaw_deg}°，俯仰 ${item.location.pitch_deg}°`, `Gimbal yaw ${item.location.yaw_deg}°, pitch ${item.location.pitch_deg}°`)}>
+            {t('位置：', 'At: ')}
+            {item.location.spot_id} · {t(item.location.where_zh, item.location.where_en)} · {t('云台', 'gimbal')}{' '}
+            <span className="num-mono">{item.location.yaw_deg > 0 ? '+' : ''}{item.location.yaw_deg}°</span>
+          </span>
+          {isActive && typeof item.seen_ago_sec === 'number' && (
+            <span className="num-mono">
+              {t(`${formatAgo(item.seen_ago_sec, 'zh')}前看到`, `seen ${formatAgo(item.seen_ago_sec, 'en')} ago`)}
+              {typeof item.recheck_in_sec === 'number' &&
+                (item.recheck_in_sec > 0
+                  ? t(` · ${formatAgo(item.recheck_in_sec, 'zh')}后自动复查`, ` · recheck in ${formatAgo(item.recheck_in_sec, 'en')}`)
+                  : t(' · 等待复查', ' · recheck due'))}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* ROW 3: 1 Quiet Primary + 3 Ghost Hairline Actions (h-7 / 28px) + Evidence/Formula Trigger */}
       <div className="mt-2 flex items-center gap-1 pl-[28px]">

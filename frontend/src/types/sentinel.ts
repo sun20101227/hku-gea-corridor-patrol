@@ -102,6 +102,21 @@ export interface CleanupItem {
   person_snapshot_url?: string | null;
   /** Dwell time class: transient (just put down) / lingering / long_term (dumping). */
   persistence?: { key: 'transient' | 'lingering' | 'long_term'; zh: string; en: string; dwell_min: number } | null;
+  /** Where the item was last seen: spot, gimbal pose and box in that frame. */
+  location?: {
+    spot_id: string;
+    yaw: number;
+    pitch: number;
+    yaw_deg: number;
+    pitch_deg: number;
+    bbox: number[];
+    where_zh: string;
+    where_en: string;
+  };
+  last_seen?: string;
+  seen_ago_sec?: number;
+  /** Seconds until the automatic recheck (null = recheck off). */
+  recheck_in_sec?: number | null;
   /** Danger level 0..4 of this item (after the transient cap and overdue escalation). */
   danger_level?: number;
   /** Handling deadline for its level (ISO), and whether it has passed while pending. */
@@ -320,7 +335,27 @@ export interface AreaScanStop {
   score: number;
 }
 
+export interface RecheckStatus {
+  after_sec: number;
+  active: boolean;
+  spot_id: string | null;
+  last: { spot_id: string; result: 'removed' | 'still_there' | 'partly_removed' | 'failed'; at: string } | null;
+  webhook_set: boolean;
+  webhook_host: string | null;
+  webhook_error: string | null;
+}
+
+export interface OperatorMessage {
+  id: number;
+  at: string;
+  kind: 'still_there' | 'removed' | 'recheck_failed' | 'test' | string;
+  text_zh: string;
+  text_en: string;
+  spot_id?: string;
+}
+
 export interface AreaScanStatus {
+  stopping?: boolean;
   running: boolean;
   done: number;
   total: number;
@@ -337,6 +372,9 @@ export interface SentinelState {
   live_detection?: LiveDetectionStatus;
   /** 360° area scan progress / result. */
   area_scan?: AreaScanStatus;
+  recheck?: RecheckStatus;
+  /** Newest first: recheck results and other operator messages. */
+  notifications?: OperatorMessage[];
   mode: SystemMode;
   patrol_running: boolean;
   active_spot_id: string;

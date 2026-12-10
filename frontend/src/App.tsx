@@ -9,6 +9,7 @@ import {
   useState,
   type MouseEvent,
 } from 'react';
+import { JOG_STEP } from './components/gimbal/gimbalMath';
 import { flushSync } from 'react-dom';
 import {
   AlertCircle,
@@ -1251,6 +1252,30 @@ export function App() {
     [actions, reportActionFailure]
   );
 
+  // Keyboard gimbal jog: WASD / arrow keys (Shift = 3x step). Held keys repeat, but a
+  // new step is only sent once the previous one answered (and at most every 120 ms).
+  const jogInFlightRef = useRef(false);
+  const lastJogAtRef = useRef(0);
+  const keyboardJog = useCallback(
+    (dy: number, dp: number) => {
+      const snap = latestRef.current;
+      if (snap.isWriteLocked) {
+        openSignIn(
+          snap.locale === 'zh' ? '请先登录管理员账号再用键盘控制云台' : 'Sign in as admin to steer the gimbal with the keyboard'
+        );
+        return;
+      }
+      const now = performance.now();
+      if (jogInFlightRef.current || now - lastJogAtRef.current < 120) return;
+      jogInFlightRef.current = true;
+      lastJogAtRef.current = now;
+      void handleJogGimbal(dy, dp).finally(() => {
+        jogInFlightRef.current = false;
+      });
+    },
+    [handleJogGimbal, openSignIn]
+  );
+
   // Global keyboard shortcuts (mounted ONCE; reads latestRef so 5-20Hz telemetry never rebinds):
   // Space -> patrol toggle (never hijacks focused controls), N -> +1 round (sim), R -> capture baseline,
   // G -> toggle side-by-side Live Gimbal Aim Studio, M -> mute chime, P -> stage mode, L -> language,
@@ -1294,6 +1319,31 @@ export function App() {
       }
 
       const key = event.key.toLowerCase();
+
+      // WASD / arrows steer the gimbal (not while a slider, select, radio or tab has focus:
+      // arrows belong to that control there).
+      const JOG_KEYS: Record<string, [number, number]> = {
+        arrowleft: [-1, 0], a: [-1, 0],
+        arrowright: [1, 0], d: [1, 0],
+        arrowup: [0, 1], w: [0, 1],
+        arrowdown: [0, -1], s: [0, -1],
+      };
+      const jog = JOG_KEYS[key];
+      if (jog) {
+        const el = event.target as HTMLElement | null;
+        const role = el?.getAttribute?.('role') ?? '';
+        const ownsArrows =
+          el instanceof HTMLSelectElement ||
+          (el instanceof HTMLInputElement && el.type === 'range') ||
+          ['slider', 'radio', 'tab', 'listbox', 'option', 'menuitem', 'spinbutton'].includes(role);
+        if (!(key.startsWith('arrow') && ownsArrows)) {
+          event.preventDefault();
+          const step = JOG_STEP * (event.shiftKey ? 3 : 1);
+          keyboardJog(jog[0] * step, jog[1] * step);
+          return;
+        }
+      }
+
       if (key === 'g') {
         event.preventDefault();
         handleToggleGimbalAim();
@@ -1359,6 +1409,7 @@ export function App() {
     handleTogglePatrol,
     handleToggleProjector,
     handleToggleSoundMuted,
+    keyboardJog,
     pushToast,
     toggleLocale,
   ]);

@@ -527,6 +527,9 @@ function GimbalAimSidebarInner({
             ±{JOG_STEP}
           </span>
         </div>
+        <div className="pt-1.5 text-center text-[10.5px] text-[var(--text-muted)]">
+          {t('键盘：W A S D 或 ↑ ← ↓ → 转动云台，按住 Shift 大步（×3）', 'Keyboard: W A S D or arrow keys steer, hold Shift for 3× steps')}
+        </div>
       </div>
     </section>
   );

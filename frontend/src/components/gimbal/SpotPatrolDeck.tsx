@@ -36,6 +36,7 @@ import { Collapsible, SegmentedControl, type SegmentedOption } from '../ui';
 import { VisionThresholdsPanel } from './EngineeringDrawer';
 import { SpotManager } from './SpotManager';
 import { AreaScanPanel } from './AreaScanPanel';
+import { RecheckPanel } from './RecheckPanel';
 import {
   findNextScheduleIndex,
   getDefaultArucoId,
@@ -806,6 +807,7 @@ export function SpotPatrolDeck({
 
       {/* 360° scan -> auto spots, and the live model picker */}
       <AreaScanPanel scan={data.area_scan} spotCount={presets.length} />
+      <RecheckPanel recheck={data.recheck} messages={data.notifications ?? []} />
 
       {/* Add / remove patrol spots (1..5) */}
       <SpotManager

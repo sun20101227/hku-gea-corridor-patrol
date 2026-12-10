@@ -424,6 +424,15 @@ export function postSelectModel(file: string): Promise<{ ok: boolean; active: st
   return requestJson('/api/models/select', { method: 'POST', body: { file }, timeoutMs: 90_000 });
 }
 
+/** Auto-recheck interval (0 = off) and optional group-bot webhook (admin). */
+export function postRecheckConfig(cfg: { after_sec?: number; webhook_url?: string }): Promise<{ ok: boolean }> {
+  return requestJson('/api/recheck', { method: 'POST', body: cfg });
+}
+
+export function postTestNotification(): Promise<{ ok: boolean }> {
+  return requestJson('/api/notify/test', { method: 'POST' });
+}
+
 /** 360° scan: sweep the gimbal and auto-add spots where flammables pile up (admin). */
 export function postStartScan(yawStepDeg = 30): Promise<{ ok: boolean; total: number }> {
   return requestJson('/api/scan/start', { method: 'POST', body: { yaw_step_deg: yawStepDeg, add_spots: true } });

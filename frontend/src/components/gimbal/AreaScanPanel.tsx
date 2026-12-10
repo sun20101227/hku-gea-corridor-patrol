@@ -60,6 +60,7 @@ export function AreaScanPanel({ scan, spotCount }: { scan?: AreaScanStatus; spot
   const [active, setActive] = useState('');
   const [npuUrl, setNpuUrl] = useState<string | null>(null);
   const [switching, setSwitching] = useState<string | null>(null);
+  const [stopClicked, setStopClicked] = useState(false);
 
   const refreshModels = useCallback(async () => {
     try {
@@ -77,6 +78,10 @@ export function AreaScanPanel({ scan, spotCount }: { scan?: AreaScanStatus; spot
   }, [refreshModels]);
 
   const running = Boolean(scan?.running);
+  const stopping = running && (stopClicked || Boolean(scan?.stopping));
+  useEffect(() => {
+    if (!running) setStopClicked(false);
+  }, [running]);
 
   const startScan = async () => {
     if (isWriteLocked) return openSignIn();
@@ -89,10 +94,13 @@ export function AreaScanPanel({ scan, spotCount }: { scan?: AreaScanStatus; spot
   };
 
   const stopScan = async () => {
+    if (isWriteLocked) return openSignIn();
+    setStopClicked(true);
     try {
       await postStopScan();
     } catch (err) {
       setError(errText(err));
+      setStopClicked(false);
     }
   };
 
@@ -149,10 +157,11 @@ export function AreaScanPanel({ scan, spotCount }: { scan?: AreaScanStatus; spot
             <button
               type="button"
               onClick={() => void stopScan()}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#FF3B30] px-3 py-1.5 text-[12px] font-semibold text-white"
+              disabled={stopping}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#FF3B30] px-3 py-1.5 text-[12px] font-semibold text-white disabled:opacity-60"
             >
               <Square className="h-3.5 w-3.5" />
-              {t('停止', 'Stop')}
+              {stopping ? t('正在停止…', 'Stopping…') : t('停止', 'Stop')}
             </button>
           ) : (
             <button
@@ -217,6 +226,26 @@ export function AreaScanPanel({ scan, spotCount }: { scan?: AreaScanStatus; spot
       )}
 
       {error && <div className="text-[11.5px] text-[#FF3B30]">{error}</div>}
+
+      {/* Always-visible bar while scanning, wherever the page is scrolled */}
+      {running && scan && (
+        <div className="fixed bottom-5 left-1/2 z-[950] flex -translate-x-1/2 items-center gap-3 rounded-full bg-[#1C1C1E] px-4 py-2 text-[12.5px] text-white shadow-2xl">
+          <Radar className="h-4 w-4 animate-pulse" />
+          <span className="tabular-nums">
+            {stopping
+              ? t('正在停止扫描…', 'Stopping the scan…')
+              : t(`360° 扫描中 ${scan.done}/${scan.total} · 巡查已暂停`, `360° scan ${scan.done}/${scan.total} · patrol paused`)}
+          </span>
+          <button
+            type="button"
+            onClick={() => void stopScan()}
+            disabled={stopping}
+            className="rounded-full bg-[#FF3B30] px-3 py-1 text-[12px] font-semibold disabled:opacity-60"
+          >
+            {t('停止', 'Stop')}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
