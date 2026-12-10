@@ -603,14 +603,23 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         application = create_app(settings=settings)
         listen_sock = _low_latency_listen_socket(settings.host, settings.port)
+        # Open MJPEG streams and telemetry sockets never close on their own, so a
+        # graceful shutdown would wait forever (seen on the Pi: a restart hung in
+        # "Waiting for connections to close"). Give them 3 s, then exit.
         if listen_sock is not None:
-            uvicorn.run(application, fd=listen_sock.fileno(), log_level=args.log_level)
+            uvicorn.run(
+                application,
+                fd=listen_sock.fileno(),
+                log_level=args.log_level,
+                timeout_graceful_shutdown=3,
+            )
         else:
             uvicorn.run(
                 application,
                 host=settings.host,
                 port=settings.port,
                 log_level=args.log_level,
+                timeout_graceful_shutdown=3,
             )
 
     return 0
