@@ -730,6 +730,7 @@ export function useSentinel(): SentinelController {
   const probeTimerRef = useRef<number | null>(null);
   const probeAttemptRef = useRef(0);
   const probingRef = useRef(false);
+  const probeStartedAtRef = useRef(0);
   const disposedRef = useRef(false);
   const optimisticRef = useRef<PendingOptimisticOverrides>({});
   const tokenSeqRef = useRef(0);
@@ -823,6 +824,7 @@ export function useSentinel(): SentinelController {
   }, [clearOptimisticOverrides, commitStateWithSharing, ensureSimulator]);
 
   const scheduleNextProbeRef = useRef<() => void>(() => {});
+  const probeBackendRef = useRef<() => Promise<void>>(async () => {});
 
   const handleBackendLost = useCallback(() => {
     if (!backendSeenRef.current) {
@@ -882,10 +884,13 @@ export function useSentinel(): SentinelController {
   );
 
   const probeBackend = useCallback(async () => {
-    if (disposedRef.current || backendConnectedRef.current || probingRef.current) {
+    // A probe frozen by background-tab timer throttling must not block new ones.
+    const stuck = probingRef.current && Date.now() - probeStartedAtRef.current > 10000;
+    if (disposedRef.current || backendConnectedRef.current || (probingRef.current && !stuck)) {
       return;
     }
     probingRef.current = true;
+    probeStartedAtRef.current = Date.now();
     try {
       const remoteState = await fetchStatus(STATUS_PROBE_TIMEOUT_MS);
       if (!disposedRef.current) {
@@ -905,6 +910,7 @@ export function useSentinel(): SentinelController {
   }, [enterBackendMode, handleBackendLost]);
 
   useEffect(() => {
+    probeBackendRef.current = probeBackend;
     scheduleNextProbeRef.current = () => {
       if (disposedRef.current || backendConnectedRef.current) {
         return;
@@ -928,7 +934,7 @@ export function useSentinel(): SentinelController {
     void probeBackend();
 
     const handleVisibility = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState === 'hidden') return;
       // A throttled background tab can come back with a dead socket that never
       // reported a disconnect: treat it as lost and reconnect right away.
       if (backendConnectedRef.current && socketRef.current && !socketRef.current.isConnected()) {
@@ -940,11 +946,19 @@ export function useSentinel(): SentinelController {
         void probeBackend();
       }
     };
+    // A window behind other apps, a frozen tab or a Wi-Fi blip never fires
+    // visibilitychange: also re-check the link on focus / pageshow / online.
     document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleVisibility);
+    window.addEventListener('pageshow', handleVisibility);
+    window.addEventListener('online', handleVisibility);
 
     return () => {
       disposedRef.current = true;
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleVisibility);
+      window.removeEventListener('pageshow', handleVisibility);
+      window.removeEventListener('online', handleVisibility);
       clearProbeTimer();
       clearOptimisticOverrides();
       simUnsubRef.current?.();
@@ -957,6 +971,18 @@ export function useSentinel(): SentinelController {
       backendConnectedRef.current = false;
     };
   }, [clearOptimisticOverrides, clearProbeTimer, probeBackend]);
+
+  // Safety net: while the link is lost and the page is in front, keep probing
+  // every 3 s no matter what the backoff timers (throttled in background) did.
+  useEffect(() => {
+    if (!linkLost) return;
+    const id = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden' && !backendConnectedRef.current) {
+        void probeBackendRef.current();
+      }
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [linkLost]);
 
   const refreshIfSocketIdle = useCallback(async () => {
     if (!socketRef.current?.isConnected() && !disposedRef.current && backendConnectedRef.current) {
@@ -981,7 +1007,10 @@ export function useSentinel(): SentinelController {
         onRevert?: () => void;
       }
     ): Promise<ActionResult> => {
-      if (!backendConnectedRef.current) {
+      // The browser demo only exists for a page that never reached a real backend.
+      // Once the robot has been seen, commands always go to it: a background tab
+      // that comes back with a dead socket must not silently drive the simulator.
+      if (!backendConnectedRef.current && !backendSeenRef.current) {
         const sim = await ensureSimulator();
         if (!disposedRef.current && !backendConnectedRef.current) {
           sim.start();
@@ -989,11 +1018,31 @@ export function useSentinel(): SentinelController {
         }
         return { ok: true };
       }
+      if (!backendConnectedRef.current) {
+        // Socket dropped while hidden: start reconnecting now, but still send the
+        // command over REST, which usually works straight away.
+        probeAttemptRef.current = 0;
+        void probeBackendRef.current();
+      }
 
       options?.onOptimistic?.();
 
+      const callWithRetry = async (): Promise<T> => {
+        try {
+          return await backendCall();
+        } catch (first) {
+          // The first request after a long background often hits a dead
+          // keep-alive connection: retry once before reporting a failure.
+          if (first instanceof ApiError && first.isNetworkError) {
+            await new Promise((r) => window.setTimeout(r, 400));
+            return await backendCall();
+          }
+          throw first;
+        }
+      };
+
       try {
-        const result = await backendCall();
+        const result = await callWithRetry();
         if (!disposedRef.current && backendConnectedRef.current) {
           options?.onSuccess?.(result);
         }
@@ -1001,14 +1050,20 @@ export function useSentinel(): SentinelController {
         return { ok: true };
       } catch (err) {
         if (err instanceof ApiError && err.isNetworkError) {
-          enterStandaloneDemo();
-          const sim = await ensureSimulator();
-          if (!disposedRef.current && !backendConnectedRef.current) {
-            sim.start();
-            simFallback(sim);
-          }
-          scheduleNextProbeRef.current();
-          return { ok: true };
+          // Never fall back to the demo: keep the real state, reconnect, report it.
+          options?.onRevert?.();
+          commitOptimisticNow();
+          handleBackendLost();
+          probeAttemptRef.current = 0;
+          void probeBackendRef.current();
+          return {
+            ok: false,
+            error: {
+              status: 0,
+              code: 'link_lost',
+              message: '与树莓派的连接断开，正在重连，请稍后再试 / Lost the link to the robot, reconnecting - try again in a moment',
+            },
+          };
         }
 
         // Honest error handling: revert optimistic state immediately & return structured ActionResult!
@@ -1055,7 +1110,7 @@ export function useSentinel(): SentinelController {
       applyBackendSnapshot,
       commitOptimisticNow,
       ensureSimulator,
-      enterStandaloneDemo,
+      handleBackendLost,
       refreshIfSocketIdle,
     ]
   );

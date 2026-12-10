@@ -1045,3 +1045,71 @@ class TestLiveOverlayStability(unittest.TestCase):
         self.assertEqual(missing_patrol_classes(names), [])
         # Only the exact category prefixes count; anything else is still unmapped.
         self.assertEqual(unmapped_model_classes({0: "burnable|box"}), ["burnable|box"])
+
+
+class TestLivePeopleCadence(unittest.TestCase):
+    """The live overlay boxes people with a separate model at most once per second."""
+
+    def test_people_model_runs_at_most_every_period_and_is_cached(self) -> None:
+        import threading
+        from unittest import mock
+
+        import numpy as np
+
+        from backend.vision import yolo_detector as yd
+
+        calls = {"people": 0}
+        person = Detection(label="person", confidence=0.8, bbox=(0.1, 0.1, 0.3, 0.9), category="person")
+        box = Detection(label="Flammable", confidence=0.7, bbox=(0.5, 0.5, 0.8, 0.9), category="flammable")
+
+        class FakePeople:
+            def detect(self, frame, conf, classes=None):
+                calls["people"] += 1
+                self.classes = classes
+                return [person]
+
+        det = yd.UltralyticsYoloDetector.__new__(yd.UltralyticsYoloDetector)
+        det.imgsz, det.device, det.default_conf = 320, None, 0.4
+        det._people_lock = threading.Lock()
+        det._people_ort, det._people_model = FakePeople(), None
+        det._people_cache = (0.0, [])
+        det._detect_main = lambda frame, conf, kwargs: [box]
+        frame = np.zeros((48, 64, 3), dtype=np.uint8)
+        clock = [100.0]
+        with mock.patch.object(yd.time, "monotonic", side_effect=lambda: clock[0]):
+            first = det.detect_fast(frame)
+            clock[0] += 0.3
+            second = det.detect_fast(frame)
+            clock[0] += yd.PEOPLE_LIVE_PERIOD_SEC
+            det.detect_fast(frame)
+        self.assertEqual(calls["people"], 2)  # t=0 and t=1.3, not t=0.3
+        self.assertEqual(det._people_ort.classes, [0])  # COCO person only
+        for out in (first, second):
+            self.assertEqual(sorted(d.category for d in out), ["flammable", "person"])
+
+
+class TestDangerLevel(unittest.TestCase):
+    """One danger-level rule set for photos, spots and the whole building."""
+
+    def test_levels_follow_the_alert_thresholds(self) -> None:
+        from backend.vision.danger_level import item_level, photo_level, summarize_items
+
+        self.assertEqual(item_level(1.5), 1)
+        self.assertEqual(item_level(2.5), 2)
+        self.assertEqual(item_level(6.5), 3)
+        self.assertEqual(item_level(0.5, obstruction=True), 3)
+        self.assertEqual(item_level(0.5, sound_alert=True), 4)
+        self.assertEqual(summarize_items([])["key"], "clear")
+
+        items = [
+            {"spot_id": "A", "hazard_score": 7.1, "sound_alert": False, "flags": [], "review_status": "pending"},
+            {"spot_id": "B", "hazard_score": 3.0, "sound_alert": True, "flags": [], "review_status": "pending"},
+            {"spot_id": "C", "hazard_score": 9.9, "sound_alert": True, "flags": [], "review_status": "mark_wrong"},
+        ]
+        out = summarize_items(items)
+        self.assertEqual((out["level"], out["grade"]), (4, "I"))  # B's alarm; C was marked wrong
+        self.assertEqual(out["spots"], {"A": 3, "B": 4})
+        self.assertIn("B", out["reason_zh"])
+        # A single photo is one observation: at most level II.
+        self.assertEqual(photo_level(9.0, True)["level"], 3)
+        self.assertEqual(photo_level(0.0, False)["key"], "clear")

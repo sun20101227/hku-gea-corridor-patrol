@@ -20,6 +20,7 @@ import logging
 import platform
 import random
 import threading
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Sequence
@@ -163,6 +164,10 @@ def _fixed_export_imgsz(path: Path) -> int | None:
     return None
 
 
+# People are boxed on the live overlay at ~1 Hz (the 2-class patrol model runs every frame).
+PEOPLE_LIVE_PERIOD_SEC = 1.0
+
+
 class _OrtYoloModel:
     """Lean ONNX Runtime runner for Ultralytics YOLOv8/11 detect exports.
 
@@ -198,7 +203,9 @@ class _OrtYoloModel:
         except ValueError:
             self.fixed_conf = None
 
-    def detect(self, frame_bgr: np.ndarray, conf: float, iou: float = 0.5) -> list[Detection]:
+    def detect(
+        self, frame_bgr: np.ndarray, conf: float, iou: float = 0.5, classes: list[int] | None = None
+    ) -> list[Detection]:
         fixed = getattr(self, "fixed_conf", None)
         if fixed is not None:
             conf = fixed
@@ -216,6 +223,12 @@ class _OrtYoloModel:
         if preds.shape[1] <= 4:
             return []
         scores_all = preds[:, 4:]
+        if classes:
+            # Keep only the requested classes (e.g. COCO person = 0).
+            keep_cols = [c for c in classes if c < scores_all.shape[1]]
+            masked = np.zeros_like(scores_all)
+            masked[:, keep_cols] = scores_all[:, keep_cols]
+            scores_all = masked
         cls_ids = scores_all.argmax(axis=1)
         scores = scores_all[np.arange(len(cls_ids)), cls_ids]
         keep = scores >= conf
@@ -340,9 +353,20 @@ class UltralyticsYoloDetector(BaseYoloDetector):
         )
         # A main model that already detects people (open-vocabulary export) makes the
         # separate COCO people model redundant: skipping it saves ~330 ms on a Pi 5.
+        # A people model exported to ONNX runs through onnxruntime too (~4x faster
+        # on a Pi 5 than the Ultralytics .pt path).
+        self._people_ort: _OrtYoloModel | None = None
+        if people_file is not None and not main_has_person and people_file.suffix.lower() == ".onnx":
+            try:
+                self._people_ort = _OrtYoloModel(people_file)
+            except Exception as exc:
+                logger.warning("People ONNX model unusable (%s); trying Ultralytics.", exc)
         self._people_model: Any = (
-            YOLO(str(people_file)) if people_file is not None and not main_has_person else None
+            YOLO(str(people_file))
+            if people_file is not None and not main_has_person and self._people_ort is None
+            else None
         )
+        self._people_cache: tuple[float, list[Detection]] = (0.0, [])
         self._main_has_person = main_has_person
         if main_has_person:
             people_file = None
@@ -406,7 +430,7 @@ class UltralyticsYoloDetector(BaseYoloDetector):
             "model_path": self._ebike_model_path,
             "main_model_loaded": self._has_main_model,
             "people_model_path": self._people_model_path,
-            "people_masking": self._people_model is not None or self._main_has_person,
+            "people_masking": self._has_people_model or self._main_has_person,
             "class_names": list(self.class_names),
             "imgsz": self.imgsz,
             "model_conf": getattr(self._ort_model, "fixed_conf", None),
@@ -431,26 +455,46 @@ class UltralyticsYoloDetector(BaseYoloDetector):
 
         detections.extend(self._detect_main(frame_bgr, eff_conf, predict_kwargs))
 
-        if self._people_model is not None:
-            people_kwargs = dict(predict_kwargs)
-            people_kwargs["conf"] = max(0.35, eff_conf)
-            # Restrict COCO model to person only when dedicated custom e-bike model is loaded
-            people_kwargs["classes"] = [0] if self._has_main_model else [0, 1, 3]
-            with self._people_lock:
-                results = self._people_model.predict(frame_bgr, **people_kwargs)
-            detections.extend(self._extract_results(results, w, h))
-
+        detections.extend(self._detect_people(frame_bgr, eff_conf, predict_kwargs))
         return _deduplicate_detections(detections)
 
+    @property
+    def _has_people_model(self) -> bool:
+        return self._people_ort is not None or self._people_model is not None
+
+    def _detect_people(self, frame_bgr: np.ndarray, conf: float, predict_kwargs: dict[str, Any]) -> list[Detection]:
+        if not self._has_people_model:
+            return []
+        h, w = frame_bgr.shape[:2]
+        people_conf = max(0.35, conf)
+        with self._people_lock:
+            if self._people_ort is not None:
+                dets = self._people_ort.detect(frame_bgr, people_conf, classes=[0])
+            else:
+                people_kwargs = dict(predict_kwargs)
+                people_kwargs["conf"] = people_conf
+                # Restrict COCO model to person only when dedicated custom model is loaded
+                people_kwargs["classes"] = [0] if self._has_main_model else [0, 1, 3]
+                dets = self._extract_results(self._people_model.predict(frame_bgr, **people_kwargs), w, h)
+        self._people_cache = (time.monotonic(), dets)
+        return dets
+
     def detect_fast(self, frame_bgr: np.ndarray, conf: float = 0.40) -> list[Detection]:
-        """Patrol model only (no people model): for the live full-frame overlay."""
+        """Patrol model on every call, people model at most every
+        ``PEOPLE_LIVE_PERIOD_SEC`` (cached in between): for the live overlay."""
         if frame_bgr is None or frame_bgr.size == 0:
             return []
         eff_conf = max(0.05, min(0.99, float(conf if conf is not None else self.default_conf)))
         kwargs: dict[str, Any] = {"imgsz": self.imgsz, "conf": eff_conf, "verbose": False}
         if self.device:
             kwargs["device"] = self.device
-        return _deduplicate_detections(self._detect_main(frame_bgr, eff_conf, kwargs))
+        dets = self._detect_main(frame_bgr, eff_conf, kwargs)
+        if self._has_people_model:
+            seen_at, cached = self._people_cache
+            if time.monotonic() - seen_at >= PEOPLE_LIVE_PERIOD_SEC:
+                cached = self._detect_people(frame_bgr, eff_conf, kwargs)
+            dets = dets + list(cached)
+        return _deduplicate_detections(dets)
 
     def _detect_main(self, frame_bgr: np.ndarray, conf: float, predict_kwargs: dict[str, Any]) -> list[Detection]:
         h, w = frame_bgr.shape[:2]

@@ -115,6 +115,7 @@ def analyze_photo(
         "needs_human": any(it["needs_human"] for it in items),
         "obstruction_threshold_pct": obstruction_pct,
         "level": _risk_level(max_score, any(it["obstruction"] for it in items)),
+        "danger": photo_level(max_score, any(it["obstruction"] for it in items)),
     }
 
     annotated = _annotate(image_bgr, detections)
@@ -132,6 +133,9 @@ def analyze_photo(
         "formula": "hazard_score = flammable_coeff * occupancy_pct * location_coeff * round_coeff / 10",
         "annotated_jpeg_base64": base64.b64encode(enc.tobytes()).decode("ascii") if ok else None,
     }
+
+
+from .danger_level import photo_level  # noqa: E402
 
 
 def _risk_level(max_score: float, obstruction: bool) -> str:

@@ -6,7 +6,7 @@ payloads match `frontend/src/types/sentinel.ts` field-for-field.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -297,6 +297,9 @@ class SentinelState(BaseModel):
     spot_match: SpotMatchInfo | None = None
     sound_alert_active: bool | None = None
     cleanup_queue: list[CleanupItem] | None = None
+    # Overall danger level (backend/vision/danger_level.py): level 0..4, key,
+    # grade, zh/en names, action, reason, per-spot levels.
+    danger_level: dict[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------------

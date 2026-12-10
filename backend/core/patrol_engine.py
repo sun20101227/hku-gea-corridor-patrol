@@ -45,6 +45,7 @@ from backend.vision.baseline_diff import (
     normalize_bbox,
 )
 from backend.vision.box_smoother import BoxSmoother
+from backend.vision.danger_level import summarize_items as summarize_danger
 from backend.vision.hazard_scoring import (
     CrossRoundTracker,
     TrackedHazard,
@@ -1792,6 +1793,7 @@ class PatrolEngine:
         connection = "live_hardware" if all_real else "backend_sim"
 
         with self._lock:
+            queue = [item.to_dict() for item in self._cleanup_queue]
             return {
                 "connection": connection,
                 "detector": detector_info,
@@ -1826,7 +1828,9 @@ class PatrolEngine:
                 "recognition_mode": self._recognition_mode,
                 "spot_match": dict(self._spot_match),
                 "sound_alert_active": bool(self._sound_alert_active),
-                "cleanup_queue": [item.to_dict() for item in self._cleanup_queue],
+                "cleanup_queue": queue,
+                # Overall danger level (危险等级) from the open cleanup items.
+                "danger_level": summarize_danger(queue),
             }
 
     def get_jpeg_frame(self, overlay: str = "hud") -> bytes | None:
