@@ -79,3 +79,157 @@ class TestRemoteNpuModel(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _serve(handler_cls):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+class _HealthyNpu(BaseHTTPRequestHandler):
+    """npu_server.py look-alike: /health lists one model with 2 classes."""
+
+    nc = 2
+    posts = 0
+    last_size = None
+
+    def do_GET(self):  # noqa: N802
+        body = json.dumps({"ok": True, "key": "m", "nc": self.nc,
+                           "models": [{"key": "m", "nc": self.nc}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):  # noqa: N802
+        import cv2
+
+        n = int(self.headers.get("Content-Length") or 0)
+        img = cv2.imdecode(np.frombuffer(self.rfile.read(n), np.uint8), cv2.IMREAD_COLOR)
+        type(self).posts += 1
+        type(self).last_size = img.shape[:2]
+
+        body = json.dumps({"dets": [[0.1, 0.2, 0.5, 0.6, 0, 0.9]], "infer_ms": 5.0}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+class TestNpuLink(unittest.TestCase):
+    def setUp(self) -> None:
+        self.frame = np.zeros((360, 640, 3), dtype=np.uint8)
+
+    def test_fails_over_to_the_second_route(self):
+        from backend.vision.npu_link import NpuLink
+
+        class A(_HealthyNpu):
+            posts = 0
+
+        srv, good = _serve(A)
+        try:
+            # first route: nothing listens there; second: a healthy NPU
+            link = NpuLink(["http://127.0.0.1:9", good], start=False, timeout=0.5)
+            link.probe_once()
+            self.assertEqual(link.current("m", 2), good)
+            local = _FakeLocal()
+            m = _RemoteNpuModel(link, local, model_name="m.onnx")
+            dets = m.detect(self.frame, conf=0.3)
+            self.assertEqual(local.calls, 0)
+            self.assertEqual(dets[0].category, "flammable")
+            self.assertEqual(m.status()["url"], good)
+            # frames are shrunk to the model input before sending (640x360 -> 416x234)
+            self.assertEqual(max(A.last_size), 416)
+        finally:
+            srv.shutdown()
+
+    def test_class_count_mismatch_stays_on_the_cpu(self):
+        from backend.vision.npu_link import NpuLink
+
+        class B(_HealthyNpu):
+            nc = 45  # the Orange Pi still holds another vocabulary
+            posts = 0
+
+        srv, url = _serve(B)
+        try:
+            link = NpuLink([url], start=False, timeout=0.5)
+            link.probe_once()
+            local = _FakeLocal()  # 2 classes
+            m = _RemoteNpuModel(link, local, model_name="m.onnx")
+            m.detect(self.frame, conf=0.3)
+            self.assertEqual(local.calls, 1)
+            self.assertEqual(B.posts, 0)
+        finally:
+            srv.shutdown()
+
+    def test_route_marked_failed_is_skipped(self):
+        from backend.vision.npu_link import NpuLink
+
+        class C(_HealthyNpu):
+            posts = 0
+
+        srv, url = _serve(C)
+        try:
+            link = NpuLink([url], start=False, timeout=0.5)
+            link.probe_once()
+            link.mark_failed(url)
+            self.assertIsNone(link.current("m", 2))
+        finally:
+            srv.shutdown()
+
+
+class TestNpuServerHandler(unittest.TestCase):
+    """tools/orangepi/npu_server.py: several models, X-Model / X-Classes checks."""
+
+    def test_multi_model_routing_and_class_check(self):
+        import importlib.util
+        import urllib.error
+        import urllib.request
+        from pathlib import Path
+
+        import cv2
+
+        spec = importlib.util.spec_from_file_location(
+            "npu_server", Path(__file__).resolve().parents[1] / "tools" / "orangepi" / "npu_server.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        class FakePool:
+            def __init__(self, key, nc):
+                self.key, self.nc, self.imgsz = key, nc, 416
+                self.path = Path(key + ".rknn")
+                self.models = [object()]
+
+            def detect(self, frame, conf, iou, classes):
+                return [[0.1, 0.1, 0.2, 0.2, self.nc - 1, 0.9]], 3.0
+
+        models = {"x": FakePool("x", 45), "blockage": FakePool("blockage", 3)}
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), mod.make_handler(models))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        jpg = cv2.imencode(".jpg", np.zeros((20, 20, 3), np.uint8))[1].tobytes()
+
+        def post(key, nc):
+            req = urllib.request.Request(base + "/detect", data=jpg, method="POST",
+                                         headers={"X-Model": key, "X-Classes": str(nc)})
+            try:
+                with urllib.request.urlopen(req, timeout=3) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, None
+
+        try:
+            self.assertEqual(post("blockage", 3)[1]["dets"][0][4], 2)
+            self.assertEqual(post("x", 45)[1]["dets"][0][4], 44)
+            self.assertEqual(post("x", 37)[0], 409)  # wrong vocabulary
+            self.assertEqual(post("nope", 3)[0], 409)  # model not loaded
+            with urllib.request.urlopen(base + "/health", timeout=3) as r:
+                h = json.loads(r.read())
+            self.assertEqual(sorted(m["key"] for m in h["models"]), ["blockage", "x"])
+            self.assertEqual(h["requests"], 2)
+        finally:
+            srv.shutdown()

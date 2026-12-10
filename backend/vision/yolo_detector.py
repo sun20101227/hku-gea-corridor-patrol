@@ -42,6 +42,7 @@ from .baseline_diff import AnalysisResult, Detection, bbox_to_pixels, normalize_
 from .taxonomy import classify_label, item_name, missing_patrol_classes, unmapped_model_classes
 
 if TYPE_CHECKING:
+    from .npu_link import NpuLink
     from backend.hardware.camera_capture import BaseCamera
 
 logger = logging.getLogger(__name__)
@@ -297,63 +298,97 @@ class _RemoteNpuModel:
     frame is run locally and the remote side is skipped for ``backoff`` seconds.
     """
 
-    def __init__(self, url: str, local: "_OrtYoloModel", timeout: float = 3.0, backoff: float = 10.0,
+    def __init__(self, url: "str | NpuLink", local: "_OrtYoloModel", timeout: float = 3.0, backoff: float = 10.0,
                  model_name: str = "") -> None:
-        self.url = url.rstrip("/")
+        from .npu_link import NpuLink
+
+        # A NpuLink chooses among USB / Wi-Fi routes; a plain URL is one fixed route.
+        self.link: NpuLink | None = url if isinstance(url, NpuLink) else None
+        self.url = None if self.link is not None else str(url).rstrip("/")
         self.model_key = npu_model_key(model_name)
         self._local_lock = threading.Lock()
         self.local = local
         self.names = local.names
+        # Number of classes the local model has: the NPU must have the same, or
+        # its class ids would mislabel every box (old vs new vocabulary).
+        self.nc: int | None = len(local.names) if getattr(local, "names", None) else None
         self.imgsz = local.imgsz
         self.fixed_conf = getattr(local, "fixed_conf", None)
         self.timeout = float(timeout)
         self.backoff = float(backoff)
         self._skip_until = 0.0
         self.last_backend = "none"
+        self.last_url: str | None = None
         self.last_remote_ms: float | None = None
         self.last_error: str | None = None
 
     def status(self) -> dict[str, Any]:
-        return {
-            "url": self.url,
+        out: dict[str, Any] = {
+            "url": self.last_url or self.url,
             "active": self.last_backend == "npu",
             "last_backend": self.last_backend,
+            "via": ("usb" if (self.last_url or "").startswith("http://127.0.0.1") else "wifi") if self.last_url else None,
             "remote_ms": self.last_remote_ms,
             "last_error": self.last_error,
+            "model_key": self.model_key,
         }
+        if self.link is not None:
+            out.update(self.link.status())
+        return out
+
+    def _route(self) -> str | None:
+        if self.link is not None:
+            return self.link.current(self.model_key or None, self.nc)
+        return self.url if time.monotonic() >= self._skip_until else None
 
     def detect(
         self, frame_bgr: np.ndarray, conf: float, iou: float = 0.5, classes: list[int] | None = None
     ) -> list[Detection]:
-        now = time.monotonic()
-        if now >= self._skip_until:
+        for _attempt in range(2):  # current route, then the other one (USB <-> Wi-Fi)
+            url = self._route()
+            if url is None:
+                break
             try:
-                return self._remote(frame_bgr, conf, iou, classes)
-            except Exception as exc:  # noqa: BLE001 - any failure falls back to the CPU
-                self._skip_until = now + self.backoff
+                return self._remote(url, frame_bgr, conf, iou, classes)
+            except Exception as exc:  # noqa: BLE001 - any failure: next route, then the CPU
+                if self.link is not None:
+                    self.link.mark_failed(url)
+                else:
+                    self._skip_until = time.monotonic() + self.backoff
                 if self.last_error != str(exc):
-                    logger.warning("NPU co-processor %s unavailable (%s); CPU fallback for %.0fs.",
-                                   self.url, exc, self.backoff)
+                    logger.warning("NPU co-processor %s unavailable (%s).", url, exc)
                 self.last_error = str(exc)
         self.last_backend = "cpu"
         with self._local_lock:  # one CPU inference at a time on the Pi
             return self.local.detect(frame_bgr, conf, iou, classes)
 
-    def _remote(self, frame_bgr: np.ndarray, conf: float, iou: float, classes: list[int] | None) -> list[Detection]:
+    def _remote(self, url: str, frame_bgr: np.ndarray, conf: float, iou: float,
+                classes: list[int] | None) -> list[Detection]:
         fixed = self.fixed_conf
         if fixed is not None:
             conf = fixed
-        ok, enc = cv2.imencode(".jpg", frame_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        # The NPU letterboxes to imgsz anyway: send at that size (a 640x360 frame
+        # shrinks ~2.4x, a photo tile 10x+), boxes come back normalised.
+        h0, w0 = frame_bgr.shape[:2]
+        side = max(h0, w0)
+        if self.imgsz and side > self.imgsz * 1.1:
+            sc = float(self.imgsz) / side
+            frame_bgr = cv2.resize(frame_bgr, (max(1, round(w0 * sc)), max(1, round(h0 * sc))),
+                                   interpolation=cv2.INTER_AREA)
+        ok, enc = cv2.imencode(".jpg", frame_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
         if not ok:
             raise RuntimeError("JPEG encode failed")
         query = f"?conf={conf:.4f}&iou={iou:.3f}" + (f"&classes={','.join(map(str, classes))}" if classes else "")
-        req = urllib.request.Request(self.url + "/detect" + query, data=enc.tobytes(),
-                                     headers={"Content-Type": "image/jpeg", "X-Model": self.model_key}, method="POST")
+        headers = {"Content-Type": "image/jpeg", "X-Model": self.model_key}
+        if self.nc:
+            headers["X-Classes"] = str(self.nc)
+        req = urllib.request.Request(url + "/detect" + query, data=enc.tobytes(), headers=headers, method="POST")
         t0 = time.perf_counter()
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310 - operator-configured URL
             payload = json.loads(resp.read().decode("utf-8"))
         self.last_remote_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-        h, w = frame_bgr.shape[:2]
+        self.last_url = url
+        h, w = h0, w0
         out: list[Detection] = []
         for x1, y1, x2, y2, cid, score in payload.get("dets", []):
             raw_name = self.names.get(int(cid), str(int(cid)))
@@ -444,12 +479,15 @@ class UltralyticsYoloDetector(BaseYoloDetector):
             try:
                 self._ort_model = _OrtYoloModel(ebike_file)
                 self.imgsz = self._ort_model.imgsz
-                npu_url = os.environ.get("SENTINEL_NPU_URL", "").strip()
-                if npu_url:
+                from .npu_link import shared_link
+
+                link = shared_link()
+                if link is not None:
                     self._ort_model = _RemoteNpuModel(
-                        npu_url, self._ort_model, timeout=float(os.environ.get("SENTINEL_NPU_TIMEOUT", "3")),
+                        link, self._ort_model, timeout=float(os.environ.get("SENTINEL_NPU_TIMEOUT", "3")),
                         model_name=ebike_file.name)
-                    logger.info("Main model offloaded to NPU co-processor %s (CPU fallback: %s).", npu_url, ebike_file)
+                    logger.info("Main model offloaded to the NPU co-processor (routes %s; CPU fallback: %s).",
+                                link.candidates(), ebike_file)
             except Exception as exc:
                 logger.warning("onnxruntime fast path unavailable (%s); using Ultralytics.", exc)
         self._ebike_model: Any = (
@@ -495,7 +533,7 @@ class UltralyticsYoloDetector(BaseYoloDetector):
         # Fusion (backend/vision/fusion.py): the team's clutter-pile model finds whole
         # piles, the open-vocabulary main model says what they are made of. Only for
         # an open-vocabulary main model ("flammable|foam box" class names).
-        self._fuse_model: _OrtYoloModel | None = None
+        self._fuse_model: _OrtYoloModel | _RemoteNpuModel | None = None
         self._fuse_model_path: str | None = None
         fuse_env = os.environ.get("SENTINEL_FUSE_MODEL", "").strip()
         main_open_vocab = any("|" in str(v) for v in (main_names.values() if isinstance(main_names, dict) else (main_names or [])))
@@ -503,7 +541,16 @@ class UltralyticsYoloDetector(BaseYoloDetector):
             fuse_file = _resolve_existing_weight(fuse_env)
             if fuse_file is not None and fuse_file.suffix.lower() == ".onnx" and fuse_file != ebike_file:
                 try:
-                    self._fuse_model = _OrtYoloModel(fuse_file)
+                    fuse_local = _OrtYoloModel(fuse_file)
+                    from .npu_link import shared_link
+
+                    link = shared_link()
+                    # On the NPU when the Orange Pi serves it too, else on the Pi CPU.
+                    self._fuse_model = (
+                        _RemoteNpuModel(link, fuse_local, timeout=float(os.environ.get("SENTINEL_NPU_TIMEOUT", "3")),
+                                        model_name=fuse_file.name)
+                        if link is not None else fuse_local
+                    )
                     self._fuse_model_path = str(fuse_file)
                     logger.info("Fusion: pile model %s + item model %s.", fuse_file, ebike_file)
                 except Exception as exc:
@@ -561,6 +608,8 @@ class UltralyticsYoloDetector(BaseYoloDetector):
             "main_model_loaded": self._has_main_model,
             "people_model_path": self._people_model_path,
             "fuse_model_path": self._fuse_model_path,
+            "fuse_backend": (self._fuse_model.last_backend if isinstance(self._fuse_model, _RemoteNpuModel)
+                             else ("cpu" if self._fuse_model is not None else None)),
             "people_masking": self._has_people_model or self._main_has_person,
             "class_names": list(self.class_names),
             "imgsz": self.imgsz,

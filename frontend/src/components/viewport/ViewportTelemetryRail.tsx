@@ -48,6 +48,27 @@ export const ViewportTelemetryRail = memo(function ViewportTelemetryRail({
   const patrolRound = Math.max(1, data.patrol_round ?? 1);
 
   const live = data.live_detection;
+  // Which processor ran the last live frame: Orange Pi NPU over USB / Wi-Fi, or the Pi CPU.
+  const npu = data.detector?.npu;
+  const npuChip = npu ? (
+    <span
+      className="inline-flex h-4 items-center rounded-full border border-[var(--border-subtle)] px-1.5 text-[10px] font-semibold"
+      style={{ color: npu.active ? 'var(--sem-clear-text)' : 'var(--sem-warn-text)' }}
+      title={
+        npu.active
+          ? t(
+              `香橙派 NPU 计算（经 ${npu.via === 'usb' ? 'USB 线' : 'Wi-Fi'}），往返 ${Math.round(npu.remote_ms ?? 0)} ms`,
+              `Orange Pi NPU (via ${npu.via === 'usb' ? 'USB' : 'Wi-Fi'}), round trip ${Math.round(npu.remote_ms ?? 0)} ms`
+            )
+          : t(
+              '香橙派 NPU 暂时连不上，正在用树莓派 CPU 计算（较慢）；USB 或 Wi-Fi 恢复后会自动切回',
+              'Orange Pi NPU unreachable: running on the Pi CPU (slower); switches back automatically'
+            )
+      }
+    >
+      {npu.active ? (npu.via === 'usb' ? 'NPU·USB' : 'NPU·Wi-Fi') : 'CPU'}
+    </span>
+  ) : null;
   const liveDets = live?.detections ?? [];
   const liveCounts = {
     total: liveDets.filter((d) => d.category !== 'person').length,
@@ -175,6 +196,7 @@ export const ViewportTelemetryRail = memo(function ViewportTelemetryRail({
                       live.fps > 0 || live.static ? 'var(--sem-clear-solid)' : 'var(--sem-review-solid)',
                   }}
                 />
+                {npuChip}
                 <span className="num-mono font-semibold text-[var(--text-primary)]">
                   {live.static
                     ? t('YOLO 画面静止·省电', 'YOLO idle · scene still')

@@ -254,6 +254,17 @@ export interface DetectorStatus {
   model_conf?: number | null;
   /** Set when a real camera is connected but the YOLO model could not be loaded. */
   fallback_reason?: string | null;
+  /** Orange Pi NPU co-processor: which route answered the last frame. */
+  npu?: {
+    active: boolean;
+    last_backend: 'npu' | 'cpu' | 'none' | string;
+    via?: 'usb' | 'wifi' | null;
+    remote_ms?: number | null;
+    adb?: string;
+    routes?: { url: string; via: 'usb' | 'wifi'; ok: boolean; ms?: number | null; models: string[] }[];
+  } | null;
+  fuse_model_path?: string | null;
+  fuse_backend?: string | null;
 }
 
 /**
