@@ -840,6 +840,8 @@ function WeeklyHotspotChartInner({
                 const daily = row.dailyCounts;
                 const rowPeakVal = Math.max(0, ...daily);
                 const peakDayIdx = rowPeakVal > 0 ? daily.indexOf(rowPeakVal) : -1;
+                const peakTieCount =
+                  rowPeakVal > 0 ? daily.filter((c) => c === rowPeakVal).length : 0;
                 const localizedName = spotLabel(row.spotName);
                 const isSelected = activeSpotId === row.spotId;
                 const activeDayIdx = scrubDay?.spotId === row.spotId ? scrubDay.dayIdx : null;
@@ -942,7 +944,12 @@ function WeeklyHotspotChartInner({
                             )}
                             <span className="mx-1.5 text-[var(--text-dim)]">·</span>
                             <span className="truncate text-[var(--text-muted)]">
-                              {t(`峰值 ${weekdays[peakDayIdx]}`, `Peak ${weekdays[peakDayIdx]}`)}
+                              {peakTieCount > 1
+                                ? t(
+                                    `峰值 ${weekdays[peakDayIdx]}等`,
+                                    `Peak ${weekdays[peakDayIdx]}+`
+                                  )
+                                : t(`峰值 ${weekdays[peakDayIdx]}`, `Peak ${weekdays[peakDayIdx]}`)}
                             </span>
                           </span>
                         ) : (
@@ -1010,20 +1017,23 @@ function WeeklyHotspotChartInner({
                           const isSiblingDimmed = hasRowScrub && !isActive;
                           const isGlobalPeak =
                             count > 0 && summary.globalMaxDay > 0 && count === summary.globalMaxDay;
+                          const isRowPeak = !isGlobalPeak && count > 0 && count === rowPeakVal;
 
-                          // Strict 2-tone restraint: neutral ink@16% + ONE vermilion peak + Machined Ink on scrub
+                          // Strict 2-tone restraint: neutral ink@16% + crisp 46% row peak + ONE vermilion global peak + Machined Ink on scrub
                           const barFill = isActive
                             ? 'var(--action-primary-bg)'
                             : isGlobalPeak
                               ? 'var(--sem-danger-solid)'
                               : 'var(--text-primary)';
-                          const barOpacity = isActive || isGlobalPeak ? 1 : 0.16;
+                          const barOpacity = isActive || isGlobalPeak ? 1 : isRowPeak ? 0.46 : 0.16;
 
                           const labelFill = isActive
                             ? 'var(--text-primary)'
                             : isGlobalPeak
                               ? 'var(--sem-danger-text)'
-                              : 'var(--text-dim)';
+                              : isRowPeak
+                                ? 'var(--text-secondary)'
+                                : 'var(--text-dim)';
 
                           return (
                             <g
@@ -1126,7 +1136,7 @@ function WeeklyHotspotChartInner({
                                 y={44}
                                 textAnchor="middle"
                                 fontSize="10"
-                                fontWeight={isActive || isGlobalPeak ? '600' : '500'}
+                                fontWeight={isActive || isGlobalPeak || isRowPeak ? '600' : '500'}
                                 fill={labelFill}
                                 style={{
                                   fontFamily:

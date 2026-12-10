@@ -354,6 +354,8 @@ export function App() {
   const ownsThemeSwitchRef = useRef(false);
   const stageMorphTokenRef = useRef(0);
   const ownsStageMorphRef = useRef(false);
+  const asideMorphTokenRef = useRef(0);
+  const ownsAsideMorphRef = useRef(false);
   const toastSeqRef = useRef(0);
   const lastToastDedupRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -467,6 +469,12 @@ export function App() {
       if (ownsStageMorphRef.current) {
         ownsStageMorphRef.current = false;
         if (document.documentElement.dataset.pageMorph === 'stage') {
+          delete document.documentElement.dataset.pageMorph;
+        }
+      }
+      if (ownsAsideMorphRef.current) {
+        ownsAsideMorphRef.current = false;
+        if (document.documentElement.dataset.pageMorph === 'aside') {
           delete document.documentElement.dataset.pageMorph;
         }
       }
@@ -638,6 +646,13 @@ export function App() {
         delete root.dataset.pageMorph;
       }
     }
+    if (ownsAsideMorphRef.current) {
+      asideMorphTokenRef.current += 1;
+      ownsAsideMorphRef.current = false;
+      if (root.dataset.pageMorph === 'aside') {
+        delete root.dataset.pageMorph;
+      }
+    }
 
     const token = ++themeSwitchTokenRef.current;
     ownsThemeSwitchRef.current = true;
@@ -789,30 +804,91 @@ export function App() {
     commitProjectorMode(!latestRef.current.projectorMode);
   }, [commitProjectorMode]);
 
-  const handleToggleGimbalAim = useCallback(() => {
-    setAimTransitioned(true);
-    setGimbalAimOpen((prev) => {
-      const next = !prev;
-      if (next && typeof window !== 'undefined') {
-        const behavior: ScrollBehavior = latestRef.current.reducedMotion ? 'auto' : 'smooth';
-        if (window.innerWidth >= 1024) {
-          if (window.scrollY > 120) {
-            window.scrollTo({ top: 0, behavior });
+  const commitGimbalAim = useCallback((next: boolean) => {
+    if (next === latestRef.current.gimbalAimOpen) return;
+    latestRef.current.gimbalAimOpen = next;
+
+    const scrollForAim = () => {
+      if (!next || typeof window === 'undefined') return;
+      const behavior: ScrollBehavior = latestRef.current.reducedMotion ? 'auto' : 'smooth';
+      if (window.innerWidth >= 1024) {
+        if (window.scrollY > 120) {
+          window.scrollTo({ top: 0, behavior });
+        }
+      } else {
+        window.requestAnimationFrame(() => {
+          asideRef.current?.scrollIntoView({ behavior, block: 'nearest' });
+        });
+      }
+    };
+
+    const root = document.documentElement;
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => {
+        finished: Promise<void>;
+      };
+    };
+
+    const otherTransitionActive =
+      Boolean(root.dataset.themeSwitch) ||
+      (Boolean(root.dataset.pageMorph) && !ownsAsideMorphRef.current);
+
+    if (
+      latestRef.current.reducedMotion ||
+      typeof doc.startViewTransition !== 'function' ||
+      otherTransitionActive
+    ) {
+      setAimTransitioned(true);
+      setGimbalAimOpen(next);
+      scrollForAim();
+      return;
+    }
+
+    const token = ++asideMorphTokenRef.current;
+    ownsAsideMorphRef.current = true;
+    root.dataset.pageMorph = 'aside';
+
+    try {
+      const vt = doc.startViewTransition(() => {
+        flushSync(() => {
+          setAimTransitioned(false);
+          setGimbalAimOpen(next);
+        });
+      });
+
+      vt.finished
+        .finally(() => {
+          if (asideMorphTokenRef.current === token) {
+            ownsAsideMorphRef.current = false;
+            if (root.dataset.pageMorph === 'aside') {
+              delete root.dataset.pageMorph;
+            }
           }
-        } else {
-          window.requestAnimationFrame(() => {
-            asideRef.current?.scrollIntoView({ behavior, block: 'nearest' });
-          });
+          scrollForAim();
+        })
+        .catch(() => {
+          // Transition skipped or superseded
+        });
+    } catch {
+      if (asideMorphTokenRef.current === token) {
+        ownsAsideMorphRef.current = false;
+        if (root.dataset.pageMorph === 'aside') {
+          delete root.dataset.pageMorph;
         }
       }
-      return next;
-    });
+      setAimTransitioned(true);
+      setGimbalAimOpen(next);
+      scrollForAim();
+    }
   }, []);
 
+  const handleToggleGimbalAim = useCallback(() => {
+    commitGimbalAim(!latestRef.current.gimbalAimOpen);
+  }, [commitGimbalAim]);
+
   const handleCloseGimbalAim = useCallback(() => {
-    setAimTransitioned(true);
-    setGimbalAimOpen(false);
-  }, []);
+    commitGimbalAim(false);
+  }, [commitGimbalAim]);
 
   const handleOpenCalibration = useCallback(() => {
     setCalibrationMounted(true);
@@ -1365,7 +1441,9 @@ export function App() {
         <div
           className={`grid grid-cols-1 gap-4 lg:items-start xl:gap-5 ${
             projectorMode
-              ? 'lg:grid-cols-[minmax(560px,min(68%,calc((100svh-184px)*4/3)))_minmax(380px,1fr)]'
+              ? data.connection === 'live_hardware'
+                ? 'lg:grid-cols-[minmax(560px,min(68%,calc((100svh-204px)*4/3)))_minmax(380px,1fr)]'
+                : 'lg:grid-cols-[minmax(540px,min(64%,calc((100svh-276px)*4/3)))_minmax(380px,1fr)]'
               : 'lg:grid-cols-[minmax(500px,min(58%,calc((100svh-306px)*4/3)))_minmax(390px,1fr)]'
           }`}
         >
@@ -1406,7 +1484,10 @@ export function App() {
             }`}
           >
             {gimbalAimOpen && (
-              <div key="gimbal-aim" className="tab-slide-right">
+              <div
+                key="gimbal-aim"
+                className={aimTransitioned ? 'tab-slide-right' : undefined}
+              >
                 <GimbalAimSidebar
                   data={data}
                   onMoveGimbal={handleMoveGimbal}
@@ -1455,27 +1536,36 @@ export function App() {
                   type="button"
                   onClick={() => setStageControlsOpen((prev) => !prev)}
                   aria-expanded={stageControlsOpen}
-                  className="apple-press inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                  data-glass="regular"
+                  data-glass-host=""
+                  className="relative inline-flex h-8 cursor-pointer items-center whitespace-nowrap rounded-full text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                 >
-                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>
-                    {stageControlsOpen
-                      ? t('收起点位与云台控制', 'Hide Spot & Gimbal Controls')
-                      : t('展开点位与云台控制', 'Show Spot & Gimbal Controls')}
+                  <KitGlass kind="control" />
+                  <span className="relative z-10 inline-flex items-center gap-1.5 px-3.5">
+                    <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {stageControlsOpen
+                        ? t('收起点位与云台控制', 'Hide Spot & Gimbal Controls')
+                        : t('展开点位与云台控制', 'Show Spot & Gimbal Controls')}
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+                        stageControlsOpen ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
                   </span>
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 transition-transform duration-200 ${
-                      stageControlsOpen ? 'rotate-180' : ''
-                    }`}
-                    aria-hidden="true"
-                  />
                 </button>
               </div>
             </Collapsible>
 
             <div
               key="gimbal-hud-persistent-shell"
-              className={stageGimbalOpen ? '-mx-1 px-1 pb-2' : 'hidden'}
+              className={
+                stageGimbalOpen
+                  ? `-mx-1 px-1 pb-2 ${projectorMode ? 'animate-sentinel-fade-up' : ''}`
+                  : 'hidden'
+              }
               aria-hidden={!stageGimbalOpen ? true : undefined}
               inert={!stageGimbalOpen}
             >

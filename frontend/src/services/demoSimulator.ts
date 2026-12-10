@@ -196,7 +196,7 @@ function createInitialWeeklyHotspots(): WeeklyHotspot[] {
       total_blocks: 11,
       ebike_blocks: 7,
       avg_duration_min: 31,
-      daily_counts: [1, 2, 2, 2, 1, 2, 1],
+      daily_counts: [1, 1, 2, 1, 3, 2, 1],
       is_simulated: true,
     },
     {
@@ -206,7 +206,7 @@ function createInitialWeeklyHotspots(): WeeklyHotspot[] {
       total_blocks: 6,
       ebike_blocks: 2,
       avg_duration_min: 18,
-      daily_counts: [1, 0, 1, 1, 1, 1, 1],
+      daily_counts: [0, 1, 1, 0, 2, 1, 1],
       is_simulated: true,
     },
   ];
