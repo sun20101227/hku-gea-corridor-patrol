@@ -602,14 +602,50 @@ def main(argv: Sequence[str] | None = None) -> int:
         from backend.server.app import create_app
 
         application = create_app(settings=settings)
-        uvicorn.run(
-            application,
-            host=settings.host,
-            port=settings.port,
-            log_level=args.log_level,
-        )
+        listen_sock = _low_latency_listen_socket(settings.host, settings.port)
+        if listen_sock is not None:
+            uvicorn.run(application, fd=listen_sock.fileno(), log_level=args.log_level)
+        else:
+            uvicorn.run(
+                application,
+                host=settings.host,
+                port=settings.port,
+                log_level=args.log_level,
+            )
 
     return 0
+
+
+# Unsent bytes allowed to queue in the kernel per connection before the socket
+# reports "not writable". Small, so a slow Wi-Fi viewer back-pressures the MJPEG
+# generator (which then skips to the newest frame) instead of the kernel's
+# multi-MB autotuned send buffer piling up many seconds of stale frames.
+_TCP_NOTSENT_LOWAT_BYTES = 16 * 1024
+
+
+def _low_latency_listen_socket(host: str, port: int) -> "socket.socket | None":
+    """Bind the HTTP listener with TCP_NOTSENT_LOWAT (Linux); None -> plain uvicorn bind."""
+    import socket
+
+    if not sys.platform.startswith("linux"):
+        return None
+    notsent_lowat = getattr(socket, "TCP_NOTSENT_LOWAT", 25)  # 25 = Linux constant
+    try:
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Accepted connections inherit the listener's TCP options.
+        sock.setsockopt(socket.IPPROTO_TCP, notsent_lowat, _TCP_NOTSENT_LOWAT_BYTES)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.bind((host, port))
+        sock.listen(128)
+        sock.set_inheritable(True)
+        return sock
+    except OSError as exc:
+        logging.getLogger("sentinel").warning(
+            "Low-latency listener unavailable (%s); using default uvicorn bind.", exc
+        )
+        return None
 
 
 if __name__ == "__main__":
