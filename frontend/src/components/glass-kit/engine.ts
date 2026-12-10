@@ -288,6 +288,10 @@ export type GlassEngine = {
 
 /** Damped spring. `omega` = speed (rad/s), `zeta` = damping ratio (< 1 bounces). Returns true while moving. */
 export type Spring = { x: number; v: number }
+// Time per frame for glass views whose backdrop must be re-read (each a DOM snapshot,
+// 10-40 ms): at least one per frame, more while the frame stays under this budget.
+const REDRAW_BUDGET_MS = 10
+
 export function stepSpring(s: Spring, target: number, { omega, zeta }: { omega: number; zeta: number }, dt: number) {
   const d = s.x - target
   if (zeta > 0.9995) {
@@ -2897,6 +2901,13 @@ function createEngine(c: Compiled): GlassEngine | null {
       nears.clear()
     }
     const due: { v: GlassView; refresh: boolean; repaint: boolean }[] = []
+    // A page morph (language switch, stage layout) is a View Transition: the browser animates
+    // screenshots, so re-reading 30 glass backdrops in those frames only stalls the animation.
+    // Wait until it ends, then re-read a few per frame instead of all in one long frame.
+    const morphing = 'pageMorph' in document.documentElement.dataset
+    const frameStart = performance.now()
+    let redrawn = 0
+    let deferred = false
     let regroup = meltsChanged
     meltsChanged = false
     for (const v of views) {
@@ -2917,6 +2928,13 @@ function createEngine(c: Compiled): GlassEngine | null {
       const cursorHit = relight && !!state?.cursorLight
       const beamHit = rebeam && !!state?.pointerLight
       if (moving || glowing || v.dirty || again || cursorHit || beamHit) {
+        if (!moving && !glowing && (v.dirty || again)) {
+          if (morphing || (redrawn > 0 && performance.now() - frameStart > REDRAW_BUDGET_MS)) {
+            deferred = true
+            continue
+          }
+          redrawn += 1
+        }
         const refresh = v.dirty
         v.dirty = false
         v.repaint = false
@@ -2946,6 +2964,7 @@ function createEngine(c: Compiled): GlassEngine | null {
     if (running) for (const a of pictured) a.busy = true
     pictured.length = 0
     ranLast = running
+    if (deferred && !morphing) running = true
     if (running) wake()
     else {
       if (!raf) last = 0
@@ -3246,6 +3265,12 @@ function createEngine(c: Compiled): GlassEngine | null {
     invalidateAll()
   }
   // Theme switches (data-theme on <html>) re-read every colour without reacting to unrelated class/style/subtree changes.
+  // Views held back during a page morph are drawn once it ends (see REDRAW_BUDGET_MS).
+  const morphMo = new MutationObserver(() => {
+    if (!('pageMorph' in document.documentElement.dataset)) wake()
+  })
+  morphMo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-page-morph'] })
+  sig.addEventListener('abort', () => morphMo.disconnect())
   const themeMo = new MutationObserver(onThemeChange)
   themeMo.observe(document.documentElement, {
     attributes: true,

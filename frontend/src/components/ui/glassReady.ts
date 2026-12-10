@@ -24,6 +24,13 @@ function isWebGLGlassEligible(): boolean {
     (navigator.hardwareConcurrency ?? 4) <= 4;
   if (isPiArm) return false;
 
+  // Escape hatch / A-B test: localStorage 'sentinel-glass' = 'off' keeps the CSS glass only.
+  try {
+    if (window.localStorage.getItem('sentinel-glass') === 'off') return false;
+  } catch {
+    // storage blocked: keep the default
+  }
+
   if (typeof window.matchMedia === 'function') {
     if (window.matchMedia(REDUCED_TRANSPARENCY_QUERY).matches) return false;
     if (window.matchMedia(HIGH_CONTRAST_QUERY).matches) return false;

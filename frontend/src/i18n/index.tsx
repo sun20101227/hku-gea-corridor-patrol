@@ -7,7 +7,6 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { flushSync } from 'react-dom';
 
 export type Locale = 'zh' | 'en';
 
@@ -27,6 +26,8 @@ export interface BackendErrorLike {
 }
 
 const STORAGE_KEY = 'sentinel-locale';
+const LOCALE_FADE_OUT_MS = 150; // keep in step with index.css [data-locale-swap]
+const LOCALE_FADE_IN_MS = 280;
 const CJK_REGEX = /[\u4e00-\u9fff]/;
 
 const KNOWN_SPOT_TRANSLATIONS: ReadonlyArray<{ zh: string; en: string; aliases: string[] }> = [
@@ -527,73 +528,62 @@ export function LocaleProvider({
         if (document.documentElement.dataset.pageMorph === 'locale') {
           delete document.documentElement.dataset.pageMorph;
         }
+        delete document.documentElement.dataset.localeSwap;
       }
     };
   }, []);
 
+  // Language switch: dim the page on the compositor (opacity only, so it stays smooth while the
+  // main thread is busy), re-render while it is dim, then bring it back. A View Transition here
+  // froze the page for ~250 ms first (full-page snapshot of video + 30 glass canvases) and then
+  // played a 200 ms fade that read as an abrupt cut.
   const setLocale = useCallback((next: Locale) => {
-    if (next === localeRef.current) {
-      return;
-    }
     if (typeof document === 'undefined' || typeof window === 'undefined') {
       localeRef.current = next;
       setLocaleState(next);
       return;
     }
-
     const root = document.documentElement;
-    const prefersReduced =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const hasActiveTransition =
-      Boolean(root.dataset.themeSwitch) || Boolean(root.dataset.pageMorph);
-    const doc = document as Document & {
-      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
-    };
-
-    if (prefersReduced || hasActiveTransition || typeof doc.startViewTransition !== 'function') {
+    const apply = () => {
       localeRef.current = next;
       root.lang = next === 'zh' ? 'zh-CN' : 'en';
       setLocaleState(next);
+    };
+    if (next === localeRef.current && !root.dataset.localeSwap) {
+      return;
+    }
+    const prefersReduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const busy =
+      Boolean(root.dataset.themeSwitch) ||
+      (Boolean(root.dataset.pageMorph) && root.dataset.pageMorph !== 'locale');
+    if (prefersReduced || busy) {
+      apply();
       return;
     }
 
     const token = ++morphTokenRef.current;
     ownsMorphRef.current = true;
-    root.dataset.pageMorph = 'locale';
-
-    try {
-      const vt = doc.startViewTransition(() => {
-        localeRef.current = next;
-        root.lang = next === 'zh' ? 'zh-CN' : 'en';
-        flushSync(() => {
-          setLocaleState(next);
-        });
-      });
-
-      vt.finished
-        .finally(() => {
-          if (morphTokenRef.current === token) {
+    root.dataset.pageMorph = 'locale'; // also holds glass redraws until the swap is over
+    root.dataset.localeSwap = 'out';
+    window.setTimeout(() => {
+      if (morphTokenRef.current !== token) return;
+      apply();
+      // Two frames after the commit the new text is laid out: fade back in.
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          if (morphTokenRef.current !== token) return;
+          root.dataset.localeSwap = 'in';
+          window.setTimeout(() => {
+            if (morphTokenRef.current !== token) return;
+            delete root.dataset.localeSwap;
             ownsMorphRef.current = false;
-            if (root.dataset.pageMorph === 'locale') {
-              delete root.dataset.pageMorph;
-            }
-          }
+            if (root.dataset.pageMorph === 'locale') delete root.dataset.pageMorph;
+          }, LOCALE_FADE_IN_MS + 20);
         })
-        .catch(() => {
-          // Transition skipped or superseded
-        });
-    } catch {
-      if (morphTokenRef.current === token) {
-        ownsMorphRef.current = false;
-        if (root.dataset.pageMorph === 'locale') {
-          delete root.dataset.pageMorph;
-        }
-      }
-      localeRef.current = next;
-      root.lang = next === 'zh' ? 'zh-CN' : 'en';
-      setLocaleState(next);
-    }
+      );
+    }, LOCALE_FADE_OUT_MS);
   }, []);
 
   const toggleLocale = useCallback(() => {

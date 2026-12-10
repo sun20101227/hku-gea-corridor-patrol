@@ -349,14 +349,19 @@ html[data-page-morph="locale"] .glass-toolbar {
   view-transition-name: none;
 }
 
-html[data-page-morph="locale"]::view-transition-old(root) {
-  animation: vt-page-fade-out 115ms cubic-bezier(0.4, 0, 1, 1) both;
-  mix-blend-mode: normal;
+/* Language switch (i18n setLocale): dim on the compositor, swap text, fade back in. */
+html[data-locale-swap] #root {
+  will-change: opacity;
 }
 
-html[data-page-morph="locale"]::view-transition-new(root) {
-  animation: vt-page-fade-in 200ms cubic-bezier(0.22, 1, 0.36, 1) 25ms both;
-  mix-blend-mode: normal;
+html[data-locale-swap="out"] #root {
+  opacity: 0.2;
+  transition: opacity 150ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+html[data-locale-swap="in"] #root {
+  opacity: 1;
+  transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 html[data-page-morph="stage"] .sentinel-stage-hero {
