@@ -172,6 +172,7 @@ def _call_optional_kwargs(
 MODEL_LABELS: dict[str, tuple[str, str]] = {
     "yolo_world_x_416": ("YOLO-World-X（开放词汇预训练，最强，较慢）", "YOLO-World-X (open-vocabulary, strongest, slow)"),
     "open_vocab": ("YOLO-World-S（开放词汇预训练，快）", "YOLO-World-S (open-vocabulary, fast)"),
+    "blockage": ("第 0 代 blockage（组员自训，只认「杂物」，分不出易燃）", "Gen 0 blockage (team, clutter only)"),
     "monster_fireguard_g1_416": ("第 1 代（团队自训）", "Gen 1 (team-trained)"),
     "monster_fireguard_g2_416": ("第 2 代（团队自训 + 公开数据）", "Gen 2 (team + public data)"),
     "monster_fireguard_g3_416": ("第 3 代（X 蒸馏，团队训练）", "Gen 3 (distilled from X, team-trained)"),
