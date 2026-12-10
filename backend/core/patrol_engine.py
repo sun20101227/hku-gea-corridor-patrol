@@ -49,6 +49,7 @@ from backend.vision.hazard_scoring import (
     TrackedHazard,
     compute_hazard_score,
     compute_round_coeff,
+    obstruction_threshold_pct,
 )
 from backend.vision.spot_matcher import (
     FrameStabilityGate,
@@ -193,6 +194,21 @@ def _is_helmet_detection(det: Detection) -> bool:
     return "HELMET" in norm
 
 
+def detector_status(detector: Any) -> dict[str, Any]:
+    """Lazy wrapper around ``yolo_detector.detector_status`` (keeps cv2-free imports cheap)."""
+    try:
+        from backend.vision.yolo_detector import detector_status as _status
+    except Exception:  # pragma: no cover - OpenCV missing
+        return {
+            "kind": type(detector).__name__,
+            "simulated": bool(getattr(detector, "is_simulated", True)),
+            "main_model_loaded": False,
+            "people_masking": False,
+            "fallback_reason": None,
+        }
+    return _status(detector)
+
+
 def _load_overlay_renderer() -> Callable[..., np.ndarray] | None:
     try:
         from backend.vision.yolo_detector import render_overlay
@@ -251,7 +267,7 @@ def _fallback_render_overlay(
     priority = result.priority if result is not None else "NONE"
     accent = (
         (48, 59, 255)
-        if priority == "P1_EBIKE"
+        if priority == "P1_FLAMMABLE"
         else (0, 149, 255)
         if state in ("BLOCKED", "CHECKING")
         else (214, 86, 88)
@@ -333,6 +349,12 @@ class PatrolEngine:
         self._sync_analyzer_thresholds()
 
         self._dwell_sec = max(1.5, float(dwell_sec))
+        # A spot's round only advances on a real revisit at least this long after the last count.
+        self._round_min_interval_sec = max(0.0, float(_cfg(None, "round_min_interval_sec", 30.0)))
+        # Evacuation obstruction threshold (% of safety polygon) for exit spots; 2x elsewhere.
+        self._obstruction_min_pct = _clamp_float(float(_cfg(None, "obstruction_min_pct", 15.0)), 1.0, 100.0)
+        # Uncovered diff blob must be stationary for this many checks before it counts as "unknown".
+        self._unknown_min_streak = 3
         self._settle_sec = max(0.0, float(settle_sec))
         self._cleared_grace_sec = max(0.0, float(cleared_grace_sec))
         self._target_fps = _clamp_float(float(target_fps), 5.0, 30.0)
@@ -385,6 +407,7 @@ class PatrolEngine:
         self._spot_cleared_after_occupied: dict[str, bool] = {}
         self._spot_cleared_grace_until: dict[str, float] = {}
         self._spot_needs_round_increment: set[str] = set()
+        self._last_round_counted_at: dict[str, float] = {}
         self._last_recognized_spot_id: str | None = None
         self._last_ref_to_live_H: np.ndarray | None = None
 
@@ -556,7 +579,14 @@ class PatrolEngine:
             [p for p in presets if not p.repeat_dumping],
             key=lambda p: (-p.location_coeff, p.id),
         )
-        schedule = [p.id for p in repeat_spots for _ in range(2)] + [p.id for p in normal_spots]
+        # Repeat-dumping spots are visited twice per cycle, but never twice in a row:
+        # R + first half of normal spots + R + second half (e.g. B, A, B, C).
+        rids, nids = [p.id for p in repeat_spots], [p.id for p in normal_spots]
+        half = (len(nids) + 1) // 2
+        schedule = rids + nids[:half] + rids + nids[half:] if (rids and nids) else rids + nids
+        cyclic = schedule + schedule[:1]
+        if any(a == b for a, b in zip(cyclic, cyclic[1:])):
+            schedule = rids + nids
         self._patrol_schedule = schedule or [presets[0].id]
 
         if reset_cursor or self._schedule_cursor >= len(self._patrol_schedule):
@@ -565,10 +595,7 @@ class PatrolEngine:
             except ValueError:
                 self._schedule_cursor = 0
 
-        if repeat_spots and self._active_spot_id != repeat_spots[0].id:
-            self._next_spot_id = repeat_spots[0].id
-        else:
-            self._next_spot_id = self._patrol_schedule[(self._schedule_cursor + 1) % len(self._patrol_schedule)]
+        self._next_spot_id = self._patrol_schedule[(self._schedule_cursor + 1) % len(self._patrol_schedule)]
 
     def _get_disconnected_frame(self) -> np.ndarray:
         if self._disconnected_frame_cache is None:
@@ -783,13 +810,16 @@ class PatrolEngine:
                 if next_preset is None:
                     return
 
+                left_spot = next_preset.id != self._active_spot_id
                 self._active_spot_id = next_preset.id
                 self._spot_entered_at = now
                 self._settle_until = now + self._settle_sec
                 self._last_inspection_at = 0.0
                 self._streak = 0
                 self._transient_unreadable = 0
-                self._spot_needs_round_increment.add(next_preset.id)
+                if left_spot:
+                    # Only a real revisit (gimbal left the spot) may count as a new round.
+                    self._spot_needs_round_increment.add(next_preset.id)
                 self._suppressed_boxes.pop(next_preset.id, None)
                 self._last_ref_to_live_H = None
                 self._rebuild_patrol_schedule_locked(reset_cursor=False)
@@ -892,7 +922,7 @@ class PatrolEngine:
             if any(_is_no_helmet_detection(d) for d in helmet_dets):
                 eff_state, eff_priority = "BLOCKED", "P2_OBSTACLE"
             elif any(d.category in ("flammable", "ebike") for d in norm_dets):
-                eff_state, eff_priority, local_alert = "BLOCKED", "P1_EBIKE", True
+                eff_state, eff_priority, local_alert = "BLOCKED", "P1_FLAMMABLE", True
         elif helmet_dets:
             violators = [d for d in helmet_dets if _is_no_helmet_detection(d)]
             if violators:
@@ -909,7 +939,7 @@ class PatrolEngine:
                 self._slew_pid_to_target(target, w, h, dt)
                 primary_label = f"PID Lock: {target.label}"
                 if target.category in ("flammable", "ebike"):
-                    eff_state, eff_priority, local_alert = "BLOCKED", "P1_EBIKE", True
+                    eff_state, eff_priority, local_alert = "BLOCKED", "P1_FLAMMABLE", True
             else:
                 self.pid.reset()
 
@@ -1141,22 +1171,36 @@ class PatrolEngine:
             self._last_recognized_spot_id = matched.id
             if switched and not self._patrol_running:
                 self._active_spot_id = matched.id
-            inc_round = force_new_round or switched or (matched.id in self._spot_needs_round_increment)
+            revisit = switched or (matched.id in self._spot_needs_round_increment)
             self._spot_needs_round_increment.discard(matched.id)
+            mono = time.monotonic()
+            last_counted = self._last_round_counted_at.get(matched.id)
+            interval_ok = last_counted is None or (mono - last_counted) >= self._round_min_interval_sec
+            # Manual "advance round" (force_new_round) bypasses the interval; patrol
+            # revisits only count when enough real time has passed since the last count.
+            inc_round = bool(force_new_round or (revisit and interval_ok) or last_counted is None)
+            if inc_round:
+                self._last_round_counted_at[matched.id] = mono
 
         # Call CrossRoundTracker outside self._lock (serialized by self._inspection_lock)
-        prev_by_id = {hz.object_id: hz for hz in self.tracker.get_spot_hazards(matched.id)}
         tracked = self.tracker.update_spot(
-            matched.id, matched.name, matched.location_coeff, dets, eff_diff, scoring_polygon, now_iso=now_iso
+            matched.id,
+            matched.name,
+            matched.location_coeff,
+            dets,
+            eff_diff,
+            scoring_polygon,
+            now_iso=now_iso,
+            advance_round=inc_round,
+            obstruction_min_pct=obstruction_threshold_pct(matched.location_coeff, self._obstruction_min_pct),
+            unknown_min_streak=1 if force_new_round else self._unknown_min_streak,
         )
-        if not inc_round and prev_by_id:
-            tracked = self._preserve_in_visit_rounds(matched.id, tracked, prev_by_id)
 
         with self._lock:
             if tracked:
                 top = tracked[0]
                 v3_state = "DETECTED" if any(hz.category != "unknown" for hz in tracked) else "UNKNOWN_OBJ"
-                eff_state, eff_prio, label = "BLOCKED", ("P1_EBIKE" if top.category == "flammable" else "P2_OBSTACLE"), top.label
+                eff_state, eff_prio, label = "BLOCKED", ("P1_FLAMMABLE" if top.category == "flammable" else "P2_OBSTACLE"), top.label
                 occ, self._streak = _clamp_float(top.occupancy_pct / 100.0, 0.0, 1.0), max(self._streak + 1, top.rounds_present)
             else:
                 v3_state, eff_state, eff_prio, label = "CLEAR", "CLEAR", "NONE", "Clear"
@@ -1171,25 +1215,6 @@ class PatrolEngine:
             self._last_ref_to_live_H = (h_ref_to_live.copy() if (aligned_to_ref and h_ref_to_live is not None) else None)
             self._analysis_seq += 1
         return eff_res, tracked, v3_state, changed
-
-    def _preserve_in_visit_rounds(
-        self, spot_id: str, tracked: list[TrackedHazard], prev_by_id: dict[str, TrackedHazard]
-    ) -> list[TrackedHazard]:
-        """Keep `rounds_present` stable on 1 Hz ticks inside the same visit."""
-        adjusted: list[TrackedHazard] = []
-        for hz in tracked:
-            prev = prev_by_id.get(hz.object_id)
-            if prev is None:
-                adjusted.append(hz)
-                continue
-            keep = 1 if prev.category != hz.category else prev.rounds_present
-            rc = compute_round_coeff(keep)
-            sc = compute_hazard_score(hz.category, hz.occupancy_pct, hz.location_coeff, keep)
-            adjusted.append(replace(hz, rounds_present=keep, round_coeff=rc, hazard_score=sc, sound_alert=(keep >= 2 and sc > 6.0)))
-        adjusted.sort(key=lambda item: (-item.hazard_score, -item.rounds_present, item.object_id))
-        with self.tracker._lock:
-            self.tracker._active[spot_id] = list(adjusted)
-        return adjusted
 
     def _update_redump_state(self, matched: PresetSpot, now_occupied: bool) -> tuple[bool, int]:
         """Track `occupied -> clear -> occupied` repeat-dumping transitions with grace protection."""
@@ -1391,6 +1416,8 @@ class PatrolEngine:
                 flags.append("repeat_dumping")
             if hz.needs_human:
                 flags.append("needs_human")
+            if getattr(hz, "obstruction", False):
+                flags.append("exit_obstruction")
             if is_simulated:
                 flags.append("simulated")
             items.append(
@@ -1417,7 +1444,7 @@ class PatrolEngine:
                 )
             )
         self._cleanup_queue = items
-        self._sound_alert_active = any(item.rounds_present >= 2 and item.hazard_score > 6.0 for item in items)
+        self._sound_alert_active = any(item.sound_alert for item in items)
         self._local_alert_active = self._sound_alert_active
 
     # ------------------------------------------------------------------
@@ -1430,11 +1457,19 @@ class PatrolEngine:
         sim_scenario = self._safe_get_sim_scenario()
         pid_cfg = self._serialize_pid_config()
         cam_fps = self._safe_get_fps()
-        connection = "live_hardware" if (not pose.simulated and not self.camera.is_simulated) else "backend_sim"
+        detector_info = detector_status(self.detector)
+        # "live_hardware" only when gimbal, camera AND detector are all real.
+        all_real = (
+            not pose.simulated
+            and not self.camera.is_simulated
+            and not bool(detector_info.get("simulated", True))
+        )
+        connection = "live_hardware" if all_real else "backend_sim"
 
         with self._lock:
             return {
                 "connection": connection,
+                "detector": detector_info,
                 "mode": self._mode,
                 "patrol_running": bool(self._patrol_running),
                 "active_spot_id": self._active_spot_id,

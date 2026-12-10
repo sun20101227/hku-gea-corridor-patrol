@@ -115,7 +115,7 @@ function resolveAmbientState(data: SentinelState): AmbientState {
   if (
     data.sound_alert_active ||
     (topItem && topItem.category === 'flammable' && topItem.hazard_score > 6.0) ||
-    data.priority === 'P1_EBIKE'
+    data.priority === 'P1_FLAMMABLE'
   ) {
     return 'p1';
   }

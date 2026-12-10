@@ -267,7 +267,7 @@ function createInitialIncidents(): IncidentRecord[] {
       spot_id: 'B',
       spot_name: 'Fire Exit / 出口门前',
       state: 'BLOCKED',
-      priority: 'P1_EBIKE',
+      priority: 'P1_FLAMMABLE',
       label: 'flammable',
       occupancy_ratio: 0.13,
       streak: 1,
@@ -1556,7 +1556,7 @@ export class StandaloneSentinelSimulator {
         this.state = 'BLOCKED';
         const topScore = topItem?.hazard_score ?? 0;
         const isHighRisk = topScore > 6.0 || topItem?.category === 'flammable';
-        this.priority = isHighRisk ? 'P1_EBIKE' : 'P2_OBSTACLE';
+        this.priority = isHighRisk ? 'P1_FLAMMABLE' : 'P2_OBSTACLE';
         this.primaryLabel =
           canon === 'mixed_compare'
             ? `FLAMMABLE ${topScore.toFixed(1)} vs NON-FLAMMABLE`
@@ -1685,7 +1685,7 @@ export class StandaloneSentinelSimulator {
       this.recordLiveIncident(
         preset,
         'BLOCKED',
-        category === 'unknown' ? 'P3_REVIEW' : score > 6.0 ? 'P1_EBIKE' : 'P2_OBSTACLE',
+        category === 'unknown' ? 'P3_REVIEW' : score > 6.0 ? 'P1_FLAMMABLE' : 'P2_OBSTACLE',
         label,
         occupancyPct / 100
       );

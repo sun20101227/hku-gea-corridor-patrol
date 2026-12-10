@@ -138,7 +138,7 @@ function getSemanticColor(
     if (topItem.category === 'non_flammable') return APPLE_COLORS.teal;
     return APPLE_COLORS.orange;
   }
-  if (priority === 'P1_EBIKE') return APPLE_COLORS.red;
+  if (priority === 'P1_FLAMMABLE') return APPLE_COLORS.red;
   switch (state) {
     case 'CLEAR':
       return APPLE_COLORS.green;

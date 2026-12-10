@@ -225,6 +225,8 @@ class TrackedHazard:
     first_seen: str
     needs_human: bool
     sound_alert: bool
+    # Evacuation-route obstruction (any class), independent of the fire-hazard score.
+    obstruction: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -244,6 +246,7 @@ class TrackedHazard:
             "first_seen": self.first_seen,
             "needs_human": bool(self.needs_human),
             "sound_alert": bool(self.sound_alert),
+            "obstruction": bool(self.obstruction),
         }
 
 
@@ -255,6 +258,8 @@ class CrossRoundTracker:
         self._active: dict[str, list[TrackedHazard]] = {}
         self._seq: int = 0
         self.low_conf_human_thresh = float(low_conf_human_thresh)
+        # spot_id -> (bbox, consecutive checks) of an unconfirmed "unknown" diff blob
+        self._pending_unknown: dict[str, tuple[tuple[float, float, float, float], int]] = {}
 
     def _next_id(self, spot_id: str) -> str:
         self._seq += 1
@@ -272,8 +277,22 @@ class CrossRoundTracker:
         iou_thresh: float = 0.5,
         min_occ_pct: float = 3.0,
         unknown_diff_pct: float = 5.0,
+        advance_round: bool = True,
+        obstruction_min_pct: float | None = None,
+        unknown_min_streak: int = 1,
     ) -> list[TrackedHazard]:
-        """Match current spot detections + uncovered baseline diff against prior round."""
+        """Match current spot detections + uncovered baseline diff against prior round.
+
+        - ``advance_round``: ``True`` when this call is a genuine new patrol round
+          for the spot (gimbal left and came back after the minimum interval);
+          ``False`` for repeated checks inside one visit, which keep the round count.
+        - ``obstruction_min_pct``: when set, any object (any category) occupying at
+          least this % of the safety polygon for >= 2 rounds is an evacuation-route
+          obstruction and sounds the alert, independent of the fire-hazard score.
+        - ``unknown_min_streak``: an uncovered diff blob must stay in place for this
+          many consecutive checks before it becomes an "unknown" hazard (filters
+          people walking through when no person model is loaded).
+        """
         poly = _coerce_polygon_norm(polygon_norm)
         loc_c = float(location_coeff)
 
@@ -334,16 +353,23 @@ class CrossRoundTracker:
                         w,
                         h,
                     )
-                    candidates.append(
-                        {
-                            "category": "unknown",
-                            "label": _CANONICAL_LABELS["unknown"],
-                            "confidence": 0.0,
-                            "bbox": ubbox,
-                            "occupancy_pct": min(100.0, uncovered_pct),
-                            "needs_human": True,
-                        }
-                    )
+                    if self._unknown_blob_confirmed(spot_id, ubbox, iou_thresh, unknown_min_streak):
+                        candidates.append(
+                            {
+                                "category": "unknown",
+                                "label": _CANONICAL_LABELS["unknown"],
+                                "confidence": 0.0,
+                                "bbox": ubbox,
+                                "occupancy_pct": min(100.0, uncovered_pct),
+                                "needs_human": True,
+                            }
+                        )
+                else:
+                    self._unknown_blob_confirmed(spot_id, None, iou_thresh, unknown_min_streak)
+            else:
+                self._unknown_blob_confirmed(spot_id, None, iou_thresh, unknown_min_streak)
+        else:
+            self._unknown_blob_confirmed(spot_id, None, iou_thresh, unknown_min_streak)
 
         # 3. Greedy 1-to-1 cross-round IoU matching against previous hazards at this spot
         with self._lock:
@@ -370,7 +396,13 @@ class CrossRoundTracker:
                 if prev_match is not None:
                     obj_id = prev_match.object_id
                     first_seen = prev_match.first_seen
-                    rounds_present = prev_match.rounds_present + 1
+                    if not advance_round:
+                        # Same visit: keep the count (reset if the class changed).
+                        rounds_present = (
+                            prev_match.rounds_present if prev_match.category == cand["category"] else 1
+                        )
+                    else:
+                        rounds_present = prev_match.rounds_present + 1
                 else:
                     obj_id = self._next_id(spot_id)
                     first_seen = now_iso
@@ -381,7 +413,12 @@ class CrossRoundTracker:
                 flam_c = FLAMMABLE_COEFF.get(cat, 1.0)
                 round_c = compute_round_coeff(rounds_present)
                 score = compute_hazard_score(cat, occ_pct, loc_c, rounds_present)
-                sound_alert = (rounds_present >= 2) and (score > 6.0)
+                obstruction = (
+                    obstruction_min_pct is not None
+                    and rounds_present >= 2
+                    and occ_pct >= float(obstruction_min_pct)
+                )
+                sound_alert = ((rounds_present >= 2) and (score > 6.0)) or obstruction
 
                 next_items.append(
                     TrackedHazard(
@@ -401,12 +438,37 @@ class CrossRoundTracker:
                         first_seen=first_seen,
                         needs_human=bool(cand["needs_human"]),
                         sound_alert=sound_alert,
+                        obstruction=bool(obstruction),
                     )
                 )
 
             next_items.sort(key=lambda h: (-h.hazard_score, -h.rounds_present, h.object_id))
             self._active[spot_id] = next_items
             return list(next_items)
+
+    def _unknown_blob_confirmed(
+        self,
+        spot_id: str,
+        bbox: tuple[float, float, float, float] | None,
+        iou_thresh: float,
+        min_streak: int,
+    ) -> bool:
+        """Count consecutive checks with a stationary diff blob; ``bbox=None`` resets."""
+        with self._lock:
+            if bbox is None:
+                self._pending_unknown.pop(spot_id, None)
+                return False
+            # A blob already tracked as a hazard at this spot is confirmed.
+            if any(
+                hz.category == "unknown" and _box_iou(hz.bbox, bbox) >= float(iou_thresh)
+                for hz in self._active.get(spot_id, [])
+            ):
+                self._pending_unknown[spot_id] = (bbox, max(1, int(min_streak)))
+                return True
+            prev = self._pending_unknown.get(spot_id)
+            streak = prev[1] + 1 if prev is not None and _box_iou(prev[0], bbox) >= float(iou_thresh) else 1
+            self._pending_unknown[spot_id] = (bbox, streak)
+            return streak >= max(1, int(min_streak))
 
     def get_spot_hazards(self, spot_id: str) -> list[TrackedHazard]:
         with self._lock:
@@ -432,14 +494,22 @@ class CrossRoundTracker:
     def clear_spot(self, spot_id: str) -> None:
         with self._lock:
             self._active[spot_id] = []
+            self._pending_unknown.pop(spot_id, None)
 
     def reset(self) -> None:
         with self._lock:
             self._active.clear()
+            self._pending_unknown.clear()
+
+
+def obstruction_threshold_pct(location_coeff: float, base_pct: float = 15.0) -> float:
+    """Exit / stairwell spots (location_coeff >= 3.0) use ``base_pct``; other spots twice that."""
+    return float(base_pct) if float(location_coeff) >= 3.0 else float(base_pct) * 2.0
 
 
 __all__ = [
     "CrossRoundTracker",
+    "obstruction_threshold_pct",
     "FLAMMABLE_COEFF",
     "LOCATION_COEFF_DEFAULTS",
     "TrackedHazard",

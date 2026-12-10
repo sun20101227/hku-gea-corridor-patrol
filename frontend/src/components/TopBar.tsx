@@ -118,7 +118,7 @@ export function TopBar({
   const soundAlertActive = Boolean(data.sound_alert_active);
   const topHazardScore = data.cleanup_queue?.[0]?.hazard_score ?? 0;
   const isHighRiskAlert =
-    soundAlertActive || topHazardScore > 6.0 || data.priority === 'P1_EBIKE';
+    soundAlertActive || topHazardScore > 6.0 || data.priority === 'P1_FLAMMABLE';
 
   const fpsDisplay = Number.isFinite(data.fps) ? data.fps.toFixed(1) : '0.0';
   const latencyDisplay = Number.isFinite(data.latency_ms)

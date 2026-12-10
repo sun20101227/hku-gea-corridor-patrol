@@ -23,7 +23,7 @@ DetectionState = Literal[
     "MISALIGNED",
     "NO_REF",
 ]
-PriorityLevel = Literal["NONE", "P1_EBIKE", "P2_OBSTACLE", "P3_REVIEW"]
+PriorityLevel = Literal["NONE", "P1_FLAMMABLE", "P2_OBSTACLE", "P3_REVIEW"]
 OverlayMode = Literal["hud", "diff", "raw"]
 SimScenario = Literal[
     # V3 Guide 6 Flammable Corridor Patrol scenarios

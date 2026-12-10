@@ -32,6 +32,7 @@ from backend.vision import (
     compute_hazard_score,
     compute_polygon_overlap_pct,
     compute_round_coeff,
+    obstruction_threshold_pct,
     create_detector,
     default_yolo_imgsz,
     render_overlay,
@@ -274,7 +275,7 @@ class TestVisionFixes(unittest.TestCase):
             self.ref_bgr, cur_both, DEFAULT_ZONE, detector=_SpyDetector([person_det, ebike_det])
         )
         self.assertEqual(res_both.state, "BLOCKED")
-        self.assertEqual(res_both.priority, "P1_EBIKE")
+        self.assertEqual(res_both.priority, "P1_FLAMMABLE")
 
     # ------------------------------------------------------------------
     # Bug 6: E-bike overlap >= 0.15 gate (rejects 1-pixel false positives!)
@@ -306,7 +307,7 @@ class TestVisionFixes(unittest.TestCase):
             self.ref_bgr, cur_real, DEFAULT_ZONE, detector=_SpyDetector([false_ebike])
         )
         self.assertEqual(res_real.state, "BLOCKED")
-        self.assertEqual(res_real.priority, "P1_EBIKE")
+        self.assertEqual(res_real.priority, "P1_FLAMMABLE")
         self.assertEqual(res_real.primary_label, "E-bike")
 
     # ------------------------------------------------------------------
@@ -334,7 +335,7 @@ class TestVisionFixes(unittest.TestCase):
             expected = {
                 "clear": ("CLEAR", "NONE"),
                 "box": ("BLOCKED", "P2_OBSTACLE"),
-                "ebike": ("BLOCKED", "P1_EBIKE"),
+                "ebike": ("BLOCKED", "P1_FLAMMABLE"),
                 "bicycle": ("BLOCKED", "P2_OBSTACLE"),
                 "person": ("CLEAR", "NONE"),
                 "occluded": ("UNREADABLE", "P3_REVIEW"),
@@ -391,7 +392,7 @@ class TestVisionFixes(unittest.TestCase):
             det = create_detector(camera=cam, force_sim=True)
             res = self.analyzer.analyze(ref, frame, DEFAULT_ZONE, det)
             self.assertEqual(res.state, "BLOCKED")
-            self.assertEqual(res.priority, "P1_EBIKE")
+            self.assertEqual(res.priority, "P1_FLAMMABLE")
 
             spot_bilingual = "F3-A Elevator Lobby / 电梯前室"
             raw_out = render_overlay(frame, res, DEFAULT_ZONE, mode="raw", spot_name=spot_bilingual)
@@ -644,12 +645,17 @@ class TestVisionFixes(unittest.TestCase):
         self.assertEqual(r3[0].hazard_score, 15.6)
         self.assertTrue(r3[0].sound_alert)
 
-        # Same-size non_flammable metal chair at B across 3 rounds -> score=1.56 <= 6.0 -> NO sound alert
+        # Same-size non_flammable metal chair at B: low fire-hazard score (1.56) and,
+        # at 13% occupancy, below the 15% exit-obstruction threshold -> no alert.
         chair_det = Detection(label="Non-Flammable", confidence=0.89, bbox=box_13pct, category="non_flammable", in_zone=True)
         for idx in range(3):
-            rb = tracker.update_spot("B", "出口门前 / Fire Exit", 3.0, [chair_det], None, poly, f"2026-12-10T10:0{idx}:00Z")
+            rb = tracker.update_spot(
+                "B", "出口门前 / Fire Exit", 3.0, [chair_det], None, poly, f"2026-12-10T10:0{idx}:00Z",
+                obstruction_min_pct=obstruction_threshold_pct(3.0),
+            )
         self.assertEqual(rb[0].rounds_present, 3)
         self.assertEqual(rb[0].hazard_score, 1.56)
+        self.assertFalse(rb[0].obstruction)
         self.assertFalse(rb[0].sound_alert)
 
         # Uncovered baseline diff > 5% with empty detections -> "unknown" ("认不出"), coeff=1.0, needs_human=True
@@ -833,3 +839,86 @@ class TestVisionFixes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class TestGate3EvacuationAndRounds(unittest.TestCase):
+    """Gate 3 regressions: exit obstruction, real-revisit rounds, stationary unknown blobs."""
+
+    POLY = [(0.2, 0.4), (0.8, 0.4), (0.8, 0.9), (0.2, 0.9)]
+    HALF = (0.2, 0.4, 0.5, 0.9)  # 50% of POLY
+
+    def _chair(self) -> Detection:
+        return Detection(label="Non-Flammable", confidence=0.9, bbox=self.HALF, category="non_flammable", in_zone=True)
+
+    def test_non_flammable_blocking_half_the_route_alerts_at_every_spot(self) -> None:
+        for spot, loc in (("A", 3.0), ("B", 3.0), ("C", 1.0)):
+            tracker = CrossRoundTracker()
+            thr = obstruction_threshold_pct(loc)
+            r1 = tracker.update_spot(spot, spot, loc, [self._chair()], None, self.POLY, "t1", obstruction_min_pct=thr)
+            self.assertFalse(r1[0].sound_alert, msg=f"{spot}: round 1 must stay silent")
+            r2 = tracker.update_spot(spot, spot, loc, [self._chair()], None, self.POLY, "t2", obstruction_min_pct=thr)
+            self.assertTrue(r2[0].obstruction, msg=spot)
+            self.assertTrue(r2[0].sound_alert, msg=spot)
+            self.assertLess(r2[0].hazard_score, 6.0, msg="fire score itself stays low; alert comes from obstruction")
+
+    def test_flammable_still_ranks_above_non_flammable_at_equal_occupancy(self) -> None:
+        tracker = CrossRoundTracker()
+        flam = Detection(label="Flammable", confidence=0.9, bbox=self.HALF, category="flammable", in_zone=True)
+        tracker.update_spot("A", "A", 3.0, [flam], None, self.POLY, "t", obstruction_min_pct=15.0)
+        tracker.update_spot("B", "B", 3.0, [self._chair()], None, self.POLY, "t", obstruction_min_pct=15.0)
+        ranked = tracker.get_all_hazards()
+        self.assertEqual([h.category for h in ranked], ["flammable", "non_flammable"])
+
+    def test_checks_within_one_visit_do_not_advance_rounds(self) -> None:
+        tracker = CrossRoundTracker()
+        flam = Detection(label="Flammable", confidence=0.9, bbox=self.HALF, category="flammable", in_zone=True)
+        tracker.update_spot("B", "B", 3.0, [flam], None, self.POLY, "t0")
+        for _ in range(5):
+            r = tracker.update_spot("B", "B", 3.0, [flam], None, self.POLY, "t", advance_round=False)
+        self.assertEqual(r[0].rounds_present, 1)
+        self.assertFalse(r[0].sound_alert)
+        r = tracker.update_spot("B", "B", 3.0, [flam], None, self.POLY, "t", advance_round=True)
+        self.assertEqual(r[0].rounds_present, 2)
+        self.assertTrue(r[0].sound_alert)
+
+    def test_moving_diff_blob_never_becomes_unknown_but_stationary_one_does(self) -> None:
+        tracker = CrossRoundTracker()
+
+        def blob(x: int) -> np.ndarray:
+            m = np.zeros((480, 640), dtype=np.uint8)
+            cv2.rectangle(m, (x, 220), (x + 80, 420), 255, cv2.FILLED)
+            return m
+
+        # Person walking across the spot: blob moves every check -> nothing tracked
+        for x in (140, 230, 320, 410):
+            out = tracker.update_spot("A", "A", 3.0, [], blob(x), self.POLY, "t", advance_round=False, unknown_min_streak=3)
+            self.assertEqual(out, [])
+        # Stationary unknown object: confirmed on the 3rd consecutive check
+        outs = [tracker.update_spot("A", "A", 3.0, [], blob(300), self.POLY, "t", advance_round=False, unknown_min_streak=3) for _ in range(3)]
+        self.assertEqual([len(o) for o in outs], [0, 0, 1])
+        self.assertEqual(outs[-1][0].category, "unknown")
+
+
+class TestGate3PatrolSchedule(unittest.TestCase):
+    def test_repeat_spot_is_never_scheduled_twice_in_a_row(self) -> None:
+        from backend.core.patrol_engine import PatrolEngine
+        from backend.core.storage import PresetSpot
+
+        def spot(sid: str, loc: float, repeat: bool) -> PresetSpot:
+            return PresetSpot(id=sid, name=sid, floor="3F", yaw=2048, pitch=2048, location_coeff=loc, repeat_dumping=repeat)
+
+        for presets in (
+            [spot("A", 3.0, False), spot("B", 3.0, True), spot("C", 1.0, False)],
+            [spot("A", 3.0, True), spot("B", 3.0, True), spot("C", 1.0, False)],
+            [spot("A", 3.0, False), spot("B", 3.0, True)],
+        ):
+            fake = PatrolEngine.__new__(PatrolEngine)
+            fake._presets_cache, fake._schedule_cursor, fake._active_spot_id = presets, 0, presets[0].id
+            PatrolEngine._rebuild_patrol_schedule_locked(fake, reset_cursor=True)
+            sched = fake._patrol_schedule
+            cyc = sched + sched[:1]
+            self.assertFalse(any(a == b for a, b in zip(cyc, cyc[1:])), msg=f"consecutive repeat in {sched}")
+            for p in presets:
+                if p.repeat_dumping and len(presets) > 2:
+                    self.assertEqual(sched.count(p.id), 2, msg=str(sched))

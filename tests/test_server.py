@@ -218,7 +218,7 @@ class FakePatrolEngine:
                 "spot_id": "F3-A",
                 "spot_name": "Elevator Lobby / 电梯前室",
                 "state": "BLOCKED",
-                "priority": "P1_EBIKE",
+                "priority": "P1_FLAMMABLE",
                 "label": "e-bike",
                 "occupancy_ratio": 0.31,
                 "streak": 3,
@@ -283,7 +283,7 @@ class FakePatrolEngine:
             else "CLEAR"
         )
         priority = (
-            "P1_EBIKE"
+            "P1_FLAMMABLE"
             if self.sim_scenario in {"ebike", "cardboard_boxes", "mixed_compare"}
             else ("P2_OBSTACLE" if self.sim_scenario == "box" else "NONE")
         )
@@ -302,7 +302,7 @@ class FakePatrolEngine:
             "streak": 2 if state == "BLOCKED" else 0,
             "fps": 18.5,
             "latency_ms": 22.4,
-            "local_alert_active": priority == "P1_EBIKE",
+            "local_alert_active": priority == "P1_FLAMMABLE",
             "sim_scenario": self.sim_scenario,
             "gimbal": dict(self.gimbal),
             "quality": {

@@ -6,7 +6,7 @@ export type DetectionState =
   | 'UNREADABLE'
   | 'MISALIGNED'
   | 'NO_REF';
-export type PriorityLevel = 'NONE' | 'P1_EBIKE' | 'P2_OBSTACLE' | 'P3_REVIEW';
+export type PriorityLevel = 'NONE' | 'P1_FLAMMABLE' | 'P2_OBSTACLE' | 'P3_REVIEW';
 export type OverlayMode = 'hud' | 'diff' | 'raw';
 export type SimScenario =
   | 'clear'

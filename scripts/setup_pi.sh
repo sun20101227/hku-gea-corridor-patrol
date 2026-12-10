@@ -251,6 +251,36 @@ mkdir -p "${PROJECT_ROOT}/data/refs" \
          "${PROJECT_ROOT}/data/negatives" \
          "${PROJECT_ROOT}/data/logs"
 
+# Model weights: the backend never downloads weights at runtime.
+#  - yolo11n.pt (COCO person model) masks passers-by; without it a person standing
+#    in a spot becomes an "unknown" object.
+#  - best.pt (team-trained 2-class model) must be copied in by hand.
+echo "[MODELS] Checking YOLO weights in ${PROJECT_ROOT} and ${PROJECT_ROOT}/models ..."
+mkdir -p "${PROJECT_ROOT}/models"
+if [[ ! -f "${PROJECT_ROOT}/yolo11n.pt" ]] && [[ ! -f "${PROJECT_ROOT}/models/yolo11n.pt" ]]; then
+    if [[ -f "${HOME}/gimbal/yolo11n.pt" ]]; then
+        cp "${HOME}/gimbal/yolo11n.pt" "${PROJECT_ROOT}/models/yolo11n.pt"
+        echo "      Copied yolo11n.pt from ~/gimbal."
+    elif command -v curl >/dev/null 2>&1; then
+        echo "      Downloading yolo11n.pt (Ultralytics official release asset, ~5.4 MB)..."
+        curl -fL --retry 3 -o "${PROJECT_ROOT}/models/yolo11n.pt.part" \
+            "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt" \
+            && mv "${PROJECT_ROOT}/models/yolo11n.pt.part" "${PROJECT_ROOT}/models/yolo11n.pt" \
+            || { rm -f "${PROJECT_ROOT}/models/yolo11n.pt.part"; echo "      [WARN] Download failed: copy yolo11n.pt into ${PROJECT_ROOT}/models/ by hand."; }
+    fi
+fi
+for w in yolo11n.pt best.pt; do
+    f=""
+    [[ -f "${PROJECT_ROOT}/${w}" ]] && f="${PROJECT_ROOT}/${w}"
+    [[ -z "${f}" && -f "${PROJECT_ROOT}/models/${w}" ]] && f="${PROJECT_ROOT}/models/${w}"
+    if [[ -n "${f}" ]]; then
+        echo "      [OK] ${w}  sha256=$(sha256sum "${f}" | cut -c1-16)…  (${f})"
+    else
+        echo "      [MISSING] ${w} — with a real camera the server refuses to start without best.pt"
+        echo "                (or start with --allow-no-model; the UI then shows 'detector disabled')."
+    fi
+done
+
 # Make launcher and field benchmark scripts executable
 chmod +x "${PROJECT_ROOT}/scripts/run_sentinel.sh" \
          "${PROJECT_ROOT}/scripts/setup_pi.sh" \

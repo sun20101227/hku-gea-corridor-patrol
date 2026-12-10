@@ -128,7 +128,7 @@ class AnalysisResult:
     """Complete per-frame baseline-diff + YOLO inspection output."""
 
     state: str  # "CLEAR" | "CHECKING" | "BLOCKED" | "UNREADABLE" | "MISALIGNED" | "NO_REF"
-    priority: str  # "NONE" | "P1_EBIKE" | "P2_OBSTACLE" | "P3_REVIEW"
+    priority: str  # "NONE" | "P1_FLAMMABLE" | "P2_OBSTACLE" | "P3_REVIEW"
     primary_label: str
     occupancy_ratio: float
     quality: QualityReport
@@ -727,13 +727,13 @@ class BaselineDiffAnalyzer:
             occupancy_ratio >= self.min_area_frac or max_flam_overlap_px >= min_ebike_pixels
         ):
             state = "BLOCKED"
-            priority = "P1_EBIKE"
+            priority = "P1_FLAMMABLE"
             primary_label = "Flammable"
         elif confirmed_ebike is not None and (
             occupancy_ratio >= self.min_area_frac or max_ebike_overlap_px >= min_ebike_pixels
         ):
             state = "BLOCKED"
-            priority = "P1_EBIKE"
+            priority = "P1_FLAMMABLE"
             primary_label = "E-bike"
         elif occupancy_ratio >= self.min_area_frac:
             state = "BLOCKED"

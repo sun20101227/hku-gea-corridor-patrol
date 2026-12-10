@@ -666,7 +666,7 @@ interface PriorityVisuals {
 }
 
 const LEGACY_PRIORITY_STYLES: Record<PriorityLevel, PriorityVisuals> = {
-  P1_EBIKE: {
+  P1_FLAMMABLE: {
     badgeZh: '0 易燃物 · 高危',
     badgeEn: '0 Flammable · High',
     railColor: 'bg-[#FF3B30] dark:bg-[#FF453A]',

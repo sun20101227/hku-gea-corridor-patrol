@@ -492,7 +492,7 @@ function resolveStatusPresentation(
     };
   }
 
-  if (v3State === 'DETECTED' || topItem || state === 'BLOCKED' || priority === 'P1_EBIKE') {
+  if (v3State === 'DETECTED' || topItem || state === 'BLOCKED' || priority === 'P1_FLAMMABLE') {
     if (topItem) {
       const scoreStr = topItem.hazard_score.toFixed(1);
       const occ = Math.round(topItem.occupancy_pct);

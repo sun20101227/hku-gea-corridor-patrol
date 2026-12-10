@@ -52,7 +52,7 @@ PRIORITY_RANK: dict[str, int] = {
     "NONE": 0,
     "P3_REVIEW": 1,
     "P2_OBSTACLE": 2,
-    "P1_EBIKE": 3,
+    "P1_FLAMMABLE": 3,
 }
 
 # §5.7 State-change-only 14-column CSV schema
@@ -1457,7 +1457,7 @@ class StorageManager:
             self._increment_weekly_stats_locked(
                 spot_id=spot_id,
                 spot_name=spot_name,
-                is_high_risk=(priority == "P1_EBIKE"),
+                is_high_risk=(priority == "P1_FLAMMABLE"),
                 is_simulated=is_simulated,
                 timestamp=timestamp,
             )
@@ -1574,7 +1574,7 @@ class StorageManager:
             spot_id=str(row["spot_id"]),
             spot_name=str(row["spot_name"]),
             state=str(row["state"]),
-            priority=str(row["priority"]),
+            priority=("P1_FLAMMABLE" if str(row["priority"]) == "P1_EBIKE" else str(row["priority"])),
             label=str(row["label"]),
             occupancy_ratio=float(row["occupancy_ratio"]),
             streak=int(row["streak"]),
