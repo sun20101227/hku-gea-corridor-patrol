@@ -795,6 +795,7 @@ export function PhotoAnalysisPage() {
                   }
                 }}
                 size="sm"
+                variant="glass"
                 role="tablist"
                 ariaLabel={t('工作区切换', 'Workspace navigation')}
               />
@@ -807,6 +808,7 @@ export function PhotoAnalysisPage() {
               options={LOCALE_OPTIONS}
               onChange={setLocale}
               size="sm"
+              variant="glass"
               role="radiogroup"
               ariaLabel={t('界面语言切换', 'Interface language')}
             />

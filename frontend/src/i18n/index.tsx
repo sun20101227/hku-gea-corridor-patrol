@@ -4,8 +4,10 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 
 export type Locale = 'zh' | 'en';
 
@@ -494,6 +496,10 @@ export function LocaleProvider({
   children: React.ReactNode;
 }): React.JSX.Element {
   const [locale, setLocaleState] = useState<Locale>(readInitialLocale);
+  const localeRef = useRef<Locale>(locale);
+  localeRef.current = locale;
+  const morphTokenRef = useRef(0);
+  const ownsMorphRef = useRef(false);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -506,13 +512,86 @@ export function LocaleProvider({
     }
   }, [locale]);
 
+  useEffect(() => {
+    return () => {
+      morphTokenRef.current += 1;
+      if (ownsMorphRef.current && typeof document !== 'undefined') {
+        ownsMorphRef.current = false;
+        if (document.documentElement.dataset.pageMorph === 'locale') {
+          delete document.documentElement.dataset.pageMorph;
+        }
+      }
+    };
+  }, []);
+
   const setLocale = useCallback((next: Locale) => {
-    setLocaleState(next);
+    if (next === localeRef.current) {
+      return;
+    }
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+      localeRef.current = next;
+      setLocaleState(next);
+      return;
+    }
+
+    const root = document.documentElement;
+    const prefersReduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const hasActiveTransition =
+      Boolean(root.dataset.themeSwitch) || Boolean(root.dataset.pageMorph);
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+    };
+
+    if (prefersReduced || hasActiveTransition || typeof doc.startViewTransition !== 'function') {
+      localeRef.current = next;
+      root.lang = next === 'zh' ? 'zh-CN' : 'en';
+      setLocaleState(next);
+      return;
+    }
+
+    const token = ++morphTokenRef.current;
+    ownsMorphRef.current = true;
+    root.dataset.pageMorph = 'locale';
+
+    try {
+      const vt = doc.startViewTransition(() => {
+        localeRef.current = next;
+        root.lang = next === 'zh' ? 'zh-CN' : 'en';
+        flushSync(() => {
+          setLocaleState(next);
+        });
+      });
+
+      vt.finished
+        .finally(() => {
+          if (morphTokenRef.current === token) {
+            ownsMorphRef.current = false;
+            if (root.dataset.pageMorph === 'locale') {
+              delete root.dataset.pageMorph;
+            }
+          }
+        })
+        .catch(() => {
+          // Transition skipped or superseded
+        });
+    } catch {
+      if (morphTokenRef.current === token) {
+        ownsMorphRef.current = false;
+        if (root.dataset.pageMorph === 'locale') {
+          delete root.dataset.pageMorph;
+        }
+      }
+      localeRef.current = next;
+      root.lang = next === 'zh' ? 'zh-CN' : 'en';
+      setLocaleState(next);
+    }
   }, []);
 
   const toggleLocale = useCallback(() => {
-    setLocaleState((prev) => (prev === 'zh' ? 'en' : 'zh'));
-  }, []);
+    setLocale(localeRef.current === 'zh' ? 'en' : 'zh');
+  }, [setLocale]);
 
   const t = useCallback(
     (zh: string, en: string) => (locale === 'zh' ? zh : en),

@@ -29,18 +29,21 @@
   --surface-control-hover: rgba(24, 24, 27, 0.095);
   --surface-scrim: rgba(15, 23, 42, 0.34);
 
-  /* Tier 2 Floating Glass Fallback Tokens (WCAG AA bar + qiyu-diary airy crystal pill) */
+  /* Tier 2 Floating Glass Fallback Tokens (WCAG AA bar + feather-light crystal pills) */
   --lg-bar-bg: rgba(255, 255, 255, 0.78);
   --lg-regular-bg: rgba(255, 255, 255, 0.52);
   --lg-regular-shadow:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.9),
     inset 0 0 0 1px rgba(255, 255, 255, 0.65),
-    0 0 0 0.5px rgba(15, 23, 42, 0.09),
-    0 6px 18px -5px rgba(15, 23, 42, 0.12);
+    0 0 0 0.5px rgba(15, 23, 42, 0.08),
+    0 2px 8px -3px rgba(15, 23, 42, 0.065),
+    0 1px 2px rgba(15, 23, 42, 0.03);
+  --lg-panel-shadow: 0 12px 32px -12px rgba(15, 23, 42, 0.14);
   --lg-control-bg: rgba(255, 255, 255, 0.84);
   --lg-panel-bg: rgba(255, 255, 255, 0.9);
   --lg-bar-solid: #f4f7fc;
   --lg-thumb-solid: #ffffff;
+  --lg-glass-seg-active: #e8eef6;
 
   /* Primary Machined Ink Action & Focus Ring */
   --action-primary-bg: #18181b;
@@ -198,12 +201,14 @@
   --lg-regular-shadow:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.24),
     inset 0 0 0 1px rgba(255, 255, 255, 0.12),
-    0 0 0 0.5px rgba(0, 0, 0, 0.45),
-    0 8px 20px -5px rgba(0, 0, 0, 0.52);
+    0 0 0 0.5px rgba(0, 0, 0, 0.34),
+    0 4px 12px -4px rgba(0, 0, 0, 0.22);
+  --lg-panel-shadow: 0 16px 38px -12px rgba(0, 0, 0, 0.44);
   --lg-control-bg: rgba(24, 30, 42, 0.86);
   --lg-panel-bg: rgba(24, 29, 40, 0.9);
   --lg-bar-solid: #121722;
   --lg-thumb-solid: #2f3644;
+  --lg-glass-seg-active: #384152;
 
   --action-primary-bg: #f4f4f5;
   --action-primary-fg: #09090b;
@@ -329,6 +334,50 @@ html[data-theme-switch]::view-transition-new(root) {
 /* Let sticky TopBar join root during circular theme reveal instead of snapping in a sibling group */
 html[data-theme-switch] .glass-toolbar {
   view-transition-name: none;
+}
+
+/* Full-Page View Transitions — Locale Cross-Dissolve & Stage Mode Spatial Morph */
+html[data-page-morph="locale"] .glass-toolbar {
+  view-transition-name: none;
+}
+
+html[data-page-morph="locale"]::view-transition-old(root) {
+  animation: vt-page-fade-out 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html[data-page-morph="locale"]::view-transition-new(root) {
+  animation: vt-page-fade-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html[data-page-morph="stage"] .sentinel-stage-hero {
+  view-transition-name: sentinel-stage-hero;
+}
+
+html[data-page-morph="stage"] .sentinel-stage-aside {
+  view-transition-name: sentinel-stage-aside;
+}
+
+html[data-page-morph="stage"]::view-transition-group(sentinel-stage-hero),
+html[data-page-morph="stage"]::view-transition-group(sentinel-stage-aside) {
+  animation-duration: 320ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html[data-page-morph="stage"]::view-transition-old(sentinel-stage-hero),
+html[data-page-morph="stage"]::view-transition-new(sentinel-stage-hero),
+html[data-page-morph="stage"]::view-transition-old(sentinel-stage-aside),
+html[data-page-morph="stage"]::view-transition-new(sentinel-stage-aside) {
+  height: 100%;
+  width: 100%;
+  object-fit: fill;
+}
+
+html[data-page-morph="stage"]::view-transition-old(root) {
+  animation: vt-page-fade-out 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html[data-page-morph="stage"]::view-transition-new(root) {
+  animation: vt-page-fade-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* ============================================================================
@@ -510,6 +559,7 @@ html[data-theme-switch] .glass-toolbar {
     background: var(--lg-panel-bg);
     -webkit-backdrop-filter: saturate(175%) blur(16px);
     backdrop-filter: saturate(175%) blur(16px);
+    box-shadow: var(--lg-panel-shadow);
   }
 
   /* Lightweight Sticky 100vw Topbar (0ms drawDom scroll jank, crisp bottom divider, WCAG AA) */
@@ -980,6 +1030,24 @@ html[data-theme-switch] .glass-toolbar {
   }
 }
 
+@keyframes vt-page-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes vt-page-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 @keyframes sentinel-pulse {
   0%,
   100% {
@@ -1308,6 +1376,7 @@ html[data-theme-switch] .glass-toolbar {
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
     border-color: var(--border-strong) !important;
+    box-shadow: 0 0 0 1px var(--border-strong) !important;
   }
 
   .glass-toolbar,
@@ -1332,6 +1401,13 @@ html[data-theme-switch] .glass-toolbar {
     transition-duration: 0.01ms !important;
     transition-delay: 0ms !important;
     scroll-behavior: auto !important;
+  }
+
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
   }
 
   .motion-safe-opacity {

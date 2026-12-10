@@ -1317,7 +1317,7 @@ function GimbalCompassInner({
               style={{
                 background: 'color-mix(in srgb, var(--surface-card) 24%, transparent)',
                 boxShadow:
-                  'inset 0 1px 1.5px rgba(255, 255, 255, 0.85), inset 0 -1px 1.5px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.18)',
+                  'inset 0 1px 1.5px rgba(255, 255, 255, 0.88), inset 0 -1px 1px rgba(0, 0, 0, 0.06), 0 1.5px 5px rgba(0, 0, 0, 0.10)',
               }}
             >
               <span
@@ -1497,7 +1497,7 @@ function GimbalCompassInner({
                   left: `${P_TRACK_LEFT_PCT}%`,
                   background: 'color-mix(in srgb, var(--surface-card) 86%, transparent)',
                   boxShadow:
-                    'inset 0 1px 0.5px rgba(255, 255, 255, 0.85), 0 1.5px 4px rgba(0, 0, 0, 0.2)',
+                    'inset 0 1px 0.5px rgba(255, 255, 255, 0.88), 0 1px 3.5px rgba(0, 0, 0, 0.11)',
                 }}
               >
                 <span
@@ -1723,7 +1723,7 @@ function GimbalCompassInner({
                 top: `${Y_TRACK_TOP_PCT}%`,
                 background: 'color-mix(in srgb, var(--surface-card) 86%, transparent)',
                 boxShadow:
-                  'inset 0 1px 0.5px rgba(255, 255, 255, 0.85), 0 1.5px 4px rgba(0, 0, 0, 0.2)',
+                  'inset 0 1px 0.5px rgba(255, 255, 255, 0.88), 0 1px 3.5px rgba(0, 0, 0, 0.11)',
               }}
             >
               <span

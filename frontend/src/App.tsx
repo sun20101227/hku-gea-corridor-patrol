@@ -352,6 +352,8 @@ export function App() {
   const asideRef = useRef<HTMLElement | null>(null);
   const themeSwitchTokenRef = useRef(0);
   const ownsThemeSwitchRef = useRef(false);
+  const stageMorphTokenRef = useRef(0);
+  const ownsStageMorphRef = useRef(false);
   const toastSeqRef = useRef(0);
   const lastToastDedupRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -461,6 +463,12 @@ export function App() {
       if (ownsThemeSwitchRef.current) {
         ownsThemeSwitchRef.current = false;
         delete document.documentElement.dataset.themeSwitch;
+      }
+      if (ownsStageMorphRef.current) {
+        ownsStageMorphRef.current = false;
+        if (document.documentElement.dataset.pageMorph === 'stage') {
+          delete document.documentElement.dataset.pageMorph;
+        }
       }
     };
   }, []);
@@ -623,6 +631,14 @@ export function App() {
       Math.max(y, window.innerHeight - y)
     );
 
+    if (ownsStageMorphRef.current) {
+      stageMorphTokenRef.current += 1;
+      ownsStageMorphRef.current = false;
+      if (root.dataset.pageMorph === 'stage') {
+        delete root.dataset.pageMorph;
+      }
+    }
+
     const token = ++themeSwitchTokenRef.current;
     ownsThemeSwitchRef.current = true;
     root.dataset.themeSwitch = 'prep';
@@ -699,17 +715,79 @@ export function App() {
     });
   }, [pushToast]);
 
-  const handleToggleProjector = useCallback(() => {
-    startTransition(() => {
-      setProjectorMode((prev) => {
-        const next = !prev;
+  const commitProjectorMode = useCallback((next: boolean) => {
+    if (next === latestRef.current.projectorMode) return;
+    latestRef.current.projectorMode = next;
+
+    const applyFallback = () => {
+      startTransition(() => {
+        setProjectorMode(next);
         if (next) {
           setStageControlsOpen(false);
         }
-        return next;
       });
-    });
+    };
+
+    const root = document.documentElement;
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => {
+        finished: Promise<void>;
+      };
+    };
+
+    const otherTransitionActive =
+      Boolean(root.dataset.themeSwitch) ||
+      (Boolean(root.dataset.pageMorph) && !ownsStageMorphRef.current);
+
+    if (
+      latestRef.current.reducedMotion ||
+      typeof doc.startViewTransition !== 'function' ||
+      otherTransitionActive
+    ) {
+      applyFallback();
+      return;
+    }
+
+    const token = ++stageMorphTokenRef.current;
+    ownsStageMorphRef.current = true;
+    root.dataset.pageMorph = 'stage';
+
+    try {
+      const vt = doc.startViewTransition(() => {
+        flushSync(() => {
+          setProjectorMode(next);
+          if (next) {
+            setStageControlsOpen(false);
+          }
+        });
+      });
+
+      vt.finished
+        .finally(() => {
+          if (stageMorphTokenRef.current === token) {
+            ownsStageMorphRef.current = false;
+            if (root.dataset.pageMorph === 'stage') {
+              delete root.dataset.pageMorph;
+            }
+          }
+        })
+        .catch(() => {
+          // Transition skipped or superseded
+        });
+    } catch {
+      if (stageMorphTokenRef.current === token) {
+        ownsStageMorphRef.current = false;
+        if (root.dataset.pageMorph === 'stage') {
+          delete root.dataset.pageMorph;
+        }
+      }
+      applyFallback();
+    }
   }, []);
+
+  const handleToggleProjector = useCallback(() => {
+    commitProjectorMode(!latestRef.current.projectorMode);
+  }, [commitProjectorMode]);
 
   const handleToggleGimbalAim = useCallback(() => {
     setAimTransitioned(true);
@@ -1117,7 +1195,7 @@ export function App() {
           return;
         }
         if (snap.projectorMode) {
-          setProjectorMode(false);
+          commitProjectorMode(false);
           pushToast({
             kind: 'stage',
             tone: 'info',
@@ -1196,6 +1274,7 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    commitProjectorMode,
     handleAdvanceRound,
     handleCaptureReference,
     handleCloseGimbalAim,
@@ -1293,7 +1372,7 @@ export function App() {
           {/* Row 1, Col 1: Hero Corridor Vision Stage (clean single-frame optical housing) */}
           <section
             aria-label={t('通道视觉主画布', 'Corridor Vision Stage')}
-            className="min-w-0 lg:col-start-1 lg:row-start-1"
+            className="sentinel-stage-hero min-w-0 lg:col-start-1 lg:row-start-1"
           >
             <VisionViewport
               data={data}
@@ -1322,7 +1401,7 @@ export function App() {
                     'Unified Cleanup Priority Table and History'
                   )
             }
-            className={`flex min-w-0 flex-col lg:sticky lg:top-[64px] lg:col-start-2 lg:row-start-1 ${
+            className={`sentinel-stage-aside flex min-w-0 flex-col lg:sticky lg:top-[64px] lg:col-start-2 lg:row-start-1 ${
               projectorMode ? '' : 'lg:row-span-2'
             }`}
           >

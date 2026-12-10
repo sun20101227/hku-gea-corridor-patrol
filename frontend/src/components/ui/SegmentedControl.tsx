@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useReducedMotion } from '../../motion';
-import { GlassLens } from './KitGlass';
+import { GlassLens, KitGlass } from './KitGlass';
 import { useGlassReady } from './glassReady';
 
 export interface SegmentedOption<T extends string> {
@@ -27,6 +27,7 @@ export interface SegmentedControlProps<T extends string> {
   onChange: (value: T) => void;
   ariaLabel: string;
   size?: 'sm' | 'md';
+  variant?: 'recessed' | 'glass';
   role?: 'radiogroup' | 'tablist';
   fullWidth?: boolean;
   className?: string;
@@ -54,6 +55,7 @@ export function SegmentedControl<T extends string>({
   onChange,
   ariaLabel,
   size = 'md',
+  variant = 'recessed',
   role = 'radiogroup',
   fullWidth = false,
   className = '',
@@ -66,12 +68,14 @@ export function SegmentedControl<T extends string>({
 
   const valueRef = useRef<T>(value);
   const reducedMotionRef = useRef<boolean>(reducedMotion);
+  const variantRef = useRef<'recessed' | 'glass'>(variant);
   const prevValueRef = useRef<T>(value);
   valueRef.current = value;
   reducedMotionRef.current = reducedMotion;
+  variantRef.current = variant;
 
   const [pill, setPill] = useState<PillGeometry>({
-    left: 3,
+    left: variant === 'glass' ? 0 : 3,
     width: 0,
     visible: false,
     animate: false,
@@ -92,7 +96,8 @@ export function SegmentedControl<T extends string>({
       return;
     }
 
-    const nextLeft = Math.max(3, btnLeft);
+    const minPad = variantRef.current === 'glass' ? 0 : 3;
+    const nextLeft = Math.max(minPad, btnLeft);
 
     setPill((prev) => {
       if (prev.visible && prev.left === nextLeft && prev.width === btnWidth) {
@@ -174,8 +179,14 @@ export function SegmentedControl<T extends string>({
   );
 
   const isTabList = role === 'tablist';
-  const sizeClasses =
-    size === 'sm' ? 'h-7 px-2.5 text-[11px] gap-1' : 'h-8 px-3 text-[12px] gap-1.5';
+  const isGlass = variant === 'glass';
+  const sizeClasses = isGlass
+    ? size === 'sm'
+      ? 'h-full px-2.5 text-[11px] gap-1'
+      : 'h-full px-3 text-[12px] gap-1.5'
+    : size === 'sm'
+      ? 'h-7 px-2.5 text-[11px] gap-1'
+      : 'h-8 px-3 text-[12px] gap-1.5';
 
   // Compositor-only translate3d glide when WebGL2 GlassLens is inactive (0 width animation thrash)
   const useFallbackSlider = !glassReady && !reducedMotion && pill.visible;
@@ -185,20 +196,33 @@ export function SegmentedControl<T extends string>({
     transition: pill.animate ? 'transform 200ms cubic-bezier(0.2, 0, 0, 1)' : 'none',
   };
 
-  return (
+  const highlightSurfaceClass = isGlass
+    ? 'bg-[var(--lg-glass-seg-active)] shadow-none'
+    : 'apple-segmented-thumb bg-[var(--lg-thumb-solid)]';
+
+  const trackNode = (
     <div
       ref={trackRef}
       role={role}
       aria-label={ariaLabel}
-      title={title}
+      title={isGlass ? undefined : title}
       data-glass-host=""
-      className={[
-        'apple-segmented relative isolate inline-flex items-center select-none',
-        fullWidth ? 'w-full' : 'shrink-0',
-        className,
-      ]
-        .filter(Boolean)
-        .join(' ')}
+      className={
+        isGlass
+          ? [
+              'relative z-10 isolate inline-flex h-full items-center rounded-full select-none',
+              fullWidth ? 'w-full' : 'shrink-0',
+            ]
+              .filter(Boolean)
+              .join(' ')
+          : [
+              'apple-segmented relative isolate inline-flex items-center select-none',
+              fullWidth ? 'w-full' : 'shrink-0',
+              className,
+            ]
+              .filter(Boolean)
+              .join(' ')
+      }
     >
       {/* Progressive WebGL2 Liquid Glass sliding lens (zero rainbow dispersion) */}
       <GlassLens value={value} dispersion={0} />
@@ -207,7 +231,11 @@ export function SegmentedControl<T extends string>({
       {useFallbackSlider && (
         <span
           aria-hidden="true"
-          className="apple-segmented-thumb pointer-events-none absolute top-[3px] bottom-[3px] left-0 z-[1] rounded-full bg-[var(--lg-thumb-solid)]"
+          className={[
+            'pointer-events-none absolute left-0 z-[1] rounded-full',
+            isGlass ? 'top-0 bottom-0' : 'top-[3px] bottom-[3px]',
+            highlightSurfaceClass,
+          ].join(' ')}
           style={fallbackStyle}
         />
       )}
@@ -254,7 +282,8 @@ export function SegmentedControl<T extends string>({
                 aria-hidden="true"
                 data-glass-highlight=""
                 className={[
-                  'apple-segmented-thumb pointer-events-none absolute inset-0 rounded-[inherit] bg-[var(--lg-thumb-solid)]',
+                  'pointer-events-none absolute inset-0 rounded-[inherit]',
+                  highlightSurfaceClass,
                   useFallbackSlider ? 'opacity-0' : '',
                 ]
                   .filter(Boolean)
@@ -271,6 +300,28 @@ export function SegmentedControl<T extends string>({
       })}
     </div>
   );
+
+  if (isGlass) {
+    return (
+      <div
+        title={title}
+        data-glass="regular"
+        data-glass-host=""
+        className={[
+          'relative inline-flex h-8 items-center rounded-full p-[3px] select-none',
+          fullWidth ? 'w-full' : 'shrink-0',
+          className,
+        ]
+          .filter(Boolean)
+          .join(' ')}
+      >
+        <KitGlass kind="control" swell={false} pull={false} />
+        {trackNode}
+      </div>
+    );
+  }
+
+  return trackNode;
 }
 
 export default SegmentedControl;
