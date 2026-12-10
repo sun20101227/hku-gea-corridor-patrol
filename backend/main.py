@@ -250,6 +250,13 @@ def build_arg_parser(defaults: Settings) -> argparse.ArgumentParser:
         help="Force Simulation Mode (synthetic corridor camera + virtual STS3215 gimbal).",
     )
     parser.add_argument(
+        "--set-admin-password",
+        dest="set_admin_password",
+        action="store_true",
+        default=False,
+        help="Set the web console 'admin' password (prompted, stored hashed in data/auth.json) and exit.",
+    )
+    parser.add_argument(
         "--allow-no-model",
         dest="allow_no_model",
         action="store_true",
@@ -485,6 +492,28 @@ def _print_banner(
     print("\n".join(lines), flush=True)
 
 
+def _set_admin_password_interactive(settings: Settings) -> int:
+    """Prompt twice for the admin password and store its PBKDF2 hash in data/auth.json."""
+    import getpass
+
+    from backend.server.auth import MIN_PASSWORD_LEN, AuthManager
+
+    mgr = AuthManager(settings.auth_file)
+    print(f"Setting the password for user 'admin' (stored as a hash in {settings.auth_file}).")
+    pw1 = os.environ.get("SENTINEL_NEW_ADMIN_PASSWORD") or getpass.getpass("New admin password: ")
+    pw2 = os.environ.get("SENTINEL_NEW_ADMIN_PASSWORD") or getpass.getpass("Repeat password: ")
+    if pw1 != pw2:
+        print("Passwords do not match; nothing changed.")
+        return 1
+    try:
+        mgr.set_password(pw1)
+    except ValueError as exc:
+        print(f"{exc} (minimum {MIN_PASSWORD_LEN} characters); nothing changed.")
+        return 1
+    print("Admin password saved. Start the server and log in as 'admin' in the web console.")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     env_defaults = Settings.from_env()
     parser = build_arg_parser(env_defaults)
@@ -511,6 +540,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         repeat_threshold=max(1, int(args.repeat_threshold)),
     )
     settings.ensure_data_dirs()
+    if getattr(args, "set_admin_password", False):
+        return _set_admin_password_interactive(settings)
     set_settings(settings)
     _export_env(settings)
 

@@ -283,6 +283,7 @@ export function CleanupItemCard({
   const scoreTone = scoreBadgeTone(item.hazard_score);
   const isPending = item.review_status === 'pending';
   const isRepeat = item.flags.includes('repeat_dumping');
+  const isExitBlocked = item.flags.includes('exit_obstruction');
   const needsHuman = item.flags.includes('needs_human') || item.category === 'unknown';
   const isSimulated = item.is_simulated || item.flags.includes('simulated');
   const { exact, clockOnly } = formatTimestamps(item.first_seen, t);
@@ -509,6 +510,12 @@ export function CleanupItemCard({
             <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#FF3B30]/[0.12] px-1.5 py-[1.5px] text-[9.5px] font-semibold text-[#D70015] dark:bg-[#FF453A]/[0.18] dark:text-[#FF6961]">
               <Volume2 className="h-2.5 w-2.5 shrink-0" strokeWidth={2.2} />
               <span>{t('响铃提醒', 'Sound Alert')}</span>
+            </span>
+          )}
+
+          {isExitBlocked && (
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#FF3B30]/[0.12] px-1.5 py-[1.5px] text-[9.5px] font-semibold text-[#C4180F] dark:bg-[#FF453A]/[0.2] dark:text-[#FF8A80]">
+              <span>{t('堵塞通道', 'Blocks Exit Route')}</span>
             </span>
           )}
 

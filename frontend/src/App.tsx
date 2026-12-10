@@ -19,6 +19,7 @@ import {
 import { useLocale } from './i18n';
 import { useSentinel } from './hooks/useSentinel';
 import { TopBar } from './components/TopBar';
+import { DetectorBanner } from './components/DetectorBanner';
 import { VisionViewport } from './components/VisionViewport';
 import { GimbalHud } from './components/GimbalHud';
 import { CalibrationModal } from './components/CalibrationModal';
@@ -730,6 +731,9 @@ export function App() {
         soundMuted={soundMuted}
         onToggleSoundMuted={handleToggleSoundMuted}
       />
+      <div className="relative z-10 px-4 sm:px-6 lg:px-8">
+        <DetectorBanner data={data} />
+      </div>
 
       {/* Main Apple Bento / Keynote Stage Workspace */}
       <main

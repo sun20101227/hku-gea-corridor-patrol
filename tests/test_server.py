@@ -759,6 +759,7 @@ class TestFastApiServer(unittest.TestCase):
             data_dir=self.data_dir,
             frontend_dist_dir=self.dist_dir,
             force_sim=True,
+            auth_enabled=False,  # route contracts; login itself is covered by TestAdminAuth
         )
         self.settings.ensure_data_dirs()
         (self.settings.alerts_dir / "alert_test.jpg").write_bytes(_TINY_JPEG)
@@ -1110,6 +1111,97 @@ class TestFastApiServer(unittest.TestCase):
         )
 
 
+def _login_admin(app: Any, client: TestClient, password: str = "test-admin-pw") -> None:
+    app.state.auth.set_password(password)
+    resp = client.post("/api/auth/login", json={"username": "admin", "password": password})
+    assert resp.status_code == 200, resp.text
+
+
+def _wait_gimbal_settled(client: TestClient, timeout: float = 5.0) -> None:
+    import time
+
+    deadline = time.monotonic() + timeout
+    while client.get("/api/status").json()["gimbal"].get("moving") and time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
+def _capture_when_settled(client: TestClient, spot_id: str, timeout: float = 5.0) -> Any:
+    """Reference capture is refused while the gimbal is still moving; retry until it settles."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    while True:
+        resp = client.post("/api/reference/capture", json={"spot_id": spot_id})
+        if resp.status_code != 409 or resp.json().get("code") != "gimbal_moving" or time.monotonic() > deadline:
+            return resp
+        time.sleep(0.1)
+
+
+class TestAdminAuth(unittest.TestCase):
+    """Gate 3 P0-8: control endpoints need the admin login; viewing stays public."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        cfg = Settings(data_dir=Path(self._tmp.name) / "data", force_sim=True)
+        cfg.ensure_data_dirs()
+        self.engine = FakePatrolEngine(alerts_dir=cfg.alerts_dir)
+        self.app = create_app(settings=cfg, engine=self.engine)
+        self.ctx = TestClient(self.app)
+        self.client = self.ctx.__enter__()
+        self.cfg = cfg
+
+    def tearDown(self) -> None:
+        self.ctx.__exit__(None, None, None)
+        self._tmp.cleanup()
+
+    def test_no_password_set_blocks_control_but_not_viewing(self) -> None:
+        self.assertEqual(self.client.get("/api/status").status_code, 200)
+        r = self.client.post("/api/config/thresholds", json={"min_brightness": 50})
+        self.assertEqual(r.status_code, 401)
+        self.assertEqual(r.json()["code"], "password_not_set")
+        me = self.client.get("/api/auth/me").json()
+        self.assertFalse(me["password_set"])
+        self.assertFalse(me["authenticated"])
+
+    def test_login_logout_cycle_and_hash_only_on_disk(self) -> None:
+        self.app.state.auth.set_password("s3cret-pass")
+        self.assertNotIn("s3cret-pass", self.cfg.auth_file.read_text(encoding="utf-8"))
+        self.assertEqual(self.client.post("/api/patrol/toggle", json={"running": True}).status_code, 401)
+        bad = self.client.post("/api/auth/login", json={"username": "admin", "password": "nope"})
+        self.assertEqual(bad.status_code, 401)
+        ok = self.client.post("/api/auth/login", json={"username": "admin", "password": "s3cret-pass"})
+        self.assertEqual(ok.status_code, 200)
+        self.assertIn("httponly", ok.headers.get("set-cookie", "").lower())
+        self.assertEqual(self.client.post("/api/patrol/toggle", json={"running": True}).status_code, 200)
+        self.assertTrue(self.client.get("/api/auth/me").json()["authenticated"])
+        self.client.post("/api/auth/logout")
+        self.assertEqual(self.client.post("/api/patrol/toggle", json={"running": False}).status_code, 401)
+
+    def test_repeated_failures_are_rate_limited(self) -> None:
+        self.app.state.auth.set_password("s3cret-pass")
+        codes = [
+            self.client.post("/api/auth/login", json={"username": "admin", "password": f"x{i}"}).status_code
+            for i in range(6)
+        ]
+        self.assertEqual(codes[:5], [401] * 5)
+        self.assertEqual(codes[5], 429)
+        # Even the right password is refused while locked out
+        locked = self.client.post("/api/auth/login", json={"username": "admin", "password": "s3cret-pass"})
+        self.assertEqual(locked.status_code, 429)
+
+    def test_threshold_upper_bounds_reject_blinding_values(self) -> None:
+        _login_admin(self.app, self.client)
+        self.assertEqual(self.client.post("/api/config/thresholds", json={"min_brightness": 255}).status_code, 422)
+        self.assertEqual(self.client.post("/api/config/thresholds", json={"ebike_conf": 0.99}).status_code, 422)
+
+    def test_eeprom_calibration_is_local_only(self) -> None:
+        _login_admin(self.app, self.client)
+        remote = TestClient(self.app, client=("192.168.1.50", 50000))
+        remote.cookies.update(self.client.cookies)
+        r = remote.post("/api/gimbal/calibrate", json={"confirm": "YES"})
+        self.assertEqual(r.status_code, 403)
+
+
 class TestRealEngineIntegration(unittest.TestCase):
     """End-to-end smoke test wiring FastAPI with the real PatrolEngine in sim mode."""
 
@@ -1118,6 +1210,7 @@ class TestRealEngineIntegration(unittest.TestCase):
             cfg = Settings(data_dir=Path(tmp) / "data", force_sim=True)
             app = create_app(settings=cfg)
             with TestClient(app) as client:
+                _login_admin(app, client)
                 status = client.get("/api/status")
                 self.assertEqual(status.status_code, 200)
                 parsed = SentinelState.model_validate(status.json())
@@ -1135,6 +1228,7 @@ class TestRealEngineIntegration(unittest.TestCase):
                 self.assertEqual(
                     client.post(f"/api/presets/{target_spot}/goto").status_code, 200
                 )
+                _wait_gimbal_settled(client)
                 self.assertEqual(
                     client.post(f"/api/presets/{target_spot}/save-pose").status_code, 200
                 )
@@ -1145,12 +1239,17 @@ class TestRealEngineIntegration(unittest.TestCase):
                     ).status_code,
                     200,
                 )
-                self.assertEqual(
-                    client.post(
-                        "/api/reference/capture", json={"spot_id": target_spot}
-                    ).status_code,
-                    200,
+                cap = _capture_when_settled(client, target_spot)
+                self.assertEqual(cap.status_code, 200, cap.text)
+                # Gate 3 P1-1: capturing another spot's reference from here is refused
+                other_spot = next(p.id for p in parsed.presets if p.id != target_spot)
+                wrong = client.post("/api/reference/capture", json={"spot_id": other_spot})
+                self.assertEqual(wrong.status_code, 409, wrong.text)
+                self.assertEqual(wrong.json()["code"], "not_at_spot")
+                forced_no_reason = client.post(
+                    "/api/reference/capture", json={"spot_id": target_spot, "force": True}
                 )
+                self.assertEqual(forced_no_reason.status_code, 400)
                 self.assertEqual(
                     client.post("/api/gimbal/move", json={"yaw": 1900, "pitch": 2050}).status_code,
                     200,
@@ -1221,6 +1320,7 @@ class TestRealEngineIntegration(unittest.TestCase):
             cfg = Settings(data_dir=Path(tmp) / "data", force_sim=True)
             app = create_app(settings=cfg)
             with TestClient(app) as client:
+                _login_admin(app, client)
                 engine = app.state.engine
                 # Ensure patrol starts running with torque enabled
                 self.assertEqual(
@@ -1305,3 +1405,25 @@ class TestRealEngineIntegration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSimulatedReferenceInvalidation(unittest.TestCase):
+    """Gate 3 P0-5: cartoon simulator baselines are dropped once a real camera is used."""
+
+    def test_sim_marked_refs_are_dropped_but_real_captures_survive(self) -> None:
+        import numpy as np
+
+        from backend.core.storage import StorageManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StorageManager(data_dir=Path(tmp) / "data")
+            frame = np.full((48, 64, 3), 120, dtype=np.uint8)
+            store.save_reference("A", frame)
+            store.mark_reference_simulated("A")
+            store.save_reference("B", frame)
+            store.mark_reference_simulated("B")
+            store.save_reference("B", frame)  # real capture over B clears its sim marker
+            self.assertEqual(store.drop_simulated_references(), ["A"])
+            self.assertFalse(store.has_reference("A"))
+            self.assertTrue(store.has_reference("B"))
+            store.close()

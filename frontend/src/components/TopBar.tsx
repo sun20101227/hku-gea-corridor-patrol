@@ -1,5 +1,6 @@
 import { Crosshair, Moon, Presentation, Sun, Volume2, VolumeX } from 'lucide-react';
 import { useLocale } from '../i18n';
+import { AdminAuthButton } from './AdminAuth';
 import type { SentinelState } from '../types/sentinel';
 
 export interface TopBarProps {
@@ -247,6 +248,9 @@ export function TopBar({
               EN
             </button>
           </div>
+
+          {/* Admin sign-in: viewing is public, control needs the admin login */}
+          <AdminAuthButton enabled={data.connection !== 'standalone_demo'} />
 
           {/* Local Alert Chime Mute Toggle Pill */}
           {onToggleSoundMuted && (

@@ -343,6 +343,9 @@ class CaptureRefRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     spot_id: str | None = None
+    # Override the "spot still has tracked hazards" guard; requires a reason.
+    force: bool = False
+    reason: str | None = Field(default=None, max_length=200)
 
 
 class GimbalMoveRequest(BaseModel):
@@ -402,12 +405,13 @@ class PidUpdateRequest(BaseModel):
 class ThresholdUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    check_interval_sec: float | None = Field(default=None, ge=0.1, le=60.0)
-    ebike_conf: float | None = Field(default=None, ge=0.05, le=0.99)
-    min_brightness: float | None = Field(default=None, ge=0.0, le=255.0)
-    min_sharpness: float | None = Field(default=None, ge=0.0, le=1000.0)
+    # Upper bounds keep any single request from blinding the system (e.g. brightness 255).
+    check_interval_sec: float | None = Field(default=None, ge=0.1, le=10.0)
+    ebike_conf: float | None = Field(default=None, ge=0.05, le=0.8)
+    min_brightness: float | None = Field(default=None, ge=0.0, le=80.0)
+    min_sharpness: float | None = Field(default=None, ge=0.0, le=200.0)
     enable_align: bool | None = None
-    min_area_frac: float | None = Field(default=None, ge=0.001, le=0.9)
+    min_area_frac: float | None = Field(default=None, ge=0.001, le=0.3)
     min_ebike_overlap: float | None = Field(default=None, ge=0.01, le=1.0)
 
 

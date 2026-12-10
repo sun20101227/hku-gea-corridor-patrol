@@ -108,6 +108,9 @@ class Settings:
     # unless this is set (then the UI shows a red "detector disabled" banner).
     allow_no_model: bool = False
 
+    # Admin login for every state-changing /api/* request (status/video stay public).
+    auth_enabled: bool = True
+
     # Patrol rounds: a spot's round counter only advances when the gimbal left
     # the spot and came back at least this many seconds after the last count.
     round_min_interval_sec: float = 30.0
@@ -176,6 +179,10 @@ class Settings:
         return raw_path
 
     @property
+    def auth_file(self) -> Path:
+        return self.data_dir / "auth.json"
+
+    @property
     def resolved_ebike_model_path(self) -> str:
         return self.resolve_model_path(self.ebike_model_path)
 
@@ -228,6 +235,7 @@ class Settings:
             yolo_imgsz=_parse_optional_int(imgsz_raw, cls.yolo_imgsz),
             force_sim=_parse_bool(env.get("SENTINEL_FORCE_SIM"), cls.force_sim),
             allow_no_model=_parse_bool(env.get("SENTINEL_ALLOW_NO_MODEL"), cls.allow_no_model),
+            auth_enabled=_parse_bool(env.get("SENTINEL_AUTH_ENABLED"), cls.auth_enabled),
             round_min_interval_sec=max(
                 0.0,
                 _parse_float(env.get("SENTINEL_ROUND_MIN_INTERVAL_SEC"), cls.round_min_interval_sec),

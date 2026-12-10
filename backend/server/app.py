@@ -16,6 +16,7 @@ from dataclasses import asdict, is_dataclass
 import inspect
 import logging
 import mimetypes
+import os
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
@@ -33,6 +34,13 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.config import Settings, get_settings
+from backend.server.auth import (
+    ADMIN_USERNAME,
+    SESSION_COOKIE,
+    SESSION_TTL_SEC,
+    AuthManager,
+    is_loopback,
+)
 from backend.server.schemas import (
     CalibrateRequest,
     CalibrateResponse,
@@ -448,10 +456,10 @@ def create_app(
 
     fastapi_app = FastAPI(
         title="HKU GEA Corridor Sentinel API",
-        version="1.0.0",
+        version="3.2.0",
         description=(
-            "Autonomous 2-axis STS3215 gimbal vision backend for high-rise "
-            "corridor obstruction & e-bike fire-hazard monitoring."
+            "HKU GEA corridor flammable-clutter patrol: 2-axis STS3215 gimbal, "
+            "baseline diff + 2-class YOLO (flammable / non_flammable), exit-obstruction alerts."
         ),
         lifespan=lifespan,
     )
@@ -475,6 +483,99 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # -----------------------------------------------------------------------
+    # Admin login: every state-changing /api/* request needs a session cookie
+    # -----------------------------------------------------------------------
+    auth = AuthManager(cfg.auth_file, enabled=bool(getattr(cfg, "auth_enabled", True)))
+    initial_pw = os.environ.get("SENTINEL_ADMIN_PASSWORD")
+    if auth.enabled and initial_pw and not auth.password_set:
+        try:
+            auth.set_password(initial_pw)
+            logger.info("Admin password initialised from SENTINEL_ADMIN_PASSWORD.")
+        except ValueError as exc:
+            logger.error("SENTINEL_ADMIN_PASSWORD rejected: %s", exc)
+    fastapi_app.state.auth = auth
+    control_logger = logging.getLogger("sentinel.control")
+
+    def _client_host(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    @fastapi_app.middleware("http")
+    async def require_admin_for_writes(request: Request, call_next: Callable[..., Any]) -> Any:
+        path = request.url.path
+        mutating = request.method not in ("GET", "HEAD", "OPTIONS")
+        if not (mutating and path.startswith("/api/") and not path.startswith("/api/auth/")):
+            return await call_next(request)
+        host = _client_host(request)
+        if path == "/api/gimbal/calibrate" and not is_loopback(host):
+            control_logger.warning("REFUSED %s %s from %s (EEPROM writes are local-only)", request.method, path, host)
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "EEPROM calibration is only allowed from the Raspberry Pi itself.", "code": "local_only"},
+            )
+        if auth.enabled:
+            if not auth.password_set:
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "detail": "Admin password not set. Run: python -m backend.main --set-admin-password",
+                        "code": "password_not_set",
+                    },
+                )
+            if not auth.validate(request.cookies.get(SESSION_COOKIE)):
+                return JSONResponse(status_code=401, content={"detail": "Admin login required.", "code": "login_required"})
+        control_logger.info("CONTROL %s %s from %s", request.method, path, host)
+        return await call_next(request)
+
+    @fastapi_app.get("/api/auth/me", tags=["auth"])
+    async def auth_me(request: Request) -> JSONResponse:
+        return JSONResponse(
+            content={
+                "auth_enabled": auth.enabled,
+                "password_set": auth.password_set,
+                "authenticated": (not auth.enabled) or auth.validate(request.cookies.get(SESSION_COOKIE)),
+                "username": ADMIN_USERNAME,
+            }
+        )
+
+    @fastapi_app.post("/api/auth/login", tags=["auth"])
+    async def auth_login(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        host = _client_host(request)
+        wait = auth.retry_after(host)
+        if wait > 0:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": f"Too many failed attempts. Try again in {int(wait) + 1} s.", "retry_after": int(wait) + 1},
+            )
+        if not auth.password_set:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Admin password not set on the server.", "code": "password_not_set"},
+            )
+        token = await asyncio.to_thread(
+            auth.login, str(body.get("username", "")), str(body.get("password", "")), host
+        )
+        if token is None:
+            control_logger.warning("LOGIN FAILED from %s", host)
+            return JSONResponse(status_code=401, content={"detail": "Wrong username or password.", "code": "bad_credentials"})
+        control_logger.info("LOGIN admin from %s", host)
+        resp = JSONResponse(content={"ok": True, "username": ADMIN_USERNAME})
+        resp.set_cookie(
+            SESSION_COOKIE, token, max_age=SESSION_TTL_SEC, httponly=True, samesite="strict", path="/"
+        )
+        return resp
+
+    @fastapi_app.post("/api/auth/logout", tags=["auth"])
+    async def auth_logout(request: Request) -> JSONResponse:
+        auth.logout(request.cookies.get(SESSION_COOKIE))
+        resp = JSONResponse(content={"ok": True})
+        resp.delete_cookie(SESSION_COOKIE, path="/")
+        return resp
 
     # -----------------------------------------------------------------------
     # Status, Health & Live MJPEG Video Stream
@@ -756,8 +857,14 @@ def create_app(
     ) -> JSONResponse:
         eng = _require_engine()
         spot_id = body.spot_id if body is not None else None
+        force = bool(body.force) if body is not None else False
+        if force and not (body and body.reason and body.reason.strip()):
+            raise HTTPException(status_code=400, detail="force=true needs a reason.")
         try:
-            res = await asyncio.to_thread(eng.capture_reference, spot_id)
+            if force:
+                res = await asyncio.to_thread(eng.capture_reference, spot_id, True, body.reason)
+            else:
+                res = await asyncio.to_thread(eng.capture_reference, spot_id)
         except (KeyError, LookupError) as exc:
             raise HTTPException(
                 status_code=404, detail=f"Unknown preset spot: {spot_id}"
@@ -766,6 +873,14 @@ def create_app(
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            status = getattr(exc, "status_code", None)
+            if isinstance(status, int):
+                return JSONResponse(
+                    status_code=status,
+                    content={"ok": False, "detail": str(exc), "code": getattr(exc, "code", "rejected")},
+                )
+            raise
 
         hub.notify_change()
         data = _to_jsonable(res)

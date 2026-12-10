@@ -94,6 +94,10 @@ async function requestJson<T>(
           // Ignore invalid JSON error payload
         }
       }
+      if (res.status === 401) {
+        // Control endpoints need the admin login; let the UI open the sign-in dialog.
+        window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT, { detail }));
+      }
       throw new ApiError(detail, res.status, false);
     }
 
@@ -111,6 +115,47 @@ async function requestJson<T>(
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+export const AUTH_REQUIRED_EVENT = 'sentinel:auth-required';
+export const AUTH_CHANGED_EVENT = 'sentinel:auth-changed';
+
+export interface AuthInfo {
+  auth_enabled: boolean;
+  password_set: boolean;
+  authenticated: boolean;
+  username: string;
+}
+
+export function fetchAuthMe(): Promise<AuthInfo> {
+  return requestJson<AuthInfo>('/api/auth/me');
+}
+
+export async function postLogin(username: string, password: string): Promise<{ ok: boolean }> {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ username, password }),
+    cache: 'no-store',
+  });
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = (await res.json()) as Record<string, unknown>;
+  } catch {
+    // ignore
+  }
+  if (!res.ok) {
+    const code = typeof payload.code === 'string' ? payload.code : res.status === 429 ? 'rate_limited' : 'error';
+    throw new ApiError(code, res.status, false);
+  }
+  window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT));
+  return { ok: true };
+}
+
+export async function postLogout(): Promise<{ ok: boolean }> {
+  await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' });
+  window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT));
+  return { ok: true };
 }
 
 export function getStreamUrl(overlay: OverlayMode): string {

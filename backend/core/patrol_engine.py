@@ -194,6 +194,19 @@ def _is_helmet_detection(det: Detection) -> bool:
     return "HELMET" in norm
 
 
+class ReferenceCaptureRejected(Exception):
+    """A baseline capture was refused; ``status_code``/``code`` map to the HTTP reply."""
+
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+
+
+# Gimbal must be within this many servo ticks (~4.4 deg) of the spot's saved pose.
+REFERENCE_POSE_TOLERANCE_TICKS = 50
+
+
 def detector_status(detector: Any) -> dict[str, Any]:
     """Lazy wrapper around ``yolo_detector.detector_status`` (keeps cv2-free imports cheap)."""
     try:
@@ -436,6 +449,7 @@ class PatrolEngine:
         self._camera_disconnect_timeout_sec: float = 1.2
         self._last_hotplug_probe_at: float = time.monotonic()
         self._hotplug_probe_interval_sec: float = 3.5
+        self._hotplug_thread: threading.Thread | None = None
         self._disconnected_frame_cache: np.ndarray | None = None
 
         self._ref_cache: dict[str, np.ndarray | None] = {}
@@ -472,6 +486,8 @@ class PatrolEngine:
         except Exception as exc:
             logger.warning("Camera start raised error (continuing gracefully): %s", exc)
 
+        if not self.camera.is_simulated:
+            self._drop_simulated_references("real camera at startup")
         self._auto_seed_simulated_references()
         pose = self.gimbal.get_pose()
         with self._lock:
@@ -660,6 +676,20 @@ class PatrolEngine:
         self._analysis_wakeup.set()
         self._notify_listeners()
 
+    def _kick_hotplug_probe(self, now: float) -> None:
+        """Run the USB camera probe off the capture thread so the video never stalls."""
+        thread = self._hotplug_thread
+        if thread is not None and thread.is_alive():
+            return
+        if (now - self._last_hotplug_probe_at) < self._hotplug_probe_interval_sec:
+            return
+        if self._settings is None or getattr(self._settings, "force_sim", True) or cv2 is None:
+            return
+        self._hotplug_thread = threading.Thread(
+            target=self._maybe_hotplug_usb_camera, args=(now,), name="usb-hotplug-probe", daemon=True
+        )
+        self._hotplug_thread.start()
+
     def _maybe_hotplug_usb_camera(self, now: float) -> bool:
         """Probe for a newly plugged USB camera when real hardware mode booted into sim fallback."""
         if (
@@ -733,6 +763,7 @@ class PatrolEngine:
                     self._frame_seq += 1
                 self._updated_at = _utc_now_iso()
 
+        self._drop_simulated_references("USB camera hot-plugged")
         logger.info("Hot-plugged real USB camera — switched to live video")
         self._analysis_wakeup.set()
         self._notify_listeners()
@@ -743,7 +774,7 @@ class PatrolEngine:
         while not self._stop_event.is_set():
             tick_start = time.monotonic()
             if self.camera.is_simulated:
-                self._maybe_hotplug_usb_camera(tick_start)
+                self._kick_hotplug_probe(tick_start)
             pose = self.gimbal.get_pose()
             self._sync_camera_pose(pose.yaw, pose.pitch)
 
@@ -1039,7 +1070,7 @@ class PatrolEngine:
             return None
         if needs_refresh:
             try:
-                self.capture_reference(spot_id)
+                self.capture_reference(spot_id, force=True, reason="zone changed")
                 return None
             except Exception as exc:
                 logger.warning("Deferred reference refresh failed for %s: %s", spot_id, exc)
@@ -1796,19 +1827,67 @@ class PatrolEngine:
 
     update_zone = update_preset_zone
 
-    def capture_reference(self, spot_id: str | None = None) -> dict[str, Any]:
+    def capture_reference(
+        self, spot_id: str | None = None, force: bool = False, reason: str | None = None
+    ) -> dict[str, Any]:
+        """Save the current frame as the clean baseline of ``spot_id``.
+
+        Refused (``ReferenceCaptureRejected``) when the camera is not actually
+        looking at that spot (gimbal elsewhere or still moving), the frame is too
+        dark / blurry / disconnected, or the spot still has tracked hazards -- a
+        "clean" reference taken over clutter would hide that clutter forever.
+        ``force=True`` (with a ``reason``) overrides only the hazard check.
+        The previous reference is kept as ``<spot>.prev.png``.
+        """
         with self._inspection_lock:
             with self._lock:
                 raw_target = spot_id or self._active_spot_id
+                active_spot = self._active_spot_id
+                disconnected = self._camera_disconnected
                 frame = self._latest_frame.copy() if self._latest_frame is not None else None
             preset = self.storage.get_preset(raw_target)
             if preset is None:
                 raise KeyError(f"Unknown preset spot: {raw_target}")
+            if disconnected:
+                raise ReferenceCaptureRejected(503, "camera_disconnected", "Camera is disconnected.")
+            pose = self.gimbal.get_pose()
+            if pose.moving:
+                raise ReferenceCaptureRejected(409, "gimbal_moving", "Gimbal is still moving; wait until it settles.")
+            if preset.id != self.storage.resolve_spot_id(active_spot):
+                raise ReferenceCaptureRejected(
+                    409, "not_at_spot",
+                    f"Camera is at spot {active_spot}, not {preset.id}. Go to {preset.id} first.",
+                )
+            off = max(abs(int(pose.yaw) - int(preset.yaw)), abs(int(pose.pitch) - int(preset.pitch)))
+            if off > REFERENCE_POSE_TOLERANCE_TICKS:
+                raise ReferenceCaptureRejected(
+                    409, "pose_mismatch",
+                    f"Gimbal is {off} ticks away from {preset.id}'s saved pose; go to the spot or save its pose first.",
+                )
             if frame is None:
                 ok, fresh = self._read_camera_frame()
                 if not ok or fresh is None:
                     raise RuntimeError("No camera frame available to capture baseline reference.")
                 frame = fresh
+            if cv2 is not None and hasattr(self.analyzer, "check_quality"):
+                quality = self.analyzer.check_quality(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+                if not quality.ok:
+                    raise ReferenceCaptureRejected(
+                        422, "bad_quality",
+                        f"Frame unusable as a reference ({quality.reason or 'too dark or blurry'}).",
+                    )
+            active = self.tracker.get_spot_hazards(preset.id)
+            if active and not force:
+                raise ReferenceCaptureRejected(
+                    409, "active_hazards",
+                    f"{len(active)} hazard(s) still tracked at {preset.id}. Clear the spot first, "
+                    "or re-send with force=true and a reason.",
+                )
+            if active and force:
+                logger.warning(
+                    "Reference for %s FORCED over %d tracked hazard(s); reason=%r", preset.id, len(active), reason
+                )
+            self.storage.backup_reference(preset.id)
             self.storage.save_reference(preset.id, frame)
             self.tracker.clear_spot(preset.id)
             hazards = self.tracker.get_all_hazards()
@@ -2004,7 +2083,7 @@ class PatrolEngine:
     def _refresh_or_defer_reference(self, spot_id: str, is_active: bool) -> bool:
         if is_active:
             try:
-                self.capture_reference(spot_id)
+                self.capture_reference(spot_id, force=True, reason="zone changed")
                 return True
             except Exception as exc:
                 logger.warning("Immediate reference refresh failed for %s: %s", spot_id, exc)
@@ -2076,6 +2155,7 @@ class PatrolEngine:
                     ok, ref_frame = self.camera.read()
                     if ok and ref_frame is not None:
                         self.storage.save_reference(preset.id, ref_frame)
+                        self.storage.mark_reference_simulated(preset.id)
                         captured[preset.id] = ref_frame
                         with self._lock:
                             self._ref_cache[preset.id] = ref_frame.copy()
@@ -2091,6 +2171,23 @@ class PatrolEngine:
                     except Exception:
                         pass
         return captured
+
+    def _drop_simulated_references(self, why: str) -> None:
+        """Cartoon simulator baselines must never be compared with real camera frames."""
+        try:
+            dropped = self.storage.drop_simulated_references()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("Could not drop simulated references: %s", exc)
+            return
+        if dropped:
+            with self._lock:
+                for sid in dropped:
+                    self._ref_cache.pop(sid, None)
+                self._refresh_storage_caches_locked()
+            logger.warning(
+                "%s: removed simulated baseline references for %s; capture real references "
+                "(go to each spot, keep it clear, press 'capture reference').", why, ", ".join(dropped),
+            )
 
     def _auto_seed_simulated_references(self) -> None:
         missing = [p for p in self.storage.list_presets() if not self.storage.has_reference(p.id)]

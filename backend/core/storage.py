@@ -902,6 +902,38 @@ class StorageManager:
                 return candidate
         return None
 
+    def mark_reference_simulated(self, spot_id: str) -> None:
+        """Tag a reference that was rendered by the simulator (never valid for a real camera)."""
+        with self._lock:
+            token = _safe_token(self.resolve_spot_id(spot_id))
+            try:
+                (self.refs_dir / f"{token}.sim").write_text("simulated baseline", encoding="utf-8")
+            except OSError:
+                pass
+
+    def drop_simulated_references(self) -> list[str]:
+        """Delete every simulator-rendered reference; returns the affected spot ids."""
+        dropped: list[str] = []
+        with self._lock:
+            for marker in sorted(self.refs_dir.glob("*.sim")):
+                token = marker.stem
+                for ext in (".png", ".jpg", ".jpeg", ".npy"):
+                    f = self.refs_dir / f"{token}{ext}"
+                    if f.is_file():
+                        try:
+                            f.unlink()
+                        except OSError:
+                            pass
+                try:
+                    marker.unlink()
+                except OSError:
+                    pass
+                self._conn.execute("UPDATE presets SET has_reference = 0 WHERE id = ?", (token,))
+                dropped.append(token)
+            if dropped:
+                self._conn.commit()
+        return dropped
+
     def has_reference(self, spot_id: str) -> bool:
         with self._lock:
             resolved = self.resolve_spot_id(spot_id)
@@ -933,6 +965,12 @@ class StorageManager:
                     except OSError:
                         pass
 
+            sim_marker = self.refs_dir / f"{token}.sim"
+            if sim_marker.is_file():
+                try:
+                    sim_marker.unlink()
+                except OSError:
+                    pass
             self._conn.execute(
                 "UPDATE presets SET has_reference = 1 WHERE id = ?",
                 (resolved,),
@@ -940,6 +978,20 @@ class StorageManager:
             self._conn.commit()
             self.reset_spot_log_state(resolved)
             return target
+
+    def backup_reference(self, spot_id: str) -> Path | None:
+        """Copy the current reference to ``<spot>.prev.png`` so a bad capture can be undone."""
+        with self._lock:
+            resolved = self.resolve_spot_id(spot_id)
+            current = self._find_reference_file(resolved)
+            if current is None:
+                return None
+            backup = self.refs_dir / f"{_safe_token(resolved)}.prev{current.suffix}"
+            try:
+                shutil.copy2(current, backup)
+            except OSError:
+                return None
+            return backup
 
     def load_reference(self, spot_id: str) -> np.ndarray | None:
         """Load the saved baseline BGR reference frame for `spot_id`, if any."""

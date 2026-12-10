@@ -185,8 +185,23 @@ export interface ThresholdConfig {
   enable_align: boolean;
 }
 
+/** Which object detector the backend is actually running (Gate 3: honest provenance). */
+export interface DetectorStatus {
+  kind: 'ultralytics' | 'mock' | string;
+  simulated: boolean;
+  model_path?: string | null;
+  main_model_loaded?: boolean;
+  people_model_path?: string | null;
+  people_masking?: boolean;
+  class_names?: string[];
+  imgsz?: number;
+  /** Set when a real camera is connected but the YOLO model could not be loaded. */
+  fallback_reason?: string | null;
+}
+
 export interface SentinelState {
   connection: 'live_hardware' | 'backend_sim' | 'standalone_demo';
+  detector?: DetectorStatus;
   mode: SystemMode;
   patrol_running: boolean;
   active_spot_id: string;

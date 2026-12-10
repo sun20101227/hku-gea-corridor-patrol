@@ -1246,32 +1246,6 @@ function drawDimLightVeil(ctx: CanvasRenderingContext2D, w: number, h: number, t
   ctx.restore();
 }
 
-function drawOrbKeypoints(ctx: CanvasRenderingContext2D, backWall: Rect): void {
-  const { x, y, w, h } = backWall;
-  const pts: Pt[] = [
-    { x: x + w * 0.12, y: y + h * 0.18 },
-    { x: x + w * 0.86, y: y + h * 0.22 },
-    { x: x + w * 0.22, y: y + h * 0.52 },
-    { x: x + w * 0.78, y: y + h * 0.48 },
-    { x: x + w * 0.48, y: y + h * 0.14 },
-    { x: x + w * 0.32, y: y + h * 0.78 },
-    { x: x + w * 0.68, y: y + h * 0.76 },
-  ];
-  ctx.save();
-  ctx.strokeStyle = 'rgba(48, 209, 88, 0.72)';
-  ctx.lineWidth = 1.2;
-  for (const pt of pts) {
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(48, 209, 88, 0.85)';
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 1.4, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
 function drawMinimalRoiFrame(
   ctx: CanvasRenderingContext2D,
   zone: [number, number, number, number],
@@ -1635,9 +1609,9 @@ function drawHudOverlay(
       '#30D158',
       'rgba(48, 209, 88, 0.55)'
     );
-  } else if (matchMethod === 'orb' && data.spot_match?.recognized_spot_id) {
-    drawOrbKeypoints(ctx, backWall);
   }
+  // ORB keypoints are not drawn here: the backend does not send real keypoints,
+  // and hardcoded dots would misrepresent the algorithm's output.
 
   // 2. Minimal Apple rounded-rect ROI frame
   const roiRect = drawMinimalRoiFrame(
