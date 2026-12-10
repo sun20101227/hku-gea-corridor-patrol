@@ -516,6 +516,9 @@ export const CleanupItemCard = memo(function CleanupItemCard({
       {item.location && (
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-[28px] text-[11px] text-[var(--text-muted)]">
           <span title={t(`云台朝向 水平 ${item.location.yaw_deg}°，俯仰 ${item.location.pitch_deg}°`, `Gimbal yaw ${item.location.yaw_deg}°, pitch ${item.location.pitch_deg}°`)}>
+            {item.item && (
+              <span className="mr-1.5 font-medium text-[var(--text-secondary)]">{t(item.item_zh || item.item, item.item)} ·</span>
+            )}
             {t('位置：', 'At: ')}
             {item.location.spot_id} · {t(item.location.where_zh, item.location.where_en)} · {t('云台', 'gimbal')}{' '}
             <span className="num-mono">{item.location.yaw_deg > 0 ? '+' : ''}{item.location.yaw_deg}°</span>

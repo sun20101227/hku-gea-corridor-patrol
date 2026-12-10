@@ -114,6 +114,9 @@ export interface CleanupItem {
     where_en: string;
   };
   last_seen?: string;
+  /** Specific object ("paper bag" / "纸袋") when the model names it. */
+  item?: string;
+  item_zh?: string;
   seen_ago_sec?: number;
   /** Seconds until the automatic recheck (null = recheck off). */
   recheck_in_sec?: number | null;
@@ -165,6 +168,8 @@ export interface DetectionBox {
   bbox: [number, number, number, number]; // normalized 0..1 [x1,y1,x2,y2]
   category: 'flammable' | 'non_flammable' | 'ebike' | 'bicycle' | 'person' | 'unknown';
   in_zone: boolean;
+  item?: string;
+  item_zh?: string;
   occupancy_pct?: number;
   hazard_score?: number;
   rounds_present?: number;
@@ -268,6 +273,9 @@ export type PhotoCategory = 'flammable' | 'non_flammable' | 'unknown';
 
 export interface PhotoAnalysisItem {
   label: string;
+  /** Specific object from the open-vocabulary model ("paper bag" / "纸袋"); empty otherwise. */
+  item?: string;
+  item_zh?: string;
   category: PhotoCategory;
   confidence: number;
   bbox: [number, number, number, number]; // normalized 0..1

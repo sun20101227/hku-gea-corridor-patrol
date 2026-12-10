@@ -124,6 +124,8 @@ class BoxSmoother:
                     confidence=round(track.conf, 4),
                     category=cat,
                     label=track.labels.get(cat, track.det.label),
+                    # the latest item name only if it agrees with the voted category
+                    item=track.det.item if track.det.category == cat else "",
                 )
             )
         return out

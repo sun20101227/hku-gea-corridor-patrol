@@ -2320,6 +2320,7 @@ class PatrolEngine:
             for hz in tracked:
                 meta = self._item_meta.setdefault(hz.object_id, {})
                 meta.update({
+                    "item": getattr(hz, "item", "") or meta.get("item", ""),
                     "seen_mono": now, "last_seen": iso, "spot_id": spot.id,
                     "yaw": int(getattr(pose, "yaw", spot.yaw)), "pitch": int(getattr(pose, "pitch", spot.pitch)),
                     "bbox": [round(float(v), 4) for v in hz.bbox],
@@ -2349,6 +2350,11 @@ class PatrolEngine:
             "where_en": ("left" if cx < 0.33 else "right" if cx > 0.67 else "centre")
                         + (" top" if cy < 0.33 else " bottom" if cy > 0.67 else "") + " of the frame",
         }
+        if meta.get("item"):
+            from backend.vision.taxonomy import item_zh
+
+            item["item"] = meta["item"]
+            item["item_zh"] = item_zh(meta["item"])
         item["last_seen"] = meta.get("last_seen")
         item["seen_ago_sec"] = round(age, 1)
         after = self._recheck_after_sec
@@ -3154,6 +3160,7 @@ class PatrolEngine:
                 bbox=normalize_bbox(det.bbox, width, height),
                 category=(det.category if det.category in VALID_DETECTION_CATEGORIES else "unknown"),
                 in_zone=bool(det.in_zone),
+                item=str(getattr(det, "item", "") or ""),
             )
             for det in detections
         ]

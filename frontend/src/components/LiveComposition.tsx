@@ -103,6 +103,9 @@ function LiveCompositionImpl({ detections }: LiveCompositionProps) {
                 <span className="inline-flex items-center gap-1.5" style={{ color: flam ? 'var(--sem-danger-text)' : 'var(--text-secondary)' }}>
                   {flam && <Flame className="h-3 w-3" />}
                   {flam ? t('易燃物', 'Flammable') : t('不易燃物', 'Non-flammable')}
+                  {d.item && (
+                    <span className="text-[var(--text-secondary)]">· {t(d.item_zh || d.item, d.item)}</span>
+                  )}
                 </span>
                 <span className="num-mono text-[var(--text-muted)]">
                   {t(`占 ${areaPct(d.bbox).toFixed(1)}% · 置信 ${Math.round(d.confidence * 100)}%`, `${areaPct(d.bbox).toFixed(1)}% · conf ${Math.round(d.confidence * 100)}%`)}

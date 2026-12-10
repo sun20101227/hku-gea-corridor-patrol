@@ -96,6 +96,34 @@ def _split_prompt_class(raw_label: object) -> tuple[str, str] | None:
     return category, prompt
 
 
+# Chinese names of the open-vocabulary prompts, for the item detail lists
+# (the image itself only says flammable / non-flammable).
+ITEM_ZH: dict[str, str] = {
+    "cardboard box": "纸箱", "paper bag": "纸袋", "stack of paper": "一摞纸", "newspaper": "报纸",
+    "plastic bag": "塑料袋", "garbage bag": "垃圾袋", "plastic bottle": "塑料瓶", "plastic box": "塑料盒",
+    "plastic bucket": "塑料桶", "red plastic bucket": "红色塑料桶", "plastic basin": "塑料盆",
+    "plastic crate": "塑料筐", "plastic storage box": "塑料收纳箱", "foam box": "泡沫箱",
+    "woven sack": "编织袋", "toy": "玩具", "broom": "扫帚", "pile of cardboard boxes": "一堆纸箱",
+    "backpack": "背包", "handbag": "手提包", "suitcase": "行李箱", "clothes": "衣物", "blanket": "毯子",
+    "pillow": "枕头", "mattress": "床垫", "sofa": "沙发", "wooden chair": "木椅", "wooden table": "木桌",
+    "wooden cabinet": "木柜", "wooden board": "木板", "foam board": "泡沫板", "shoes": "鞋",
+    "stroller": "婴儿车", "electric scooter": "电动车", "gas cylinder": "煤气罐",
+    "metal chair": "金属椅", "metal cabinet": "金属柜", "metal shelf": "金属架", "metal bucket": "金属桶",
+    "metal trash can": "金属垃圾桶", "bicycle": "自行车", "ladder": "梯子", "glass bottle": "玻璃瓶",
+    "vegetables": "蔬菜", "potted plant": "盆栽", "person": "行人",
+}
+
+
+def item_name(raw_label: object) -> str:
+    """The specific object behind a prompt class ('flammable|paper bag' -> 'paper bag'), else ''."""
+    prompt_class = _split_prompt_class(raw_label)
+    return prompt_class[1] if prompt_class is not None else ""
+
+
+def item_zh(item: str) -> str:
+    return ITEM_ZH.get(item, item)
+
+
 def classify_label(raw_label: object) -> tuple[str, str]:
     """Map a model / simulator class name to ``(category, display_label)``.
 

@@ -90,15 +90,23 @@ class Detection:
     bbox: tuple[float, float, float, float]  # normalized (x1, y1, x2, y2) in 0..1
     category: str  # "ebike" | "bicycle" | "person" | "unknown"
     in_zone: bool = False
+    # Specific object for open-vocabulary models ("paper bag"); "" otherwise.
+    item: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "label": self.label,
             "confidence": round(float(self.confidence), 4),
             "bbox": [round(float(v), 5) for v in self.bbox],
             "category": self.category,
             "in_zone": bool(self.in_zone),
         }
+        if self.item:
+            from .taxonomy import item_zh
+
+            out["item"] = self.item
+            out["item_zh"] = item_zh(self.item)
+        return out
 
 
 @dataclass

@@ -227,6 +227,7 @@ class TrackedHazard:
     sound_alert: bool
     # Evacuation-route obstruction (any class), independent of the fire-hazard score.
     obstruction: bool = False
+    item: str = ""  # specific object ("paper bag") for open-vocabulary models
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -319,6 +320,7 @@ class CrossRoundTracker:
                 {
                     "category": cat,
                     "label": display_label,
+                    "item": str(getattr(det, "item", "") or ""),
                     "confidence": float(det.confidence),
                     "bbox": nb,
                     "occupancy_pct": occ_pct,
@@ -439,6 +441,7 @@ class CrossRoundTracker:
                         needs_human=bool(cand["needs_human"]),
                         sound_alert=sound_alert,
                         obstruction=bool(obstruction),
+                        item=str(cand.get("item", "")),
                     )
                 )
 

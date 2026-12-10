@@ -35,7 +35,7 @@ import numpy as np
 from .enhance import enhance_for_detection
 
 from .baseline_diff import AnalysisResult, Detection, bbox_to_pixels, normalize_bbox
-from .taxonomy import classify_label, missing_patrol_classes, unmapped_model_classes
+from .taxonomy import classify_label, item_name, missing_patrol_classes, unmapped_model_classes
 
 if TYPE_CHECKING:
     from backend.hardware.camera_capture import BaseCamera
@@ -251,10 +251,12 @@ class _OrtYoloModel:
         detections: list[Detection] = []
         for i in np.array(idx).reshape(-1):
             cid = int(cls_ids[i])
-            category, label = _classify_label(self.names.get(cid, str(cid)))
+            raw_name = self.names.get(cid, str(cid))
+            category, label = _classify_label(raw_name)
             norm = [float(x1[i]) / w, float(y1[i]) / h, float(x1[i] + bw[i]) / w, float(y1[i] + bh[i]) / h]
             detections.append(
                 Detection(
+                    item=item_name(raw_name),
                     label=label,
                     confidence=round(float(scores[i]), 4),
                     bbox=normalize_bbox(norm, w, h),  # already 0..1: only clamps
@@ -347,8 +349,9 @@ class _RemoteNpuModel:
         h, w = frame_bgr.shape[:2]
         out: list[Detection] = []
         for x1, y1, x2, y2, cid, score in payload.get("dets", []):
-            category, label = _classify_label(self.names.get(int(cid), str(int(cid))))
-            out.append(Detection(label=label, confidence=round(float(score), 4),
+            raw_name = self.names.get(int(cid), str(int(cid)))
+            category, label = _classify_label(raw_name)
+            out.append(Detection(label=label, confidence=round(float(score), 4), item=item_name(raw_name),
                                  bbox=normalize_bbox([float(x1), float(y1), float(x2), float(y2)], w, h),
                                  category=category, in_zone=False))
         self.last_backend = "npu"

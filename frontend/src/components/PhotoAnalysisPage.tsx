@@ -1428,7 +1428,10 @@ export function PhotoAnalysisPage() {
                     const isActive = activeIdx === i;
                     const isPinned = pinned === i;
                     const isExpanded = expandedFormula === i;
-                    const displayLabel = normalizeItemSublabel(it.label, it.category);
+                    // The image only says flammable / non-flammable; the list names the object.
+                    const displayLabel = it.item
+                      ? t(it.item_zh || it.item, it.item)
+                      : normalizeItemSublabel(it.label, it.category);
 
                     return (
                       <li

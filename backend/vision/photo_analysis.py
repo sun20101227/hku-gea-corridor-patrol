@@ -25,6 +25,7 @@ import cv2
 import numpy as np
 
 from .baseline_diff import AnalysisResult, Detection, QualityReport
+from .taxonomy import item_zh
 from .hazard_scoring import (
     FLAMMABLE_COEFF,
     compute_hazard_score,
@@ -118,7 +119,7 @@ def detect_tiled(detector: Any, image_bgr: np.ndarray, conf: float) -> list[Dete
             b = d.bbox
             # Boxes cut by an inner tile edge are partial; the whole-photo pass or a
             # neighbouring tile sees them whole, merge drops the fragment.
-            out.append(Detection(label=d.label, confidence=d.confidence, category=d.category, in_zone=d.in_zone,
+            out.append(Detection(label=d.label, confidence=d.confidence, category=d.category, in_zone=d.in_zone, item=d.item,
                                  bbox=(tile[0] + b[0] * tw, tile[1] + b[1] * th, tile[0] + b[2] * tw, tile[1] + b[3] * th)))
         return out
 
@@ -153,6 +154,8 @@ def analyze_photo(
         items.append(
             {
                 "label": det.label,
+                "item": det.item,
+                "item_zh": item_zh(det.item) if det.item else "",
                 "category": det.category,
                 "confidence": round(float(det.confidence), 4),
                 "bbox": [round(float(v), 4) for v in det.bbox],
