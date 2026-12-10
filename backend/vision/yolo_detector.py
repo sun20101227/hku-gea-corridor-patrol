@@ -292,6 +292,7 @@ class _RemoteNpuModel:
                  model_name: str = "") -> None:
         self.url = url.rstrip("/")
         self.model_key = npu_model_key(model_name)
+        self._local_lock = threading.Lock()
         self.local = local
         self.names = local.names
         self.imgsz = local.imgsz
@@ -326,7 +327,8 @@ class _RemoteNpuModel:
                                    self.url, exc, self.backoff)
                 self.last_error = str(exc)
         self.last_backend = "cpu"
-        return self.local.detect(frame_bgr, conf, iou, classes)
+        with self._local_lock:  # one CPU inference at a time on the Pi
+            return self.local.detect(frame_bgr, conf, iou, classes)
 
     def _remote(self, frame_bgr: np.ndarray, conf: float, iou: float, classes: list[int] | None) -> list[Detection]:
         fixed = self.fixed_conf
@@ -603,6 +605,11 @@ class UltralyticsYoloDetector(BaseYoloDetector):
         # Dim / yellow-lit corridors: correct the detector input only (same size,
         # so the boxes map 1:1 back onto the real frame).
         frame_bgr = enhance_for_detection(frame_bgr)
+        remote = self._ort_model
+        if isinstance(remote, _RemoteNpuModel):
+            # HTTP to the NPU: no shared state, so several frames may be in flight
+            # (the Orange Pi runs one model copy per NPU core).
+            return remote.detect(frame_bgr, conf)
         with self._lock:
             if self._ort_model is not None:
                 return self._ort_model.detect(frame_bgr, conf)

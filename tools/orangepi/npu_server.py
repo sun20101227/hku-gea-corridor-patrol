@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import queue
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,7 +54,8 @@ class NpuModel:
         self._rknn = RKNNLite()
         if self._rknn.load_rknn(str(path)) != 0:
             raise RuntimeError(f"load_rknn failed: {path}")
-        mask = {"0": RKNNLite.NPU_CORE_0, "all": RKNNLite.NPU_CORE_0_1_2, "auto": RKNNLite.NPU_CORE_AUTO}[cores]
+        mask = {"0": RKNNLite.NPU_CORE_0, "1": RKNNLite.NPU_CORE_1, "2": RKNNLite.NPU_CORE_2,
+                "all": RKNNLite.NPU_CORE_0_1_2, "auto": RKNNLite.NPU_CORE_AUTO}[cores]
         if self._rknn.init_runtime(core_mask=mask) != 0:
             raise RuntimeError("init_runtime failed (is the RKNPU driver loaded?)")
         self._lock = threading.Lock()
@@ -101,7 +103,30 @@ class NpuModel:
         return dets, infer_ms
 
 
-def make_handler(model: NpuModel):
+class ModelPool:
+    """One model copy per NPU core; concurrent requests run on different cores.
+
+    On the RK3588 a big model in 3-core mode is barely faster than on one core,
+    so three copies give ~3x the throughput when the Pi keeps 3 frames in flight.
+    """
+
+    def __init__(self, path: Path, imgsz: int, cores: str) -> None:
+        masks = ["0", "1", "2"] if cores == "pool" else [cores]
+        self.models = [NpuModel(path, imgsz, m) for m in masks]
+        self.path, self.key, self.imgsz = path, self.models[0].key, imgsz
+        self._free: "queue.Queue[NpuModel]" = queue.Queue()
+        for m in self.models:
+            self._free.put(m)
+
+    def detect(self, frame: np.ndarray, conf: float, iou: float, classes: list[int] | None) -> tuple[list, float]:
+        m = self._free.get()
+        try:
+            return m.detect(frame, conf, iou, classes)
+        finally:
+            self._free.put(m)
+
+
+def make_handler(model: "ModelPool"):
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code: int, body: dict) -> None:
             data = json.dumps(body).encode("utf-8")
@@ -113,7 +138,8 @@ def make_handler(model: NpuModel):
 
         def do_GET(self) -> None:  # noqa: N802
             if urlparse(self.path).path == "/health":
-                self._send(200, {"ok": True, "model": model.path.name, "key": model.key, "imgsz": model.imgsz})
+                self._send(200, {"ok": True, "model": model.path.name, "key": model.key, "imgsz": model.imgsz,
+                                 "workers": len(model.models)})
             else:
                 self._send(404, {"ok": False})
 
@@ -154,9 +180,10 @@ def main() -> int:
     ap.add_argument("--imgsz", type=int, default=416)
     ap.add_argument("--host", default="::", help="'::' listens on IPv4 and IPv6 (link-local works without config)")
     ap.add_argument("--port", type=int, default=9000)
-    ap.add_argument("--cores", choices=["0", "all", "auto"], default="all")
+    ap.add_argument("--cores", choices=["pool", "0", "1", "2", "all", "auto"], default="pool",
+                    help="pool = one model copy per NPU core (best throughput)")
     args = ap.parse_args()
-    model = NpuModel(args.model, args.imgsz, args.cores)
+    model = ModelPool(args.model, args.imgsz, args.cores)
     ThreadingHTTPServer.address_family = __import__("socket").AF_INET6 if ":" in args.host else __import__("socket").AF_INET
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(model))
     print(f"NPU server: {args.model.name} @ {args.imgsz}px on [{args.host}]:{args.port}", flush=True)

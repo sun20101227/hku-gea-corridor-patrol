@@ -460,6 +460,11 @@ class PatrolEngine:
         self._live_seq = 0
         self._live_fps_ts: deque[float] = deque(maxlen=20)
         self._live_thread: threading.Thread | None = None
+        self._live_extra_threads: list[threading.Thread] = []
+        self._live_apply_lock = threading.Lock()
+        self._live_claimed_seq = -1
+        self._live_applied_seq = -1
+        self._live_next_dispatch = 0.0
         self._jpeg_quality = max(40, min(98, int(jpeg_quality)))
 
         # Concurrency primitives (strict lock order: _inspection_lock -> _motion_lock -> _lock)
@@ -632,6 +637,12 @@ class PatrolEngine:
                 target=self._live_detect_loop, name="sentinel-live-detect", daemon=True
             )
             self._live_thread.start()
+            self._live_extra_threads = [
+                threading.Thread(target=self._live_detect_loop, args=(i,), name=f"sentinel-live-detect-{i}", daemon=True)
+                for i in range(1, self.LIVE_WORKERS)
+            ]
+            for th in self._live_extra_threads:
+                th.start()
         self._analysis_wakeup.set()
         self._notify_listeners()
 
@@ -644,7 +655,8 @@ class PatrolEngine:
         self._stop_event.set()
         self._analysis_wakeup.set()
         self._pose_wakeup.set()
-        for thread in (self._capture_thread, self._analysis_thread, self._pose_thread, self._live_thread):
+        for thread in (self._capture_thread, self._analysis_thread, self._pose_thread, self._live_thread,
+                       *self._live_extra_threads):
             if thread is not None and thread.is_alive():
                 thread.join(timeout=2.5)
         self._capture_thread = None
@@ -813,20 +825,45 @@ class PatrolEngine:
     # (at ~10 Hz two ONNX threads used ~1.7 cores and the SoC sat at ~74 C).
     LIVE_DETECTION_MAX_HZ = float(os.environ.get("SENTINEL_LIVE_DETECT_HZ", "6") or 6)
 
-    def _live_detect_loop(self) -> None:
-        """Run the patrol model on the newest frame, back to back, for the live overlay."""
+    # With the Orange Pi NPU (one model copy per NPU core) several frames can be in
+    # flight at once; on the Pi CPU extra workers would only fight for the cores.
+    LIVE_WORKERS = max(1, int(os.environ.get("SENTINEL_LIVE_WORKERS", "3") or 3))
+
+    def _live_npu_active(self) -> bool:
+        remote = getattr(self.detector, "_ort_model", None)
+        status = getattr(remote, "status", None)
+        if not callable(status) or not hasattr(remote, "url"):
+            return False
+        try:
+            return bool(status().get("active"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _live_detect_loop(self, worker: int = 0) -> None:
+        """Run the patrol model on the newest frame, back to back, for the live overlay.
+
+        Worker 0 always runs; workers 1.. only while the NPU answers, so each one
+        keeps another frame in flight. Frames are claimed once (no duplicates) and a
+        result older than the one already shown is dropped, keeping boxes in order.
+        """
         min_period = 1.0 / self.LIVE_DETECTION_MAX_HZ
-        last_seq = -1
         while not self._stop_event.is_set():
-            started = time.monotonic()
+            if worker > 0 and not self._live_npu_active():
+                self._stop_event.wait(1.0)
+                continue
             with self._lock:
                 frame, seq = self._latest_frame, self._frame_seq
                 disconnected = self._camera_disconnected
                 conf = self._ebike_conf
-            if frame is None or disconnected or seq == last_seq:
-                self._stop_event.wait(0.02)
+                now = time.monotonic()
+                wait = self._live_next_dispatch - now
+                ready = not (frame is None or disconnected or seq <= self._live_claimed_seq or wait > 0)
+                if ready:
+                    self._live_claimed_seq = seq
+                    self._live_next_dispatch = now + min_period
+            if not ready:
+                self._stop_event.wait(min(0.02, wait) if wait > 0 else 0.02)
                 continue
-            last_seq = seq
             try:
                 t0 = time.perf_counter()
                 det = self.detector  # re-read: the web UI can hot-swap the live model
@@ -837,18 +874,19 @@ class PatrolEngine:
                 logger.warning("Live detection failed: %s", exc)
                 self._stop_event.wait(1.0)
                 continue
-            now = time.monotonic()
-            smoothed = self._live_smoother.update(list(dets))
-            self._note_person_sighting(frame, smoothed, now)
-            with self._lock:
-                self._live_dets = smoothed
-                self._live_at = now
-                self._live_infer_ms = infer_ms
-                self._live_seq += 1
-                self._live_fps_ts.append(now)
-            spare = min_period - (time.monotonic() - started)
-            if spare > 0:
-                self._stop_event.wait(spare)
+            with self._live_apply_lock:
+                if seq <= self._live_applied_seq:
+                    continue  # a newer frame already came back from another worker
+                self._live_applied_seq = seq
+                now = time.monotonic()
+                smoothed = self._live_smoother.update(list(dets))
+                self._note_person_sighting(frame, smoothed, now)
+                with self._lock:
+                    self._live_dets = smoothed
+                    self._live_at = now
+                    self._live_infer_ms = infer_ms
+                    self._live_seq += 1
+                    self._live_fps_ts.append(now)
 
     # A person seen at a spot up to this long before a new item appears there is
     # offered as the "possible placer" photo; sightings are sampled at most every 2 s.
