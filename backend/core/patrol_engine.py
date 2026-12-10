@@ -224,6 +224,9 @@ POSE_MATCH_PITCH_TOL = 90
 # needs this many clear checks spanning at least this long, so a flickering
 # low-confidence detection does not count as clear-then-dumped-again.
 REDUMP_CLEAR_MIN_CHECKS = 3
+
+# Smallest PID tracking step (servo ticks) the STS3215 reliably executes.
+TRACK_MIN_STEP = 8
 REDUMP_CLEAR_MIN_SEC = 60.0
 
 
@@ -1101,7 +1104,17 @@ class PatrolEngine:
         self, target: Detection, width: int, height: int, dt: float
     ) -> None:
         nx1, ny1, nx2, ny2 = target.bbox
-        dy, dp = self.pid.compute(((nx1 + nx2) * 0.5) * width, ((ny1 + ny2) * 0.5) * height, width, height, dt=dt)
+        cx, cy = ((nx1 + nx2) * 0.5) * width, ((ny1 + ny2) * 0.5) * height
+        dy, dp = self.pid.compute(cx, cy, width, height, dt=dt)
+        # Near the centre the PID asks for ~5-tick steps (70 px x Kp 0.22 x smoothing
+        # 0.3), which the STS3215 swallows inside its own position tolerance: on the
+        # Pi the target stalled 70 px off-centre. Outside the deadzone, step at least
+        # TRACK_MIN_STEP ticks so the servo really moves.
+        deadzone = float(getattr(getattr(self.pid, "config", None), "deadzone", 30))
+        if abs(cx - width / 2.0) > deadzone and 0 < abs(dy) < TRACK_MIN_STEP:
+            dy = TRACK_MIN_STEP if dy > 0 else -TRACK_MIN_STEP
+        if abs(cy - height / 2.0) > deadzone and 0 < abs(dp) < TRACK_MIN_STEP:
+            dp = TRACK_MIN_STEP if dp > 0 else -TRACK_MIN_STEP
         if dy == 0 and dp == 0:
             return
         with self._motion_lock:
