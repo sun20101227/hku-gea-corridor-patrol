@@ -265,6 +265,8 @@ export interface LiveDetectionStatus {
   enabled: boolean;
   fps: number;
   infer_ms: number;
+  /** Frame unchanged and gimbal still: the last result is reused, the model is idle. */
+  static?: boolean;
   detections: DetectionBox[];
 }
 

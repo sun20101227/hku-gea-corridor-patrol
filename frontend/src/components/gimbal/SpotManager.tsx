@@ -1,9 +1,10 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Crosshair, Lock, Plus, Trash2, X } from 'lucide-react';
+import type React from 'react';
+import { AlertTriangle, Check, Crosshair, Lock, Plus, Trash2, Undo2 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocale } from '../../i18n';
 import type { ActionResult, PresetSpot } from '../../types/sentinel';
-import { Collapsible } from '../ui';
+import { Collapsible, KitGlass } from '../ui';
 import { OPEN_ADD_SPOT_EVENT } from '../LiveComposition';
 
 /** Matches backend/core/storage.py MIN_PRESETS / MAX_PRESETS / PRESET_IDS. */
@@ -40,6 +41,38 @@ interface SpotManagerProps {
   onDeleteSpot?: (id: string) => Promise<ActionResult | void> | void;
 }
 
+type GlassTone = 'neutral' | 'primary' | 'danger';
+
+const GLASS_TONE: Record<GlassTone, string> = {
+  neutral: 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+  primary: 'font-semibold text-[var(--text-primary)]',
+  danger: 'text-[var(--sem-danger-text)]',
+};
+
+/** Pill button in the page's liquid-glass material (same as the gimbal panel's orbs). */
+function GlassButton({
+  tone = 'neutral',
+  active = false,
+  className = '',
+  children,
+  ...rest
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & { tone?: GlassTone; active?: boolean }) {
+  return (
+    <button
+      type="button"
+      data-glass="regular"
+      data-glass-host=""
+      {...rest}
+      className={`apple-press relative inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full px-3 text-[11.5px] font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-45 ${GLASS_TONE[tone]} ${
+        active ? 'ring-1 ring-inset ring-[var(--sem-danger-border)]' : ''
+      } ${className}`}
+    >
+      <KitGlass kind={tone === 'primary' ? 'accent' : 'control'} disabled={rest.disabled} />
+      <span className="relative z-10 inline-flex items-center gap-1">{children}</span>
+    </button>
+  );
+}
+
 /**
  * Add / remove patrol spots (1..5). A new spot is saved at the gimbal's current
  * aim, so the add panel walks the operator through: aim -> name -> type -> save.
@@ -50,9 +83,9 @@ function SpotManagerImpl({ presets, gimbalYaw, gimbalPitch, onAddSpot, onDeleteS
   const [panel, setPanel] = useState<Panel>('none');
   const [name, setName] = useState('');
   const [coeff, setCoeff] = useState<3 | 2 | 1>(2);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  // Remove panel: rows are only marked; nothing is deleted until 'Save changes'.
+  const [marked, setMarked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const count = presets.length;
@@ -73,17 +106,13 @@ function SpotManagerImpl({ presets, gimbalYaw, gimbalPitch, onAddSpot, onDeleteS
     );
   }, [gimbalPitch, gimbalYaw, hasPose, presets]);
 
-  // Auto-cancel a pending delete confirmation after 6 s or when the list changes
+  // Drop marks for spots that no longer exist (deleted elsewhere / list refreshed).
   useEffect(() => {
-    if (!confirmDeleteId) return;
-    if (!presets.some((p) => p.id === confirmDeleteId) || !canDelete || isWriteLocked) {
-      setConfirmDeleteId(null);
-      return;
-    }
-    confirmBtnRef.current?.focus();
-    const timer = window.setTimeout(() => setConfirmDeleteId(null), 6000);
-    return () => window.clearTimeout(timer);
-  }, [canDelete, confirmDeleteId, isWriteLocked, presets]);
+    setMarked((cur) => {
+      const next = cur.filter((id) => presets.some((p) => p.id === id));
+      return next.length === cur.length ? cur : next;
+    });
+  }, [presets]);
 
   // "Add this view as a spot" from the cleanup panel: open the add panel and bring it into view.
   useEffect(() => {
@@ -93,7 +122,7 @@ function SpotManagerImpl({ presets, gimbalYaw, gimbalPitch, onAddSpot, onDeleteS
         return;
       }
       if (!canAdd) return;
-      setConfirmDeleteId(null);
+      setMarked([]);
       setPanel('add');
       window.setTimeout(() => rootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60);
     };
@@ -108,7 +137,7 @@ function SpotManagerImpl({ presets, gimbalYaw, gimbalPitch, onAddSpot, onDeleteS
       openSignIn(t('请登录管理员账号以增删点位', 'Sign in as admin to add or remove spots'));
       return;
     }
-    setConfirmDeleteId(null);
+    setMarked([]);
     setPanel((cur) => (cur === next ? 'none' : next));
   };
 
@@ -125,19 +154,24 @@ function SpotManagerImpl({ presets, gimbalYaw, gimbalPitch, onAddSpot, onDeleteS
     }
   };
 
-  const executeDelete = async (spot: PresetSpot) => {
-    if (!onDeleteSpot || busy) return;
+  const remaining = count - marked.length;
+  const toggleMark = (id: string) =>
+    setMarked((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+
+  const saveRemovals = async () => {
+    if (!onDeleteSpot || busy || marked.length === 0 || remaining < MIN_SPOTS) return;
     setBusy(true);
-    setConfirmDeleteId(null);
     try {
-      await onDeleteSpot(spot.id);
+      for (const id of marked) {
+        await onDeleteSpot(id);
+      }
+      setMarked([]);
+      setPanel('none');
     } finally {
       setBusy(false);
     }
   };
 
-  const btn =
-    'apple-press inline-flex h-7 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-45';
   const stepBadge =
     'num-mono mt-px inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--action-primary-bg)] text-[10px] font-semibold text-[var(--action-primary-fg)]';
 
@@ -153,33 +187,28 @@ function SpotManagerImpl({ presets, gimbalYaw, gimbalPitch, onAddSpot, onDeleteS
         </span>
         <div className="flex items-center gap-1.5">
           {onDeleteSpot && (
-            <button
-              type="button"
+            <GlassButton
+              tone={panel === 'remove' ? 'danger' : 'neutral'}
+              active={panel === 'remove'}
               disabled={busy}
               onClick={() => openPanel('remove')}
               aria-expanded={panel === 'remove'}
-              className={`${btn} ${
-                panel === 'remove'
-                  ? 'border-[var(--sem-danger-border)] bg-[var(--sem-danger-tint)] text-[var(--sem-danger-text)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--surface-card)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
             >
               {isWriteLocked ? <Lock className="h-3 w-3" /> : <Trash2 className="h-3 w-3" />}
               {t('删除点位', 'Remove')}
-            </button>
+            </GlassButton>
           )}
           {onAddSpot && (
-            <button
-              type="button"
+            <GlassButton
+              tone="primary"
               disabled={busy || !canAdd}
               onClick={() => openPanel('add')}
               aria-expanded={panel === 'add'}
               title={canAdd ? undefined : t('已经有 5 个点位，删掉一个才能再加', 'Already 5 spots: remove one first')}
-              className={`${btn} border-transparent bg-[var(--action-primary-bg)] text-[var(--action-primary-fg)]`}
             >
               {isWriteLocked ? <Lock className="h-3 w-3" /> : <Plus className="h-3.5 w-3.5" />}
               {t('添加点位', 'Add spot')}
-            </button>
+            </GlassButton>
           )}
         </div>
       </div>
@@ -279,92 +308,93 @@ function SpotManagerImpl({ presets, gimbalYaw, gimbalPitch, onAddSpot, onDeleteS
           </div>
 
           <div className="flex items-center justify-end gap-1.5">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setPanel('none')}
-              className={`${btn} border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]`}
-            >
+            <GlassButton disabled={busy} onClick={() => setPanel('none')}>
               {t('取消', 'Cancel')}
-            </button>
-            <button
-              type="submit"
-              disabled={busy || !nextId}
-              className={`${btn} h-8 border-transparent bg-[var(--action-primary-bg)] px-3 font-semibold text-[var(--action-primary-fg)]`}
-            >
-              <Plus className="h-3.5 w-3.5" />
+            </GlassButton>
+            <GlassButton type="submit" tone="primary" disabled={busy || !nextId} className="h-8 px-3.5">
+              <Check className="h-3.5 w-3.5" strokeWidth={2.4} />
               {t(`保存为点位 ${nextId ?? ''}`, `Save as spot ${nextId ?? ''}`)}
-            </button>
+            </GlassButton>
           </div>
         </form>
       </Collapsible>
 
-      {/* Remove: one row per spot, inline confirmation */}
+      {/* Remove: mark rows, then save (or cancel) once */}
       <Collapsible open={panel === 'remove'} innerClassName="pt-2.5">
         <div className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-2.5 text-[11.5px]">
-          {!canDelete && (
-            <span className="text-[var(--text-muted)]">
-              {t('只剩 1 个点位，至少要保留 1 个，不能再删。', 'Only one spot left; at least one must stay.')}
-            </span>
-          )}
+          <span className="text-[var(--text-muted)]">
+            {canDelete
+              ? t(
+                  '点"删除"只是先标记，点下面的"保存更改"才会真正删除；随时可以撤销。',
+                  'Remove only marks a spot; nothing is deleted until you press Save changes.'
+                )
+              : t('只剩 1 个点位，至少要保留 1 个，不能再删。', 'Only one spot left; at least one must stay.')}
+          </span>
           {presets.map((p) => {
-            const pending = confirmDeleteId === p.id;
+            const isMarked = marked.includes(p.id);
+            const lastOne = !isMarked && remaining <= MIN_SPOTS;
             return (
               <div
                 key={p.id}
-                className={`squircle-control flex flex-wrap items-center justify-between gap-2 border px-2.5 py-1.5 ${
-                  pending
-                    ? 'border-[var(--sem-danger-border)] bg-[var(--sem-danger-tint)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--surface-card)]'
+                className={`squircle-control glass-inset flex items-center justify-between gap-2 px-2.5 py-1.5 transition-colors ${
+                  isMarked ? 'border-[var(--sem-danger-border)] bg-[var(--sem-danger-tint)]' : ''
                 }`}
               >
-                <span className="min-w-0 truncate text-[var(--text-primary)]">
-                  <span className="num-mono mr-1.5 font-semibold">{p.id}</span>
-                  {spotLabel(p.name)}
-                </span>
-                {pending ? (
-                  <span className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[var(--sem-danger-text)]">
-                      {t('它的待清理项会一起移除，确定？', 'Its open items will be cleared. Sure?')}
-                    </span>
-                    <button
-                      ref={confirmBtnRef}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void executeDelete(p)}
-                      className={`${btn} border-transparent font-semibold text-white`}
-                      style={{ backgroundColor: 'var(--sem-danger-solid)' }}
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      {t('确认删除', 'Remove')}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setConfirmDeleteId(null)}
-                      aria-label={t('取消', 'Cancel')}
-                      className={`${btn} border-[var(--border-subtle)] bg-[var(--surface-card)] px-1.5 text-[var(--text-secondary)]`}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busy || !canDelete}
-                    onClick={() => setConfirmDeleteId(p.id)}
-                    className={`${btn} border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-secondary)] hover:border-[var(--sem-danger-border)] hover:text-[var(--sem-danger-text)]`}
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={`min-w-0 truncate ${
+                      isMarked ? 'text-[var(--sem-danger-text)] line-through decoration-1' : 'text-[var(--text-primary)]'
+                    }`}
                   >
-                    <Trash2 className="h-3 w-3" />
-                    {t('删除', 'Remove')}
-                  </button>
-                )}
+                    <span className="num-mono mr-1.5 font-semibold">{p.id}</span>
+                    {spotLabel(p.name)}
+                  </span>
+                  {isMarked && (
+                    <span className="shrink-0 rounded-full bg-[var(--sem-danger-solid)] px-1.5 py-px text-[10px] font-semibold text-white">
+                      {t('待删除', 'To remove')}
+                    </span>
+                  )}
+                </span>
+                <GlassButton
+                  tone={isMarked ? 'neutral' : 'danger'}
+                  disabled={busy || lastOne}
+                  title={lastOne ? t('至少保留 1 个点位', 'At least one spot must stay') : undefined}
+                  onClick={() => toggleMark(p.id)}
+                >
+                  {isMarked ? <Undo2 className="h-3 w-3" /> : <Trash2 className="h-3 w-3" />}
+                  {isMarked ? t('撤销', 'Undo') : t('删除', 'Remove')}
+                </GlassButton>
               </div>
             );
           })}
-          <span className="text-[10.5px] text-[var(--text-muted)]">
-            {t('删除后，这个点位的基准图会备份到 refs/deleted，不会直接丢掉。', 'Its baseline photo is backed up to refs/deleted, not discarded.')}
-          </span>
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10.5px] text-[var(--text-muted)]">
+              {marked.length > 0
+                ? t(
+                    `将删除 ${marked.join('、')}，它们的待清理项会一起移除；基准图会备份到 refs/deleted。`,
+                    `Will remove ${marked.join(', ')} and their open items; baselines are backed up to refs/deleted.`
+                  )
+                : t('基准图删除后会备份到 refs/deleted，不会直接丢掉。', 'Baselines are backed up to refs/deleted, not discarded.')}
+            </span>
+            <span className="flex items-center gap-1.5">
+              <GlassButton disabled={busy} onClick={() => { setMarked([]); setPanel('none'); }}>
+                {t('取消', 'Cancel')}
+              </GlassButton>
+              <GlassButton
+                tone="primary"
+                className="h-8 px-3.5"
+                disabled={busy || marked.length === 0 || remaining < MIN_SPOTS}
+                onClick={() => void saveRemovals()}
+              >
+                <Check className="h-3.5 w-3.5" strokeWidth={2.4} />
+                {busy
+                  ? t('正在保存…', 'Saving…')
+                  : marked.length > 0
+                    ? t(`保存更改（删除 ${marked.length} 个）`, `Save changes (remove ${marked.length})`)
+                    : t('保存更改', 'Save changes')}
+              </GlassButton>
+            </span>
+          </div>
         </div>
       </Collapsible>
     </div>

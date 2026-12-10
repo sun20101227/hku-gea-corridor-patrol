@@ -158,8 +158,12 @@ export const ViewportTelemetryRail = memo(function ViewportTelemetryRail({
             <div
               className="inline-flex items-center gap-1.5"
               title={t(
-                `实时全画面 YOLO 检测：${live.fps.toFixed(1)} FPS · ${Math.round(live.infer_ms)} ms（仅展示；计分需先认出点位）`,
-                `Live full-frame YOLO overlay: ${live.fps.toFixed(1)} FPS · ${Math.round(live.infer_ms)} ms (display only; scoring requires matched spot)`
+                live.static
+                  ? `画面没有变化、云台静止：沿用上一次识别结果，暂停模型以省电；画面一动立即恢复（最多 2 秒强制刷新一次）。单帧 ${Math.round(live.infer_ms)} ms`
+                  : `实时全画面 YOLO 检测：${live.fps.toFixed(1)} FPS · ${Math.round(live.infer_ms)} ms（仅展示；计分需先认出点位）`,
+                live.static
+                  ? `Scene unchanged and gimbal still: the last result is reused and the model idles; it resumes as soon as the view changes (forced refresh at least every 2 s). ${Math.round(live.infer_ms)} ms per frame`
+                  : `Live full-frame YOLO overlay: ${live.fps.toFixed(1)} FPS · ${Math.round(live.infer_ms)} ms (display only; scoring requires matched spot)`
               )}
             >
               <span className="inline-flex items-center gap-1">
@@ -168,11 +172,13 @@ export const ViewportTelemetryRail = memo(function ViewportTelemetryRail({
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
                   style={{
                     backgroundColor:
-                      live.fps > 0 ? 'var(--sem-clear-solid)' : 'var(--sem-review-solid)',
+                      live.fps > 0 || live.static ? 'var(--sem-clear-solid)' : 'var(--sem-review-solid)',
                   }}
                 />
                 <span className="num-mono font-semibold text-[var(--text-primary)]">
-                  YOLO {live.fps.toFixed(1)} · {Math.round(live.infer_ms)}ms
+                  {live.static
+                    ? t('YOLO 画面静止·省电', 'YOLO idle · scene still')
+                    : `YOLO ${live.fps.toFixed(1)} · ${Math.round(live.infer_ms)}ms`}
                 </span>
               </span>
 

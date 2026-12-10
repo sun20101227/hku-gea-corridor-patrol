@@ -7,7 +7,23 @@ M=$PWD/models/${1:-yolo_world_x_416.onnx}
 # Orange Pi on USB: forward Pi localhost:9000 -> Orange Pi NPU server :9000
 ~/.local/bin-adb.sh start-server >/dev/null 2>&1
 ~/.local/bin-adb.sh forward tcp:9000 tcp:9000 >/dev/null 2>&1 && NPU="http://127.0.0.1:9000" || NPU=""
-curl -sf -m 3 http://127.0.0.1:9000/health >/dev/null || { echo "Orange Pi NPU not reachable, CPU only"; NPU=""; }
+curl -sf -m 3 http://127.0.0.1:9000/health >/dev/null || NPU=""
+if [ -z "$NPU" ]; then
+  # No USB cable: look for the NPU server on Wi-Fi (last known address first, then
+  # the Pi's own /24, all hosts in parallel, ~3 s).
+  for ip in $(cat ~/.npu_wifi_ip 2>/dev/null); do
+    curl -sf -m 2 "http://$ip:9000/health" | grep -q '"ok": true' && NPU="http://$ip:9000"
+  done
+  if [ -z "$NPU" ]; then
+    NET=$(ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | cut -d. -f1-3)
+    if [ -n "$NET" ]; then
+      ip=$(seq 1 254 | xargs -P 64 -I{} sh -c "curl -sf -m 1 http://$NET.{}:9000/health | grep -q '\"ok\": true' && echo $NET.{}" 2>/dev/null | head -1)
+      [ -n "$ip" ] && NPU="http://$ip:9000"
+    fi
+  fi
+  [ -n "$NPU" ] && echo "${NPU#http://}" | cut -d: -f1 > ~/.npu_wifi_ip && echo "Orange Pi NPU over Wi-Fi: $NPU"
+fi
+[ -z "$NPU" ] && echo "Orange Pi NPU not reachable, CPU only"
 pkill -u group2 -f "[b]ackend\.main --port"; sleep 2; pkill -9 -u group2 -f "[b]ackend\.main --port"
 echo "===== restart $(date '+%F %T') model=$(basename $M) npu=${NPU:-none} =====" >> data/logs/server.log
 HZ=6; [ -n "$NPU" ] && HZ=10

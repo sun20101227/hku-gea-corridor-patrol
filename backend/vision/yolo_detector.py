@@ -191,6 +191,9 @@ class _OrtYoloModel:
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = max(1, int(threads))
         opts.inter_op_num_threads = 1
+        # No busy-waiting between ops: +10 % latency but -27 % CPU on the Pi 5
+        # (2026-12-11), which the camera, stream encoder and analysis need.
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
         self._session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
         inp = self._session.get_inputs()[0]
         self._input_name = inp.name

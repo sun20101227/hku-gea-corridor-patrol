@@ -394,7 +394,7 @@ class PatrolEngine:
         settle_sec: float = 1.2,
         cleared_grace_sec: float = 5.0,
         target_fps: float = 30.0,
-        jpeg_quality: int = 82,
+        jpeg_quality: int = 72,
     ) -> None:
         self.gimbal = gimbal
         self.pid = pid
@@ -458,6 +458,11 @@ class PatrolEngine:
         # It is display only: scoring / the cleanup queue still require a matched spot.
         self._live_enabled = not bool(getattr(detector, "is_simulated", True))
         self._live_dets: list[Detection] = []
+        self._live_gate_enabled = os.environ.get("SENTINEL_LIVE_STATIC_GATE", "1") != "0"
+        self._live_gate_thumb: np.ndarray | None = None
+        self._live_gate_at = 0.0
+        self._live_static_at = 0.0
+        self._live_static_skips = 0
         # Matches boxes across frames so the overlay does not flicker (display only).
         self._live_smoother = BoxSmoother()
         # Recent frames with a person in view, per spot: when a new item shows up the
@@ -890,6 +895,12 @@ class PatrolEngine:
             if not ready:
                 self._stop_event.wait(min(0.02, wait) if wait > 0 else 0.02)
                 continue
+            if self._live_scene_unchanged(frame):
+                # Same view as the last inference: keep its boxes, skip the model.
+                with self._lock:
+                    self._live_at = self._live_static_at = time.monotonic()
+                    self._live_static_skips += 1
+                continue
             try:
                 t0 = time.perf_counter()
                 det = self.detector  # re-read: the web UI can hot-swap the live model
@@ -959,8 +970,41 @@ class PatrolEngine:
             "enabled": bool(self._live_enabled),
             "fps": fps,
             "infer_ms": round(float(infer_ms), 1),
+            # sticky for 1 s so the label does not blink on the forced 2 s refresh
+            "static": bool((time.monotonic() - self._live_static_at) < 1.0),
             "detections": [d.to_dict() for d in (dets or [])],
         }
+
+    # Live-detection motion gate: when the gimbal is still and the downscaled frame
+    # matches the one last sent to the model, reuse its boxes instead of running the
+    # model again (a static corridor is the common case). A forced refresh every
+    # LIVE_STATIC_REFRESH_SEC still catches slow changes.
+    LIVE_STATIC_REFRESH_SEC = 2.0
+    LIVE_STATIC_PIXEL_DELTA = 18  # grey levels, on a 64x36 area-averaged thumbnail
+    LIVE_STATIC_MAX_CHANGED = 2  # changed thumbnail pixels tolerated (~0.1 %)
+
+    def _live_scene_unchanged(self, frame: np.ndarray) -> bool:
+        if cv2 is None or not self._live_gate_enabled:
+            return False
+        try:
+            thumb = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (64, 36), interpolation=cv2.INTER_AREA)
+        except Exception:
+            return False
+        now = time.monotonic()
+        pose = self._cached_pose
+        with self._live_apply_lock:
+            ref, ref_at = self._live_gate_thumb, self._live_gate_at
+            moving = bool(pose is not None and pose.moving)
+            same = (
+                ref is not None
+                and not moving
+                and (now - ref_at) < self.LIVE_STATIC_REFRESH_SEC
+                and int(np.count_nonzero(cv2.absdiff(thumb, ref) > self.LIVE_STATIC_PIXEL_DELTA))
+                <= self.LIVE_STATIC_MAX_CHANGED
+            )
+            if not same:
+                self._live_gate_thumb, self._live_gate_at = thumb, now
+        return same
 
     def _note_pose(self, pose: ServoPose, *, motion: bool = True) -> None:
         """Record a pose returned by a motion/torque command and poll fast for a while.

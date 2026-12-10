@@ -1839,3 +1839,40 @@ class TestWebhookBody(unittest.TestCase):
         self.assertEqual(webhook_body("https://oapi.dingtalk.com/robot/send?access_token=t", "hi", {})["text"]["content"], "hi")
         self.assertEqual(webhook_body("https://open.feishu.cn/open-apis/bot/v2/hook/x", "hi", {})["content"]["text"], "hi")
         self.assertEqual(webhook_body("https://example.org/hook", "hi", {"kind": "x"}), {"text": "hi", "kind": "x"})
+
+
+class TestLiveStaticGate(unittest.TestCase):
+    """The live model is skipped while the view is unchanged and runs again on change."""
+
+    def _engine(self):
+        from backend.core.patrol_engine import PatrolEngine
+
+        eng = PatrolEngine.__new__(PatrolEngine)
+        eng._live_gate_enabled = True
+        eng._live_gate_thumb = None
+        eng._live_gate_at = 0.0
+        eng._live_apply_lock = threading.Lock()
+        eng._cached_pose = None
+        return eng
+
+    def test_static_frame_is_skipped_and_change_is_not(self):
+        import numpy as np
+
+        eng = self._engine()
+        rng = np.random.default_rng(0)
+        frame = rng.integers(0, 255, (360, 640, 3), dtype=np.uint8)
+        self.assertFalse(eng._live_scene_unchanged(frame))  # first frame: run the model
+        noisy = np.clip(frame.astype(np.int16) + rng.integers(-3, 4, frame.shape), 0, 255).astype(np.uint8)
+        self.assertTrue(eng._live_scene_unchanged(noisy))  # sensor noise: reuse
+        changed = frame.copy()
+        changed[150:210, 300:380] = 255  # a small new object (~2 % of the frame)
+        self.assertFalse(eng._live_scene_unchanged(changed))
+
+    def test_forced_refresh_after_timeout(self):
+        import numpy as np
+
+        eng = self._engine()
+        frame = np.full((360, 640, 3), 90, np.uint8)
+        eng._live_scene_unchanged(frame)
+        eng._live_gate_at -= eng.LIVE_STATIC_REFRESH_SEC + 0.1
+        self.assertFalse(eng._live_scene_unchanged(frame))

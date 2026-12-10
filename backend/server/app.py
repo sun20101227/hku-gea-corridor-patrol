@@ -692,6 +692,39 @@ def create_app(
     # Status, Health & Live MJPEG Video Stream
     # -----------------------------------------------------------------------
 
+    @fastapi_app.get("/api/debug/threads", tags=["system"])
+    async def get_thread_cpu(sample_sec: float = 2.0) -> dict[str, Any]:
+        """Per-thread CPU % over a short sample (Linux /proc only); for performance tuning."""
+        import threading as _th
+
+        task_dir = Path("/proc/self/task")
+        if not task_dir.is_dir():
+            return {"ok": False, "error": "needs Linux /proc"}
+
+        def ticks() -> dict[int, int]:
+            out: dict[int, int] = {}
+            for t in task_dir.iterdir():
+                try:
+                    fields = (t / "stat").read_text().rsplit(")", 1)[1].split()
+                    out[int(t.name)] = int(fields[11]) + int(fields[12])  # utime + stime
+                except (OSError, ValueError, IndexError):
+                    continue
+            return out
+
+        sample = min(10.0, max(0.5, float(sample_sec)))
+        a0 = ticks()
+        await asyncio.sleep(sample)
+        a1 = ticks()
+        hz = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+        names = {getattr(t, "native_id", None): t.name for t in _th.enumerate()}
+        rows = []
+        for tid, v in a1.items():
+            pct = (v - a0.get(tid, v)) / hz / sample * 100.0
+            if pct >= 0.5:
+                rows.append({"tid": tid, "name": names.get(tid, "native (onnxruntime/opencv)"), "cpu_pct": round(pct, 1)})
+        rows.sort(key=lambda r: -r["cpu_pct"])
+        return {"ok": True, "sample_sec": sample, "total_pct": round(sum(r["cpu_pct"] for r in rows), 1), "threads": rows}
+
     @fastapi_app.get("/api/health", tags=["system"])
     async def get_health() -> dict[str, Any]:
         eng = _get_engine()
