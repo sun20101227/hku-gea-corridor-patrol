@@ -44,6 +44,7 @@ from backend.vision.baseline_diff import (
     bbox_to_pixels,
     normalize_bbox,
 )
+from backend.vision.box_smoother import BoxSmoother
 from backend.vision.hazard_scoring import (
     CrossRoundTracker,
     TrackedHazard,
@@ -210,6 +211,14 @@ REFERENCE_POSE_TOLERANCE_TICKS = 50
 # decision 2026-12-10). Occupancy is still a polygon overlap %, now against the
 # full frame. Stored preset zones are kept in the DB but no longer used.
 FULL_FRAME_ZONE: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
+
+
+FULL_FRAME_POLYGON: tuple[tuple[float, float], ...] = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+
+# Pose-based spot recognition (no reference image needed): the real gimbal must
+# be within this many servo ticks (0..4095 = 360°, so 90 ≈ 8°) of a preset's yaw.
+POSE_MATCH_YAW_TOL = 90
+POSE_MATCH_PITCH_TOL = 90
 
 
 def _effective_zone(spot: Any) -> tuple[float, float, float, float]:
@@ -403,6 +412,8 @@ class PatrolEngine:
         # It is display only: scoring / the cleanup queue still require a matched spot.
         self._live_enabled = not bool(getattr(detector, "is_simulated", True))
         self._live_dets: list[Detection] = []
+        # Matches boxes across frames so the overlay does not flicker (display only).
+        self._live_smoother = BoxSmoother()
         self._live_at = 0.0
         self._live_infer_ms = 0.0
         self._live_seq = 0
@@ -776,8 +787,9 @@ class PatrolEngine:
                 self._stop_event.wait(1.0)
                 continue
             now = time.monotonic()
+            smoothed = self._live_smoother.update(list(dets))
             with self._lock:
-                self._live_dets = list(dets)
+                self._live_dets = smoothed
                 self._live_at = now
                 self._live_infer_ms = infer_ms
                 self._live_seq += 1
@@ -1239,7 +1251,7 @@ class PatrolEngine:
         force_new_round: bool,
     ) -> tuple[
         PresetSpot,
-        np.ndarray,
+        np.ndarray | None,
         list[tuple[float, float]],
         list[tuple[float, float]],
         np.ndarray | None,
@@ -1257,15 +1269,33 @@ class PatrolEngine:
             self._commit_non_hazard_state(preset, frame, raw, "UNREADABLE", empty, force_new_round)
             return None
 
+        full_frame = [(float(x), float(y)) for x, y in FULL_FRAME_POLYGON]
         spot_refs = self._build_spot_refs(presets)
-        if not spot_refs:
+        match_res: SpotMatchResult | None = None
+        if spot_refs:
+            match_res = self.spot_matcher.match(frame, spot_refs, mode=rec_mode)
+            if self.camera.is_simulated and self._safe_get_sim_scenario() == "unknown_spot" and match_res.ok:
+                match_res = SpotMatchResult(False, None, "none", 0, 0, None, None, "UNKNOWN_SPOT")
+
+        if match_res is None or not match_res.ok or match_res.spot_id is None:
+            # No reference image (or it no longer matches): on the real gimbal, the
+            # servo pose says which spot the camera is aimed at. Detection-only
+            # scoring, no baseline diff (that needs a reference).
+            pose_spot = self._spot_from_pose(presets)
+            if pose_spot is not None:
+                info = {
+                    "method": "pose",
+                    "match_count": 0,
+                    "runner_up_count": 0,
+                    "recognized_spot_id": pose_spot.id,
+                    "stable": frame_stable,
+                }
+                return pose_spot, None, full_frame, full_frame, None, _effective_zone(pose_spot), info
+
+        if match_res is None:
             raw = AnalysisResult("NO_REF", "NONE", "No Reference", 0.0, quality, [], None, frame, elapsed())
             self._commit_non_hazard_state(preset, frame, raw, "NO_REF", empty, force_new_round)
             return None
-
-        match_res: SpotMatchResult = self.spot_matcher.match(frame, spot_refs, mode=rec_mode)
-        if self.camera.is_simulated and self._safe_get_sim_scenario() == "unknown_spot" and match_res.ok:
-            match_res = SpotMatchResult(False, None, "none", 0, 0, None, None, "UNKNOWN_SPOT")
 
         info = {
             "method": match_res.method,
@@ -1284,10 +1314,24 @@ class PatrolEngine:
 
         matched = next((p for p in presets if p.id == match_res.spot_id), preset)
         info["recognized_spot_id"] = matched.id
-        ref_polygon = [(float(pt[0]), float(pt[1])) for pt in matched.polygon]
-        live_polygon = list(match_res.warped_polygon) if match_res.warped_polygon else ref_polygon
+        # Full-frame inspection: occupancy is measured against the whole picture
+        # (reference space when aligned, live frame otherwise).
         zone = _effective_zone(matched)
-        return matched, spot_refs[matched.id].ref_bgr, ref_polygon, live_polygon, match_res.homography, zone, info
+        return matched, spot_refs[matched.id].ref_bgr, full_frame, full_frame, match_res.homography, zone, info
+
+    def _spot_from_pose(self, presets: list[PresetSpot]) -> PresetSpot | None:
+        """Preset the real, connected gimbal is resting at (None in simulation)."""
+        pose = self._fast_pose()
+        if pose.simulated or not pose.connected or pose.moving:
+            return None
+        pitch_tol = POSE_MATCH_PITCH_TOL + self._pitch_sweep_ticks
+        best: tuple[int, PresetSpot] | None = None
+        for p in presets:
+            dyaw = abs(int(pose.yaw) - int(p.yaw))
+            dpitch = abs(int(pose.pitch) - int(p.pitch))
+            if dyaw <= POSE_MATCH_YAW_TOL and dpitch <= pitch_tol and (best is None or dyaw < best[0]):
+                best = (dyaw, p)
+        return best[1] if best else None
 
     def _apply_suppressed_boxes(
         self, spot_id: str, raw_dets: list[Detection], diff_mask: np.ndarray | None, w: int, h: int
@@ -1308,7 +1352,7 @@ class PatrolEngine:
         self,
         frame: np.ndarray,
         matched: PresetSpot,
-        ref_bgr: np.ndarray,
+        ref_bgr: np.ndarray | None,
         ref_polygon: list[tuple[float, float]],
         live_polygon: list[tuple[float, float]],
         h_ref_to_live: np.ndarray | None,
@@ -1323,6 +1367,9 @@ class PatrolEngine:
         if self._analyze_accepts_conf:
             kwargs["conf"] = detect_conf
         raw = self.analyzer.analyze(ref_bgr, frame, zone, self.detector, **kwargs)
+        if ref_bgr is None and raw.state == "NO_REF":
+            # Spot recognised by gimbal pose: detections only (no baseline diff).
+            raw = replace(raw, state="CLEAR", primary_label="Clear")
         if raw.state in ("UNREADABLE", "MISALIGNED", "NO_REF"):
             self._commit_non_hazard_state(matched, frame, raw, raw.state, spot_match, force_new_round)
             return None

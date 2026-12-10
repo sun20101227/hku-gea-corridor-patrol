@@ -80,11 +80,30 @@ DETECTOR_CLASS_MAP: dict[str, tuple[str, str]] = {
 }
 
 
+# Open-vocabulary exports (tools/export_open_vocab.py) name each class
+# "<category>|<prompt>", e.g. "flammable|cardboard box". Only these exact
+# category prefixes are accepted; the prompt becomes the display label.
+_PROMPT_CATEGORIES = frozenset({FLAMMABLE, NON_FLAMMABLE, "person"})
+
+
+def _split_prompt_class(raw_label: object) -> tuple[str, str] | None:
+    text = str(raw_label if raw_label is not None else "")
+    if "|" not in text:
+        return None
+    category, prompt = (part.strip() for part in text.split("|", 1))
+    if category not in _PROMPT_CATEGORIES or not prompt:
+        return None
+    return category, prompt
+
+
 def classify_label(raw_label: object) -> tuple[str, str]:
     """Map a model / simulator class name to ``(category, display_label)``.
 
     Unlisted names return ``("unknown", <original name>)``.
     """
+    prompt_class = _split_prompt_class(raw_label)
+    if prompt_class is not None:
+        return prompt_class
     hit = DETECTOR_CLASS_MAP.get(normalize_label(raw_label))
     if hit is not None:
         return hit
@@ -108,7 +127,10 @@ def unmapped_model_classes(names: object) -> list[str]:
         return []
     # Explicitly listed names (including ones deliberately mapped to "unknown",
     # e.g. "clutter") are fine; only names the table has never heard of are not.
-    return [v for v in values if normalize_label(v) not in DETECTOR_CLASS_MAP]
+    return [
+        v for v in values
+        if normalize_label(v) not in DETECTOR_CLASS_MAP and _split_prompt_class(v) is None
+    ]
 
 
 def missing_patrol_classes(names: object) -> list[str]:

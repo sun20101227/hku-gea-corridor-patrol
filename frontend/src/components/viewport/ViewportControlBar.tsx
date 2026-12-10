@@ -21,6 +21,8 @@ export interface ViewportControlBarProps {
   isWriteLocked: boolean;
   // Advance round
   canAdvanceRound: boolean;
+  /** Diff view needs a matched reference image; hidden otherwise. */
+  diffAvailable: boolean;
   advancingRound: boolean;
   onAdvanceRoundClick: () => void;
   // Capture baseline
@@ -36,6 +38,7 @@ export const ViewportControlBar = memo(function ViewportControlBar({
   patrolRound,
   isWriteLocked,
   canAdvanceRound,
+  diffAvailable,
   advancingRound,
   onAdvanceRoundClick,
   capturingRef,
@@ -52,18 +55,22 @@ export const ViewportControlBar = memo(function ViewportControlBar({
         label: t('标注视图', 'HUD'),
         icon: <Scan className="h-3.5 w-3.5" strokeWidth={2} />,
       },
-      {
-        value: 'diff',
-        label: t('差分', 'Diff'),
-        icon: <Flame className="h-3.5 w-3.5" strokeWidth={2} />,
-      },
+      ...(diffAvailable
+        ? [
+            {
+              value: 'diff' as const,
+              label: t('差分', 'Diff'),
+              icon: <Flame className="h-3.5 w-3.5" strokeWidth={2} />,
+            },
+          ]
+        : []),
       {
         value: 'raw',
         label: t('原画', 'Raw'),
         icon: <Eye className="h-3.5 w-3.5" strokeWidth={2} />,
       },
     ],
-    [t]
+    [diffAvailable, t]
   );
 
   const activeError = captureError;

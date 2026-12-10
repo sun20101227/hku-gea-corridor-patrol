@@ -162,6 +162,15 @@ export function SpotPatrolDeck({
           border: 'var(--sem-clear-border)',
         };
       }
+      if (spotMatch.method === 'pose') {
+        return {
+          label: t('云台位置 · 已认出', 'Gimbal pose · Matched'),
+          solid: 'var(--sem-clear-solid)',
+          text: 'var(--sem-clear-text)',
+          tint: 'var(--sem-clear-tint)',
+          border: 'var(--sem-clear-border)',
+        };
+      }
       if (spotMatch.method === 'manual') {
         return {
           label: localizeMatchMethod('manual', locale),
@@ -711,7 +720,8 @@ export function SpotPatrolDeck({
           <div className="flex items-center gap-2.5">
             {!thresholdsOpen && (
               <span className="telemetry-num hidden text-[11px] text-[var(--text-secondary)] md:inline">
-                {t('置信度', 'Conf')} {thresholds.ebike_conf.toFixed(2)} ·{' '}
+                {t('置信度', 'Conf')}{' '}
+                {(data.detector?.model_conf ?? thresholds.ebike_conf).toFixed(2)} ·{' '}
                 {t('亮度', 'Lum')} ≥ {Math.round(thresholds.min_brightness)} ·{' '}
                 {t('清晰度', 'Sharp')} ≥ {Math.round(thresholds.min_sharpness)} ·{' '}
                 {t('对齐', 'Align')}{' '}
@@ -732,6 +742,7 @@ export function SpotPatrolDeck({
           <VisionThresholdsPanel
             thresholds={thresholds}
             onUpdateThresholds={onUpdateThresholds}
+            modelConf={data.detector?.model_conf ?? null}
           />
         </Collapsible>
       </div>

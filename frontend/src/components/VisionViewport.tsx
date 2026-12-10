@@ -249,6 +249,14 @@ export const VisionViewport = memo(function VisionViewport({
   );
   const showScenarioDock =
     data.connection === 'standalone_demo' || data.connection === 'backend_sim';
+  // The diff view needs a matched reference image; on real hardware without one
+  // (spot recognised by gimbal pose, or not at all) it would show nothing useful.
+  const isLiveHardware = data.connection === 'live_hardware';
+  const diffAvailable =
+    !isLiveHardware || data.spot_match?.method === 'orb' || data.spot_match?.method === 'aruco';
+  useEffect(() => {
+    if (!diffAvailable && overlay === 'diff') onOverlayChange('hud');
+  }, [diffAvailable, overlay, onOverlayChange]);
 
   const apertureWidthStyle = projectorMode
     ? 'min(100%, calc(clamp(340px, 64vh, 640px) * 4 / 3))'
@@ -360,7 +368,8 @@ export const VisionViewport = memo(function VisionViewport({
         onOverlayChange={onOverlayChange}
         patrolRound={patrolRound}
         isWriteLocked={isWriteLocked}
-        canAdvanceRound={Boolean(onAdvanceRound)}
+        canAdvanceRound={Boolean(onAdvanceRound) && !isLiveHardware}
+        diffAvailable={diffAvailable}
         advancingRound={advancingRound}
         onAdvanceRoundClick={handleAdvanceRoundClick}
         capturingRef={capturingRef}

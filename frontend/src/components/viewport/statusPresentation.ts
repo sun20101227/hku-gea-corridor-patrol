@@ -129,6 +129,17 @@ export function formatSpotMatchChip(
     };
   }
 
+  if (spotMatch?.method === 'pose') {
+    return {
+      text: locale === 'zh' ? '按云台位置' : 'By gimbal pose',
+      tone: 'clear',
+      tooltip:
+        locale === 'zh'
+          ? '认地点方式：云台停在预设点位（无需参考图）'
+          : 'Spot Match: gimbal is resting at the preset (no reference image needed)',
+    };
+  }
+
   if (spotMatch?.method === 'orb') {
     const pts = Math.max(0, Math.round(spotMatch.match_count));
     return {

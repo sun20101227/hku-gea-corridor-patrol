@@ -14,11 +14,14 @@ import { DEFAULT_PID, PID_BOUNDS } from './gimbalMath';
 export interface VisionThresholdsPanelProps {
   thresholds: ThresholdConfig;
   onUpdateThresholds: (patch: Partial<ThresholdConfig>) => void;
+  /** Threshold fixed by the loaded model file; replaces the confidence slider. */
+  modelConf?: number | null;
 }
 
 export function VisionThresholdsPanel({
   thresholds,
   onUpdateThresholds,
+  modelConf = null,
 }: VisionThresholdsPanelProps) {
   const { t } = useLocale();
   const { isWriteLocked, openSignIn } = useAuth();
@@ -52,19 +55,36 @@ export function VisionThresholdsPanel({
           }
         />
 
-        <HairlineSlider
-          label={t('两类检测置信度', 'Detection Confidence')}
-          value={thresholds.ebike_conf}
-          min={THRESHOLD_BOUNDS.ebike_conf.min}
-          max={THRESHOLD_BOUNDS.ebike_conf.max}
-          step={THRESHOLD_BOUNDS.ebike_conf.step}
-          formatValue={(v) => `${v.toFixed(2)} (${Math.round(v * 100)}%)`}
-          locked={isWriteLocked}
-          onLockedAttempt={promptAuth}
-          onChange={(v) =>
-            onUpdateThresholds({ ebike_conf: Number(v.toFixed(2)) })
-          }
-        />
+        {modelConf != null ? (
+          <div className="flex flex-col gap-1 text-[12px]">
+            <div className="flex items-center justify-between">
+              <span className="font-medium text-[var(--text-primary)]">
+                {t('两类检测置信度', 'Detection Confidence')}
+              </span>
+              <span className="telemetry-num font-semibold">{modelConf.toFixed(2)}</span>
+            </div>
+            <span className="text-[11px] leading-snug text-[var(--text-muted)]">
+              {t(
+                '由当前模型文件固定（开放词汇模型的分数普遍偏低），这里不能调',
+                'Fixed by the loaded model file (open-vocabulary scores run low); not adjustable here'
+              )}
+            </span>
+          </div>
+        ) : (
+          <HairlineSlider
+            label={t('两类检测置信度', 'Detection Confidence')}
+            value={thresholds.ebike_conf}
+            min={THRESHOLD_BOUNDS.ebike_conf.min}
+            max={THRESHOLD_BOUNDS.ebike_conf.max}
+            step={THRESHOLD_BOUNDS.ebike_conf.step}
+            formatValue={(v) => `${v.toFixed(2)} (${Math.round(v * 100)}%)`}
+            locked={isWriteLocked}
+            onLockedAttempt={promptAuth}
+            onChange={(v) =>
+              onUpdateThresholds({ ebike_conf: Number(v.toFixed(2)) })
+            }
+          />
+        )}
 
         <HairlineSlider
           label={t('最低亮度门槛', 'Min Brightness')}

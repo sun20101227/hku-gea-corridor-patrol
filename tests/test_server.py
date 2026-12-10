@@ -1505,3 +1505,32 @@ class TestSimulatedReferenceInvalidation(unittest.TestCase):
             self.assertFalse(store.has_reference("A"))
             self.assertTrue(store.has_reference("B"))
             store.close()
+
+
+class TestPoseSpotRecognition(unittest.TestCase):
+    """No reference image: the real gimbal's resting pose names the spot."""
+
+    def _engine(self, pose):
+        from backend.core.patrol_engine import PatrolEngine
+
+        eng = PatrolEngine.__new__(PatrolEngine)
+        eng._cached_pose = pose
+        eng._pitch_sweep_ticks = 300
+        return eng
+
+    def _pose(self, yaw, pitch, *, simulated=False, connected=True, moving=False):
+        from backend.hardware.sts3215_driver import ServoPose
+
+        return ServoPose(yaw, pitch, 0.0, 0.0, connected, simulated, True, moving)
+
+    def test_pose_picks_the_preset_the_gimbal_rests_at(self) -> None:
+        from backend.core.storage import PresetSpot
+
+        presets = [PresetSpot("A", "a", "3F", 1500, 2048), PresetSpot("B", "b", "3F", 2048, 2048)]
+        self.assertEqual(self._engine(self._pose(2070, 2048))._spot_from_pose(presets).id, "B")
+        # Pitch sweep (±300 ticks) still counts as the same spot.
+        self.assertEqual(self._engine(self._pose(1490, 2048 + 350))._spot_from_pose(presets).id, "A")
+        # Between spots, moving, or simulated: no pose match.
+        self.assertIsNone(self._engine(self._pose(1800, 2048))._spot_from_pose(presets))
+        self.assertIsNone(self._engine(self._pose(2048, 2048, moving=True))._spot_from_pose(presets))
+        self.assertIsNone(self._engine(self._pose(2048, 2048, simulated=True))._spot_from_pose(presets))

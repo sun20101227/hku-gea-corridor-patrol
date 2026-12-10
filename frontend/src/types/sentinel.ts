@@ -71,7 +71,7 @@ export interface CaptureReferenceOptions {
 }
 
 export interface SpotMatchInfo {
-  method: 'aruco' | 'orb' | 'manual' | 'none';
+  method: 'aruco' | 'orb' | 'pose' | 'manual' | 'none';
   match_count: number;
   runner_up_count: number;
   recognized_spot_id: string | null;
@@ -221,6 +221,8 @@ export interface DetectorStatus {
   people_masking?: boolean;
   class_names?: string[];
   imgsz?: number;
+  /** Threshold fixed by the model file (open-vocabulary export); the slider does not apply. */
+  model_conf?: number | null;
   /** Set when a real camera is connected but the YOLO model could not be loaded. */
   fallback_reason?: string | null;
 }

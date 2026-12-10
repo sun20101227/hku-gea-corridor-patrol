@@ -191,8 +191,17 @@ class _OrtYoloModel:
         except (ValueError, SyntaxError):
             names = {}
         self.names: dict[int, str] = {int(k): str(v) for k, v in dict(names).items()}
+        # Open-vocabulary exports carry their own threshold: zero-shot scores sit
+        # around 0.15-0.45, so the 2-class model's 0.40 slider would hide everything.
+        try:
+            self.fixed_conf: float | None = float(meta["patrol_conf"]) if "patrol_conf" in meta else None
+        except ValueError:
+            self.fixed_conf = None
 
     def detect(self, frame_bgr: np.ndarray, conf: float, iou: float = 0.5) -> list[Detection]:
+        fixed = getattr(self, "fixed_conf", None)
+        if fixed is not None:
+            conf = fixed
         h, w = frame_bgr.shape[:2]
         size = self.imgsz
         scale = min(size / float(w), size / float(h))
@@ -216,9 +225,9 @@ class _OrtYoloModel:
         x1 = (boxes[:, 0] - boxes[:, 2] / 2 - pad_x) / scale
         y1 = (boxes[:, 1] - boxes[:, 3] / 2 - pad_y) / scale
         bw, bh = boxes[:, 2] / scale, boxes[:, 3] / scale
-        # Class-aware NMS: offset each class into its own coordinate band.
-        offset = cls_ids.astype(np.float32) * 4096.0
-        rects = np.stack([x1 + offset, y1, bw, bh], axis=1).tolist()
+        # Class-agnostic NMS: one box per object. Class-aware NMS kept a "clutter"
+        # and a "flammable" box on the same bag, which flickered between frames.
+        rects = np.stack([x1, y1, bw, bh], axis=1).tolist()
         idx = cv2.dnn.NMSBoxes(rects, scores.astype(float).tolist(), float(conf), float(iou))
         detections: list[Detection] = []
         for i in np.array(idx).reshape(-1):
@@ -322,7 +331,21 @@ class UltralyticsYoloDetector(BaseYoloDetector):
             if ebike_file is not None and self._ort_model is None
             else None
         )
-        self._people_model: Any = YOLO(str(people_file)) if people_file is not None else None
+        main_names = self._ort_model.names if self._ort_model is not None else (
+            getattr(self._ebike_model, "names", None) if self._ebike_model is not None else None
+        )
+        main_has_person = any(
+            classify_label(v)[0] == "person"
+            for v in (main_names.values() if isinstance(main_names, dict) else (main_names or []))
+        )
+        # A main model that already detects people (open-vocabulary export) makes the
+        # separate COCO people model redundant: skipping it saves ~330 ms on a Pi 5.
+        self._people_model: Any = (
+            YOLO(str(people_file)) if people_file is not None and not main_has_person else None
+        )
+        self._main_has_person = main_has_person
+        if main_has_person:
+            people_file = None
         for mdl in (self._ebike_model, self._people_model):
             if mdl is not None:
                 try:
@@ -383,9 +406,10 @@ class UltralyticsYoloDetector(BaseYoloDetector):
             "model_path": self._ebike_model_path,
             "main_model_loaded": self._has_main_model,
             "people_model_path": self._people_model_path,
-            "people_masking": self._people_model is not None,
+            "people_masking": self._people_model is not None or self._main_has_person,
             "class_names": list(self.class_names),
             "imgsz": self.imgsz,
+            "model_conf": getattr(self._ort_model, "fixed_conf", None),
             "fallback_reason": None,
         }
 

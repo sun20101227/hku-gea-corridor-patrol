@@ -994,3 +994,53 @@ class TestGate3PatrolModelClasses(unittest.TestCase):
         self.assertEqual({classify_label(n)[0] for n in names.values()}, {"unknown", "flammable", "non_flammable"})
         # A truly unheard-of class is still rejected.
         self.assertEqual(unmapped_model_classes({0: "flammable", 1: "non_flammable", 2: "banana"}), ["banana"])
+
+
+class TestLiveOverlayStability(unittest.TestCase):
+    def test_nms_keeps_one_box_when_two_classes_fire_on_the_same_object(self) -> None:
+        from types import SimpleNamespace
+
+        from backend.vision.yolo_detector import _OrtYoloModel
+
+        # Same bag: one anchor says "clutter", a neighbouring one says "flammable".
+        preds = np.zeros((1, 7, 2), dtype=np.float32)  # [cx, cy, w, h, clutter, flam, non]
+        preds[0, :, 0] = [160, 160, 100, 120, 0.60, 0.10, 0.0]
+        preds[0, :, 1] = [162, 158, 100, 120, 0.10, 0.55, 0.0]
+        model = _OrtYoloModel.__new__(_OrtYoloModel)
+        model._session = SimpleNamespace(run=lambda _o, _i: [preds])
+        model._input_name, model.imgsz = "images", 320
+        model.names = {0: "clutter", 1: "flammable", 2: "non_flammable"}
+        dets = model.detect(np.zeros((320, 320, 3), dtype=np.uint8), conf=0.35)
+        self.assertEqual(len(dets), 1)
+        self.assertEqual(dets[0].category, "unknown")  # the higher-scoring box wins
+
+    def test_box_smoother_holds_boxes_and_votes_on_the_class(self) -> None:
+        from backend.vision.baseline_diff import Detection
+        from backend.vision.box_smoother import BoxSmoother
+
+        def det(cat: str, conf: float, x: float = 0.3) -> Detection:
+            return Detection(label=cat, confidence=conf, bbox=(x, 0.3, x + 0.3, 0.9), category=cat)
+
+        sm = BoxSmoother(min_hits=2, max_misses=3)
+        self.assertEqual(sm.update([det("flammable", 0.8)]), [])  # needs 2 sightings
+        out = sm.update([det("flammable", 0.8, 0.32)])
+        self.assertEqual(len(out), 1)
+        self.assertAlmostEqual(out[0].bbox[0], 0.31, places=3)  # EMA, no jump
+        # One frame flips to "unknown" with a weaker score: the label does not flip.
+        self.assertEqual(sm.update([det("unknown", 0.5)])[0].category, "flammable")
+        # Missing for 3 frames: still drawn; the 4th miss drops it.
+        for _ in range(3):
+            self.assertEqual(len(sm.update([])), 1)
+        self.assertEqual(sm.update([]), [])
+
+    def test_open_vocab_prompt_classes_map_by_explicit_category_prefix(self) -> None:
+        from backend.vision.taxonomy import classify_label, missing_patrol_classes, unmapped_model_classes
+
+        names = {0: "flammable|cardboard box", 1: "non_flammable|metal chair", 2: "person|person"}
+        self.assertEqual(classify_label(names[0]), ("flammable", "cardboard box"))
+        self.assertEqual(classify_label(names[1]), ("non_flammable", "metal chair"))
+        self.assertEqual(classify_label(names[2])[0], "person")
+        self.assertEqual(unmapped_model_classes(names), [])
+        self.assertEqual(missing_patrol_classes(names), [])
+        # Only the exact category prefixes count; anything else is still unmapped.
+        self.assertEqual(unmapped_model_classes({0: "burnable|box"}), ["burnable|box"])

@@ -85,7 +85,7 @@ PatrolStateV3 = Literal[
     "MISALIGNED",
     "NO_REF",
 ]
-SpotMatchMethod = Literal["aruco", "orb", "manual", "none"]
+SpotMatchMethod = Literal["aruco", "orb", "pose", "manual", "none"]
 
 
 # ---------------------------------------------------------------------------
