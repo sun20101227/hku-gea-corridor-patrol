@@ -42,6 +42,8 @@ export interface VisionViewportProps {
   onGotoPreset?: (id: string) => Promise<ActionResult | void> | ActionResult | void;
   onTogglePatrol?: (running: boolean) => Promise<ActionResult | void> | ActionResult | void;
   onAdvanceRound?: () => Promise<ActionResult | void> | ActionResult | void;
+  /** Backend link is down and reconnecting: pause the stream until it is back. */
+  linkLost?: boolean;
 }
 
 function buildEffectiveStreamUrl(baseUrl: string | null, retryNonce: number): string | null {
@@ -64,6 +66,7 @@ export const VisionViewport = memo(function VisionViewport({
   onSelectScenario,
   onGotoPreset,
   onAdvanceRound,
+  linkLost = false,
 }: VisionViewportProps) {
   const { locale, t } = useLocale();
   const { isWriteLocked, openSignIn } = useAuth();
@@ -109,9 +112,29 @@ export const VisionViewport = memo(function VisionViewport({
 
   const toneTokens = getToneTokens(statusUI.tone);
 
+  // A background tab's MJPEG connection stalls without an error event, which left a
+  // black picture until a manual refresh. Drop the stream while hidden (the Pi stops
+  // encoding 30 FPS for nobody) and open a fresh one when the tab is visible again.
+  const [pageVisible, setPageVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
+  );
+  useEffect(() => {
+    const onVisibility = () => {
+      const visible = document.visibilityState !== 'hidden';
+      setPageVisible(visible);
+      if (visible) setStreamRetryNonce((n) => n + 1);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+  // Backend link came back (server restart, Wi-Fi drop): reopen the stream too.
+  useEffect(() => {
+    if (!linkLost) setStreamRetryNonce((n) => n + 1);
+  }, [linkLost]);
+
   const effectiveStreamSrc = useMemo(
-    () => buildEffectiveStreamUrl(streamUrl, streamRetryNonce),
-    [streamUrl, streamRetryNonce]
+    () => (pageVisible && !linkLost ? buildEffectiveStreamUrl(streamUrl, streamRetryNonce) : null),
+    [pageVisible, linkLost, streamUrl, streamRetryNonce]
   );
 
   // Reset MJPEG error cleanly whenever URL or overlay changes

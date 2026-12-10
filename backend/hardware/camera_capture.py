@@ -479,7 +479,9 @@ class USBCameraStream(BaseCamera):
                 frame = frame[y0 : y0 + crop_h, :]
             ch, cw = frame.shape[:2]
             if cw != self._width or ch != self._height:
-                interp = cv2.INTER_AREA if (cw > self._width or ch > self._height) else cv2.INTER_LINEAR
+                # INTER_AREA only pays off for big reductions; for the usual
+                # 725x544 -> 640x480 step it cost ~10% of the Pi's CPU at 30 FPS.
+                interp = cv2.INTER_AREA if (cw > 2 * self._width or ch > 2 * self._height) else cv2.INTER_LINEAR
                 frame = cv2.resize(frame, (self._width, self._height), interpolation=interp)
 
         if frame.dtype != np.uint8:

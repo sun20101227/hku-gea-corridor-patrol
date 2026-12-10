@@ -420,6 +420,12 @@ class PatrolEngine:
         self._live_dets: list[Detection] = []
         # Matches boxes across frames so the overlay does not flicker (display only).
         self._live_smoother = BoxSmoother()
+        # Recent frames with a person in view, per spot: when a new item shows up the
+        # latest one becomes its "possible placer" photo. Person detection only (boxes
+        # around people); there is no face recognition or identification.
+        self._person_sightings: deque[tuple[float, str, np.ndarray, list[Detection]]] = deque(maxlen=8)
+        self._last_person_sighting_at = 0.0
+        self._cleanup_person_snaps: dict[str, str | None] = {}
         self._live_at = 0.0
         self._live_infer_ms = 0.0
         self._live_seq = 0
@@ -796,6 +802,7 @@ class PatrolEngine:
                 continue
             now = time.monotonic()
             smoothed = self._live_smoother.update(list(dets))
+            self._note_person_sighting(frame, smoothed, now)
             with self._lock:
                 self._live_dets = smoothed
                 self._live_at = now
@@ -805,6 +812,37 @@ class PatrolEngine:
             spare = min_period - (time.monotonic() - started)
             if spare > 0:
                 self._stop_event.wait(spare)
+
+    # A person seen at a spot up to this long before a new item appears there is
+    # offered as the "possible placer" photo; sightings are sampled at most every 2 s.
+    PLACER_WINDOW_SEC = 180.0
+    PERSON_SIGHTING_PERIOD_SEC = 2.0
+
+    def _note_person_sighting(self, frame: np.ndarray, dets: list[Detection], now: float) -> None:
+        people = [d for d in dets if d.category == "person"]
+        if not people or (now - self._last_person_sighting_at) < self.PERSON_SIGHTING_PERIOD_SEC:
+            return
+        with self._lock:
+            presets = list(self._presets_cache)
+        spot = self._spot_from_pose(presets)
+        if spot is None:
+            return
+        self._last_person_sighting_at = now
+        self._person_sightings.append((now, spot.id, frame.copy(), people))
+
+    def _placer_snapshot(self, spot_id: str) -> str | None:
+        """Save the latest frame with a person at ``spot_id`` (within the window) as a JPEG."""
+        now = time.monotonic()
+        for seen_at, sid, frame, people in reversed(self._person_sightings):
+            if sid != spot_id or (now - seen_at) > self.PLACER_WINDOW_SEC:
+                continue
+            with self._lock:
+                quality = self._quality
+            res = AnalysisResult("CLEAR", "NONE", "", 0.0, quality, people, None, None, 0.0)
+            img = self._render_frame(frame, res, FULL_FRAME_ZONE, mode="hud")
+            _, url = self.storage.save_alert_snapshot(f"{spot_id}_person", img)
+            return url
+        return None
 
     def _live_snapshot_locked(self) -> tuple[list[Detection] | None, float, float]:
         """(fresh live detections or None, inference ms, live detection FPS); caller holds _lock."""
@@ -1520,6 +1558,13 @@ class PatrolEngine:
                     )
                 _, snap_url = self.storage.save_alert_snapshot(matched.id, hud_img)
                 self._store_cleanup_snapshot(hz.object_id, snap_url, active_ids)
+                # New item: attach the last photo of a person at this spot, if any.
+                placer_url = self._placer_snapshot(matched.id)
+                with self._lock:
+                    self._cleanup_person_snaps[hz.object_id] = placer_url
+                    if len(self._cleanup_person_snaps) > 256:
+                        for oid in [o for o in self._cleanup_person_snaps if o not in active_ids][:64]:
+                            self._cleanup_person_snaps.pop(oid, None)
 
         with self._lock:
             prev_sound = self._sound_alert_active
@@ -1682,6 +1727,7 @@ class PatrolEngine:
                     sound_alert=hz.sound_alert,
                     review_status=self._cleanup_review_status.get(hz.object_id, "pending"),
                     snapshot_url=self._cleanup_snapshots.get(hz.object_id),
+                    person_snapshot_url=self._cleanup_person_snaps.get(hz.object_id),
                     is_simulated=is_simulated,
                 )
             )

@@ -1557,3 +1557,54 @@ class TestIncidentFlickerDedup(unittest.TestCase):
             ]
             self.assertEqual(sum(c is not None for c in created), 1)
             sm.close()
+
+
+class TestSessionPersistence(unittest.TestCase):
+    def test_login_survives_a_server_restart_and_logout_ends_it(self) -> None:
+        from backend.server.auth import AuthManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            auth_file = Path(tmp) / "auth.json"
+            first = AuthManager(auth_file)
+            first.set_password("secret-pw")
+            token = first.login("admin", "secret-pw", "1.2.3.4")
+            self.assertTrue(first.validate(token))
+            self.assertNotIn(token, (Path(tmp) / "sessions.json").read_text())  # only hashes on disk
+            restarted = AuthManager(auth_file)
+            self.assertTrue(restarted.validate(token))
+            restarted.logout(token)
+            self.assertFalse(AuthManager(auth_file).validate(token))
+
+
+class TestPlacerSnapshot(unittest.TestCase):
+    """A new item gets the latest person-in-view frame from the same spot (within 3 min)."""
+
+    def test_latest_person_frame_at_the_same_spot_is_used(self) -> None:
+        import threading
+        import time as _time
+        from collections import deque
+        from types import SimpleNamespace
+
+        import numpy as np
+
+        from backend.core.patrol_engine import PatrolEngine
+        from backend.vision.baseline_diff import Detection, QualityReport
+
+        saved: list[str] = []
+        eng = PatrolEngine.__new__(PatrolEngine)
+        eng._lock = threading.RLock()
+        eng._quality = QualityReport(True, 100.0, 100.0, True, 1.0, None)
+        eng._render_frame = lambda frame, res, zone, mode="hud": frame
+        eng.storage = SimpleNamespace(
+            save_alert_snapshot=lambda spot, img: (saved.append(spot) or ("p", f"/api/alerts/{spot}.jpg"))
+        )
+        person = Detection(label="person", confidence=0.6, bbox=(0.1, 0.1, 0.4, 0.9), category="person")
+        frame = np.zeros((48, 64, 3), dtype=np.uint8)
+        now = _time.monotonic()
+        eng._person_sightings = deque(
+            [(now - 400, "B", frame, [person]), (now - 30, "A", frame, [person]), (now - 20, "B", frame, [person])]
+        )
+        self.assertEqual(eng._placer_snapshot("B"), "/api/alerts/B_person.jpg")
+        self.assertIsNone(eng._placer_snapshot("C"))  # nobody seen at C
+        eng._person_sightings = deque([(now - 400, "B", frame, [person])])
+        self.assertIsNone(eng._placer_snapshot("B"))  # too long ago

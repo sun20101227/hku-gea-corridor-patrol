@@ -315,6 +315,22 @@ export const CleanupItemCard = memo(function CleanupItemCard({
                 </div>
               </div>
             )}
+            {item.person_snapshot_url && (
+              <div className="overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-card)]">
+                <img
+                  src={item.person_snapshot_url}
+                  alt={t('物品出现前在这里拍到的人', 'Person seen here before the item appeared')}
+                  loading="lazy"
+                  className="max-h-44 w-full bg-[var(--surface-sunken)] object-contain"
+                />
+                <div className="px-2 py-1 text-[11px] leading-snug text-[var(--text-muted)]">
+                  {t(
+                    '可能的放置者：物品出现前 3 分钟内，最后一次在这个点位拍到的人（仅供参考，不做身份识别）',
+                    'Possible placer: the last person seen at this spot within 3 minutes before the item appeared (for reference only; no identification)'
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </Collapsible>
 

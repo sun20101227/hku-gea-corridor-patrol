@@ -306,7 +306,7 @@ function ToastBadge({ kind, tone }: { kind: ToastKind; tone: ToastTone }) {
 
 export function App() {
   const { locale, toggleLocale, t, spotLabel } = useLocale();
-  const { data, overlay, setOverlay, streamUrl, actions } = useSentinel();
+  const { data, overlay, setOverlay, streamUrl, actions, linkLost } = useSentinel();
   const { isWriteLocked, modalOpen: authModalOpen, openSignIn } = useAuth();
 
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
@@ -1052,6 +1052,23 @@ export function App() {
       >
         {/* Honest Detector Provenance Strip inside <main> (inherits exact max-width) */}
         <DetectorBanner data={data} projectorMode={projectorMode} />
+        {linkLost && (
+          <div
+            role="status"
+            className="mb-3 flex items-center gap-2 rounded-[var(--radius-md)] border px-3.5 py-2 text-[12.5px] font-medium"
+            style={{
+              backgroundColor: 'var(--sem-warn-tint)',
+              color: 'var(--sem-warn-text)',
+              borderColor: 'var(--sem-warn-border)',
+            }}
+          >
+            <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--sem-warn-solid)]" />
+            {t(
+              '与树莓派的连接断开，正在自动重连…（下面是断开前的最后状态，登录不受影响）',
+              'Lost the link to the Pi, reconnecting… (showing the last state; you stay signed in)'
+            )}
+          </div>
+        )}
 
         <div
           className={`grid grid-cols-1 gap-4 lg:items-start xl:gap-5 ${
@@ -1067,6 +1084,7 @@ export function App() {
           >
             <VisionViewport
               data={data}
+              linkLost={linkLost}
               streamUrl={streamUrl}
               overlay={overlay}
               onOverlayChange={setOverlay}

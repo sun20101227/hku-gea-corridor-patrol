@@ -28,6 +28,8 @@ data/refs/*.sim
 # Admin password hash (never commit)
 data/auth.json
 data/auth.tmp
+data/sessions.json
+data/sessions.tmp
 models/*.pt
 eval_out/
 runs/

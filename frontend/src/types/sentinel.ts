@@ -98,6 +98,8 @@ export interface CleanupItem {
   review_status: 'pending' | CleanupAction;
   snapshot_url: string | null;
   is_simulated: boolean;
+  /** Last frame with a person at this spot before the item appeared ("possible placer"). */
+  person_snapshot_url?: string | null;
 }
 
 export interface RecognitionConfigPatch {
@@ -355,4 +357,6 @@ export interface SentinelController {
   setOverlay: (m: OverlayMode) => void;
   streamUrl: string | null;
   actions: SentinelActions;
+  /** The real backend answered before but the link is down right now (reconnecting). */
+  linkLost: boolean;
 }

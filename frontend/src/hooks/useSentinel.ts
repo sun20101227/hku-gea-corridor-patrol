@@ -29,6 +29,8 @@ import type {
 } from '../types/sentinel';
 
 const PROBE_BACKOFF_MS = [5000, 8000, 12000, 15000] as const;
+// Reconnect to a backend we already talked to: fast first, then every 5 s.
+const RECONNECT_BACKOFF_MS = [800, 1500, 3000, 5000] as const;
 const OPTIMISTIC_INFLIGHT_TTL_MS = 2200;
 const OPTIMISTIC_SETTLED_GRACE_MS = 450;
 
@@ -718,6 +720,11 @@ export function useSentinel(): SentinelController {
   const simUnsubRef = useRef<(() => void) | null>(null);
 
   const backendConnectedRef = useRef(false);
+  // Once the real backend has answered, a dropped link (tab in the background,
+  // Wi-Fi hiccup, server restart) only reconnects: it never swaps in the
+  // browser demo simulator or drops the admin login.
+  const backendSeenRef = useRef(false);
+  const [linkLost, setLinkLost] = useState(false);
   const lastRawBackendRef = useRef<SentinelState | null>(null);
   const socketRef = useRef<SentinelTelemetrySocket | null>(null);
   const probeTimerRef = useRef<number | null>(null);
@@ -817,6 +824,19 @@ export function useSentinel(): SentinelController {
 
   const scheduleNextProbeRef = useRef<() => void>(() => {});
 
+  const handleBackendLost = useCallback(() => {
+    if (!backendSeenRef.current) {
+      enterStandaloneDemo();
+      return;
+    }
+    backendConnectedRef.current = false;
+    if (socketRef.current) {
+      socketRef.current.stop();
+      socketRef.current = null;
+    }
+    setLinkLost(true);
+  }, [enterStandaloneDemo]);
+
   const enterBackendMode = useCallback(
     (initialState: SentinelState) => {
       if (disposedRef.current) {
@@ -826,6 +846,8 @@ export function useSentinel(): SentinelController {
       clearOptimisticOverrides();
       probeAttemptRef.current = 0;
       backendConnectedRef.current = true;
+      backendSeenRef.current = true;
+      setLinkLost(false);
       simulatorRef.current?.stop();
       applyBackendSnapshot(initialState);
 
@@ -848,7 +870,7 @@ export function useSentinel(): SentinelController {
           if (disposedRef.current) {
             return;
           }
-          enterStandaloneDemo();
+          handleBackendLost();
           scheduleNextProbeRef.current();
         },
       });
@@ -856,7 +878,7 @@ export function useSentinel(): SentinelController {
       socketRef.current = ws;
       ws.start();
     },
-    [applyBackendSnapshot, clearOptimisticOverrides, clearProbeTimer, enterStandaloneDemo]
+    [applyBackendSnapshot, clearOptimisticOverrides, clearProbeTimer, handleBackendLost]
   );
 
   const probeBackend = useCallback(async () => {
@@ -871,15 +893,16 @@ export function useSentinel(): SentinelController {
       }
     } catch {
       if (!disposedRef.current && !backendConnectedRef.current) {
-        // Backend offline: lazily spin up standalone browser simulator without blocking live Pi 5 boots
-        enterStandaloneDemo();
+        // Backend never seen: lazily spin up the standalone browser demo. Backend
+        // seen before: keep the last real state on screen and keep reconnecting.
+        handleBackendLost();
         probeAttemptRef.current += 1;
         scheduleNextProbeRef.current();
       }
     } finally {
       probingRef.current = false;
     }
-  }, [enterBackendMode, enterStandaloneDemo]);
+  }, [enterBackendMode, handleBackendLost]);
 
   useEffect(() => {
     scheduleNextProbeRef.current = () => {
@@ -887,8 +910,9 @@ export function useSentinel(): SentinelController {
         return;
       }
       clearProbeTimer();
-      const idx = Math.min(probeAttemptRef.current, PROBE_BACKOFF_MS.length - 1);
-      const delay = PROBE_BACKOFF_MS[idx]!;
+      const backoff = backendSeenRef.current ? RECONNECT_BACKOFF_MS : PROBE_BACKOFF_MS;
+      const idx = Math.min(probeAttemptRef.current, backoff.length - 1);
+      const delay = backoff[idx]!;
       probeTimerRef.current = window.setTimeout(() => {
         probeTimerRef.current = null;
         void probeBackend();
@@ -904,7 +928,13 @@ export function useSentinel(): SentinelController {
     void probeBackend();
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && !backendConnectedRef.current) {
+      if (document.visibilityState !== 'visible') return;
+      // A throttled background tab can come back with a dead socket that never
+      // reported a disconnect: treat it as lost and reconnect right away.
+      if (backendConnectedRef.current && socketRef.current && !socketRef.current.isConnected()) {
+        handleBackendLost();
+      }
+      if (!backendConnectedRef.current) {
         probeAttemptRef.current = 0;
         clearProbeTimer();
         void probeBackend();
@@ -1593,5 +1623,6 @@ export function useSentinel(): SentinelController {
     setOverlay,
     streamUrl,
     actions,
+    linkLost,
   };
 }

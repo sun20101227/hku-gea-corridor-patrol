@@ -23,7 +23,9 @@ from typing import Any
 
 ADMIN_USERNAME = "admin"
 SESSION_COOKIE = "sentinel_session"
-SESSION_TTL_SEC = 12 * 3600
+# 7 days: the console runs on a LAN demo device and re-typing the password after
+# every refresh / restart was the main complaint. Logout or a password change ends it.
+SESSION_TTL_SEC = 7 * 24 * 3600
 PBKDF2_ITERATIONS = 240_000
 MIN_PASSWORD_LEN = 6
 
@@ -45,10 +47,40 @@ class AuthManager:
         self.auth_file = Path(auth_file)
         self.enabled = bool(enabled)
         self._lock = threading.Lock()
-        self._sessions: dict[str, float] = {}
+        # sha256(token) -> wall-clock expiry. Persisted next to auth.json so a
+        # server restart (deploy, crash, reboot) does not log every browser out.
+        self.sessions_file = self.auth_file.with_name("sessions.json")
+        self._sessions: dict[str, float] = self._load_sessions()
         self._failures: dict[str, list[float]] = {}
         self._locked_until: dict[str, float] = {}
         self._record: dict[str, Any] | None = self._load()
+
+    @staticmethod
+    def _token_key(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def _load_sessions(self) -> dict[str, float]:
+        try:
+            data = json.loads(self.sessions_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        now = time.time()
+        if not isinstance(data, dict):
+            return {}
+        return {str(k): float(v) for k, v in data.items() if isinstance(v, (int, float)) and v > now}
+
+    def _save_sessions_locked(self) -> None:
+        try:
+            self.sessions_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.sessions_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._sessions), encoding="utf-8")
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            tmp.replace(self.sessions_file)
+        except OSError:
+            pass  # sessions still work in memory
 
     # -- password store -------------------------------------------------
     def _load(self) -> dict[str, Any] | None:
@@ -85,6 +117,7 @@ class AuthManager:
         with self._lock:
             self._record = record
             self._sessions.clear()  # password change logs everyone out
+            self._save_sessions_locked()
 
     def _check_password(self, password: str) -> bool:
         rec = self._record
@@ -126,27 +159,31 @@ class AuthManager:
         token = secrets.token_urlsafe(32)
         with self._lock:
             self._failures.pop(client, None)
-            now = time.monotonic()
+            now = time.time()
             self._sessions = {t: exp for t, exp in self._sessions.items() if exp > now}
-            self._sessions[token] = now + SESSION_TTL_SEC
+            self._sessions[self._token_key(token)] = now + SESSION_TTL_SEC
+            self._save_sessions_locked()
         return token
 
     def validate(self, token: str | None) -> bool:
         if not token:
             return False
+        key = self._token_key(token)
         with self._lock:
-            exp = self._sessions.get(token)
+            exp = self._sessions.get(key)
             if exp is None:
                 return False
-            if exp <= time.monotonic():
-                self._sessions.pop(token, None)
+            if exp <= time.time():
+                self._sessions.pop(key, None)
+                self._save_sessions_locked()
                 return False
             return True
 
     def logout(self, token: str | None) -> None:
         if token:
             with self._lock:
-                self._sessions.pop(token, None)
+                if self._sessions.pop(self._token_key(token), None) is not None:
+                    self._save_sessions_locked()
 
 
 def is_loopback(host: str | None) -> bool:

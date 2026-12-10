@@ -203,6 +203,7 @@ class CleanupItem(BaseModel):
     review_status: CleanupReviewStatus = "pending"
     snapshot_url: str | None = None
     is_simulated: bool = False
+    person_snapshot_url: str | None = None
 
 
 class IncidentRecordSchema(BaseModel):

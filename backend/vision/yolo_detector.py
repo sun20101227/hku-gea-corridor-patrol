@@ -774,9 +774,21 @@ def _draw_filled_rounded_rect(
     x2, y2 = pt2
     if x2 <= x1 or y2 <= y1:
         return
+    if alpha < 0.999:
+        # Blend only the pill's own rectangle (a full-frame copy + addWeighted per
+        # label was ~9% of the Pi's CPU at 30 FPS).
+        h, w = canvas.shape[:2]
+        rx1, ry1, rx2, ry2 = max(0, x1), max(0, y1), min(w, x2 + 1), min(h, y2 + 1)
+        if rx2 <= rx1 or ry2 <= ry1:
+            return
+        roi = canvas[ry1:ry2, rx1:rx2]
+        layer = roi.copy()
+        _draw_filled_rounded_rect(layer, (x1 - rx1, y1 - ry1), (x2 - rx1, y2 - ry1), color, radius, 1.0)
+        cv2.addWeighted(layer, alpha, roi, 1.0 - alpha, 0.0, dst=roi)
+        return
     r = max(0, min(radius, (x2 - x1) // 2, (y2 - y1) // 2))
 
-    target = canvas if alpha >= 0.999 else canvas.copy()
+    target = canvas
     if r == 0:
         cv2.rectangle(target, (x1, y1), (x2, y2), color, thickness=cv2.FILLED)
     else:
@@ -789,9 +801,6 @@ def _draw_filled_rounded_rect(
             (x2 - r, y2 - r),
         ):
             cv2.circle(target, (cx, cy), r, color, thickness=cv2.FILLED, lineType=cv2.LINE_AA)
-
-    if alpha < 0.999:
-        cv2.addWeighted(target, alpha, canvas, 1.0 - alpha, 0.0, dst=canvas)
 
 
 def _draw_corner_brackets(
@@ -806,11 +815,15 @@ def _draw_corner_brackets(
     if x2 <= x1 + 4 or y2 <= y1 + 4:
         return
 
-    # Soft translucent zone tint
+    # Soft translucent zone tint: blend a constant colour into the zone in place
+    # (no full-frame copy).
     if tint_alpha > 0.0:
-        overlay = canvas.copy()
-        cv2.rectangle(overlay, (x1, y1), (x2, y2), color, thickness=cv2.FILLED)
-        cv2.addWeighted(overlay, tint_alpha, canvas, 1.0 - tint_alpha, 0.0, dst=canvas)
+        h, w = canvas.shape[:2]
+        roi = canvas[max(0, y1):min(h, y2 + 1), max(0, x1):min(w, x2 + 1)]
+        if roi.size:
+            solid = np.empty_like(roi)
+            solid[:] = color
+            cv2.addWeighted(solid, tint_alpha, roi, 1.0 - tint_alpha, 0.0, dst=roi)
 
     # Subtle crisp dashed hairline perimeter
     dash = 10
@@ -978,9 +991,11 @@ def _draw_detection_boxes(
         else:
             col = _category_color(det.category)
         if det.in_zone:
-            fill = canvas.copy()
-            cv2.rectangle(fill, (x1, y1), (x2, y2), col, thickness=cv2.FILLED)
-            cv2.addWeighted(fill, 0.12, canvas, 0.88, 0.0, dst=canvas)
+            roi = canvas[y1:y2 + 1, x1:x2 + 1]
+            if roi.size:
+                solid = np.empty_like(roi)
+                solid[:] = col
+                cv2.addWeighted(solid, 0.12, roi, 0.88, 0.0, dst=roi)
 
         thickness = 2 if det.in_zone else 1
         cv2.rectangle(canvas, (x1, y1), (x2, y2), col, thickness, cv2.LINE_AA)

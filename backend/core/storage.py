@@ -307,6 +307,8 @@ class CleanupItem:
     review_status: str = "pending"
     snapshot_url: str | None = None
     is_simulated: bool = False
+    # Last frame with a person at this spot before the item appeared ("possible placer").
+    person_snapshot_url: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -328,6 +330,7 @@ class CleanupItem:
             "sound_alert": bool(self.sound_alert),
             "review_status": self.review_status,
             "snapshot_url": self.snapshot_url,
+            "person_snapshot_url": self.person_snapshot_url,
             "is_simulated": bool(self.is_simulated),
         }
 
