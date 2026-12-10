@@ -67,7 +67,7 @@
 - **一、认地点与畅通基准** *（对准 A 稳住 1 秒）*：稳住一秒锁定 **A 楼梯口**，绿框为畅通区，显示**畅通**。
 - **二、金属椅对比纸箱** *（放金属椅，再换纸箱）*：金属椅判 **1 不易燃物**，占道 13%，仅 **0.8 分**垫底；换同尺寸纸箱，判 **0 易燃物**，跳至 **7.8 分**冲上总表第一。
 - **三、留置提权与提醒** *（点 +1 巡查轮 两次，听提示音）*：第 2 轮仍未清，跨轮追到同一堆，涨到 **11.7 分**——满 2 轮且超 6 分才轻响提醒；第 3 轮封顶 **15.6 分**。
-- **四、反复堆放自调** *（切到 B 出口门前，点 已清 再复堆 2 次）*：切到 **B 出口门前**，清后又堆，演示门槛降为 **2 次**（部署为 **7 天 3 次**），立刻标**反复堆放**，下轮排班自动调为 **B→B→A→C**（排最前查两次、停留翻倍），顶部提示**下一站：B**。
+- **四、反复堆放自调** *（切到 B 出口门前，点 已清 再复堆 2 次）*：切到 **B 出口门前**，清后又堆，演示门槛降为 **2 次**（部署为 **7 天 3 次**），立刻标**反复堆放**，下轮排班自动调为 **B→A→B→C**（一轮隔站回访两次、停留翻倍），顶部提示**下一站：B**。
 - **五、诚实拒识** *（换陌生道具 → 再挡镜头或偏离）*：陌生杂物由差分标**认不出・需人看**；挡镜头或未知角落，明报**看不清**或**不认识这个地方**，绝不假报畅通。
 
 > **1 秒备播救场词（仅卡顿超 5 秒时说）**：「现场光线波动，我直接切刚才同一台树莓派 5 录好的备份演示，请看右侧排序……」
@@ -153,7 +153,7 @@ Watch all five steps live.
 - **Step 1 — Spot lock** *(Aim at Spot A, hold 1s)*: Hold one second—locks onto **Spot A, Stairwell**, projects the green clear zone, reads **Clear**.
 - **Step 2 — Metal vs cardboard** *(Show chair, then boxes)*: Metal chair: **Class 1, Non-Flammable**, 13%, just **0.8** at the bottom. Same-size cardboard: **Class 0, Flammable**, **7.8**, jumping straight to **Rank #1**.
 - **Step 3 — Persistence & chime** *(Click +1 Round twice, pause for chime)*: Round 2 climbs to **11.7**—two consecutive rounds above 6 triggers this gentle local chime. Round 3 caps at **15.6**.
-- **Step 4 — Repeat dumping** *(Switch to Spot B Fire Exit; click Cleared, re-dump twice)*: Now at **Spot B, Fire Exit**—clear it, then dump again. Demo threshold is **2×** (deployment **3× in 7 days**). It flags **Repeat Dumping**, reorders the schedule to **B→B→A→C** (first, twice, doubled dwell), and guides **Next Stop: Spot B**.
+- **Step 4 — Repeat dumping** *(Switch to Spot B Fire Exit; click Cleared, re-dump twice)*: Now at **Spot B, Fire Exit**—clear it, then dump again. Demo threshold is **2×** (deployment **3× in 7 days**). It flags **Repeat Dumping**, reorders the schedule to **B→A→B→C** (visited twice per cycle with another spot in between, doubled dwell), and guides **Next Stop: Spot B**.
 - **Step 5 — Honest abstention** *(Show unknown prop, then block lens)*: Unseen clutter triggers **Unknown — Needs Human Review** via diff; block the lens or aim off-spot, and it reports **Unreadable** or **Unknown Spot**—never a fake Clear.
 
 > **1-Second Backup Cue (only if camera stalls >5s)**: *"Lighting shifted in the room, so I'm switching cleanly to our earlier Raspberry Pi 5 backup recording—watch the priority queue..."*
@@ -348,7 +348,7 @@ References, licences, and generative AI disclosures are listed here. We are **mo
 ### Q19 · 会场桌面道具和真实住宅楼道差很远，现场演示能说明什么？
 **Tabletop props in a workshop look nothing like real corridors — what does your live demo actually prove?**
 
-- **中文回答（~25 秒）**：我们从不拿桌面道具的结果去吹“真实楼道准确率”，所以刻意把评测拆成了职责完全不同的两组：**A 组（20 张真实室内楼道照）专门测模型在真实环境里的识别和迭代**；**B 组（20 张桌面道具照和今天的现场演示）只用来验证端到端闭环流程**——证明点位校验、几何测占道、易燃与不易燃 10 倍分差、跨轮提醒、反复堆放自动重排和异常拒识，在树莓派 5 与双轴云台真机上是完整跑通的。
+- **中文回答（~25 秒）**：我们从不拿桌面道具的结果去吹“真实楼道准确率”，所以刻意把评测拆成了职责完全不同的两组：**A 组（20 张真实室内楼道照）专门测模型在真实环境里的识别和迭代**；**B 组（20 张桌面道具照和今天的现场演示）只用来验证端到端闭环流程**——证明点位校验、几何测占道、易燃先清、堵出口即报、跨轮提醒、反复堆放自动重排和异常拒识，在树莓派 5 与双轴云台真机上是完整跑通的。
 - **English Answer (~25s)**: We never claim tabletop props equal real-corridor accuracy—that's why we explicitly split evaluation into two separate sets. **Set A (20 real indoor corridor photos)** tests real-world visual recognition and v1-to-v2 progress; **Set B (20 venue props and our live demo)** tests the end-to-end operational pipeline on real Raspberry Pi 5 + STS3215 hardware—spot verification, geometric occupancy, the 10× fuel score separation, cross-round alerts, repeat-dumping re-scheduling, and fail-safe abstention.
 
 ---

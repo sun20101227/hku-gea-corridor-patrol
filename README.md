@@ -47,6 +47,12 @@
 chmod +x scripts/setup_pi.sh scripts/run_sentinel.sh
 ./scripts/setup_pi.sh
 
+# 1b. 放模型、设管理员密码（只需一次）
+#     best.pt（团队训练的 2 类模型）+ yolo11n.pt（行人屏蔽）放在仓库根目录或 models/；
+#     接了真摄像头却加载不了 best.pt 时服务会拒绝启动（--allow-no-model 可强行启动，界面红色横幅）
+source .venv/bin/activate
+python3 -m backend.main --set-admin-password   # 网页右上角"登录"用 admin + 这个密码；不登录只能看不能控制
+
 # 2. 构建前端生产包（或电脑构建后拷贝 frontend/dist/）
 cd frontend && npm install && npm run build && cd ..
 

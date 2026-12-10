@@ -21,7 +21,7 @@
    - `hazard_score = round(flammable_coeff * occupancy_pct * location_coeff * round_coeff / 10.0, 2)`
    - `location_coeff` (starter defaults tunable by property management): `A` Stairwell = `3.0`, `B` Fire Exit = `3.0`, general corridor = `2.0`, `C` Corridor End = `1.0`.
    - `round_coeff` (cross-round tracking at `IoU >= 0.5`): Round `1 -> 1.0`, Round `2 -> 1.5`, Round `>= 3 -> 2.0` (cap `2.0`).
-   - **Audible/Local Alert**: triggers ONLY when `rounds_present >= 2 and hazard_score > 6.0`.
+   - **Audible/Local Alert**: triggers when `rounds_present >= 2 and hazard_score > 6.0`, OR when any object (any class) blocks `>= 15%` of an exit/stairwell spot's safety polygon (`>= 30%` at other spots) for `>= 2` counted rounds (`obstruction=true`, cleanup flag `exit_obstruction`). Rounds advance only when the gimbal left the spot and returned `>= round_min_interval_sec` (default 30 s) after the last count.
    - **Repeat Dumping (`反复堆放`)**: when a spot clears and gets dumped again `>= repeat_threshold` times (`2` for live demo, `3` within 7 days for deployment), flag `repeat_dumping = true`, place that spot first in the next round (`patrol_schedule`) with 2 visits and doubled dwell, and display `next_spot_id` (`下一站：<spot>`).
 4. **Spot Recognition (Off-the-Shelf Tool, Not Claimed Innovation)**:
    - Wait for frame stability (`~0.8–1.0 s` low inter-frame diff), then match against `A`/`B`/`C` references using **ArUco (`DICT_4X4_50`, IDs `0/1/2`)** or **ORB (`>= 30` ratio-filtered matches & `>= 1.5×` runner-up + RANSAC homography)** to project the reference safety polygon onto the live frame.
@@ -158,7 +158,7 @@ c:\Users\ronfu\Desktop\hku gea\
 
 ### A. Section 2 Team Lock (`monster maker` 组)
 1. **Strict 2 Classes Only**: `0 易燃物` (`flammable`, coeff `2.0`) and `1 不易燃物` (`non_flammable`, coeff `0.2`), plus uncovered diff `认不出` (`unknown`, coeff `1.0`, `needs_human = true`). Never add a 3rd trained class; never single out one item (such as e-bikes) as the project theme.
-2. **Exact §5.3 Formula & History Escalation**: `hazard_score = flammable_coeff * occupancy_pct * location_coeff * round_coeff / 10.0`; `round_coeff` is `1.0` / `1.5` / `2.0` (cap `2.0`); local audible alert fires ONLY when `rounds_present >= 2 and hazard_score > 6.0`; repeat dumping promotes the spot to the front of `patrol_schedule` with 2 visits per round.
+2. **Exact §5.3 Formula & History Escalation**: `hazard_score = flammable_coeff * occupancy_pct * location_coeff * round_coeff / 10.0`; `round_coeff` is `1.0` / `1.5` / `2.0` (cap `2.0`); local audible alert fires when `rounds_present >= 2 and hazard_score > 6.0` or on an exit obstruction (see above); repeat dumping visits the spot twice per cycle, interleaved (`B→A→B→C`), never twice in a row. Class names come only from the explicit dictionary in `backend/vision/taxonomy.py` (no substring matching).
 3. **Official Hardware Scope & Honesty**: Target ONLY the official HKU GEA **Raspberry Pi 5 + ESP32 + 2× STS3215 + USB Camera** kit. Never present simulation tests as real model accuracy. Never include code blocks, promotional jargon, or excluded tragedies in `pitch/`.
 
 ### B. Hardware Safety & Official HKU GEA STS3215 Protocol
