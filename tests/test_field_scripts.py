@@ -13,6 +13,8 @@ Covers:
 
 from __future__ import annotations
 
+import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -25,6 +27,7 @@ import cv2
 import numpy as np
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+UTF8_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 SCRIPTS_DIR = PROJECT_ROOT / "scripts"
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -222,7 +225,7 @@ class TestSpotRecognitionScript(unittest.TestCase):
     def test_cli_self_test_subprocess(self) -> None:
         proc = subprocess.run(
             [sys.executable, str(SCRIPTS_DIR / "test_spot_recognition.py"), "--self-test", "--mode", "auto"],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=UTF8_ENV, check=False,
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
         self.assertIn("15 次认对 15 次；未知点位 3 次正确拒识 3 次", proc.stdout)
@@ -306,6 +309,7 @@ class TestRun30MinBenchmarkScript(unittest.TestCase):
             self.assertEqual([r["key"] for r in rows], ["empty", "lighting", "passerby", "chair_vs_box", "edge_cases"])
             for r in rows:
                 self.assertEqual(r["false_alarms"], 0, f"Unexpected false alarm in {r}")
+                self.assertEqual(run_30min_test.stage_verdict(r), (True, "PASS"), f"Smoke stage must PASS: {r}")
             by_key = {r["key"]: r for r in rows}
             self.assertIn("DETECTED", by_key["chair_vs_box"]["states"])
             self.assertIn("UNREADABLE", by_key["edge_cases"]["states"])
@@ -316,16 +320,103 @@ class TestRun30MinBenchmarkScript(unittest.TestCase):
             md = md_path.read_text(encoding="utf-8")
             self.assertIn("非现场实测 · 请勿粘贴至 Slide 10", md)
             self.assertIn("不代表真实模型准确率", md)
+            self.assertNotIn("FAIL", md)
 
     def test_cli_smoke_test_subprocess(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             proc = subprocess.run(
                 [sys.executable, str(SCRIPTS_DIR / "run_30min_test.py"), "--smoke-test", "--out-dir", tmp],
-                capture_output=True, text=True, check=False,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", env=UTF8_ENV, check=False,
             )
             self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
             self.assertIn("| empty |", proc.stdout)
             self.assertTrue((Path(tmp) / "test_30min_report.md").is_file())
+
+    def test_cli_smoke_test_on_legacy_cp1252_console_no_unicode_error(self) -> None:
+        """Default Windows console (no PYTHONIOENCODING, PYTHONUTF8=0) must not raise UnicodeEncodeError."""
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONIOENCODING"}
+        env["PYTHONUTF8"] = "0"
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_30min_test.py"), "--smoke-test", "--out-dir", tmp],
+                capture_output=True, env=env, check=False,
+            )
+        err = proc.stderr.decode("utf-8", errors="replace")
+        self.assertNotIn("UnicodeEncodeError", err)
+        self.assertEqual(proc.returncode, 0, msg=err)
+        self.assertIn("非现场实测", proc.stdout.decode("utf-8"))
+
+    def test_main_reconfigures_cp1252_stdout_to_utf8_in_process(self) -> None:
+        raw = io.BytesIO()
+        cp1252_out = io.TextIOWrapper(raw, encoding="cp1252", errors="strict", write_through=True)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sys, "stdout", cp1252_out):
+            rc = run_30min_test.main(["--smoke-test", "--out-dir", tmp])
+            cp1252_out.flush()
+        self.assertEqual(rc, 0)
+        self.assertIn("| chair_vs_box |", raw.getvalue().decode("utf-8"))
+
+
+class TestRun30MinStageVerdicts(unittest.TestCase):
+    """Gate 3 regression: a blind system (all CLEAR, max score 0.00) must never render PASS."""
+
+    CLEAR = {"state": "CLEAR", "items": [], "top_score": 0.0, "sound_alert": False}
+
+    @staticmethod
+    def _row(key: str, results: list[dict]) -> dict:
+        win, title = next((w, t) for k, w, t, _d, _e in run_30min_test.STAGES if k == key)
+        row = run_30min_test.new_row(key, win, title)
+        for res in results:
+            run_30min_test.accumulate(row, res)
+        return row
+
+    @staticmethod
+    def _det(category: str, score: float, state: str = "DETECTED", needs_human: bool = False) -> dict:
+        item = {"category": category, "hazard_score": score, "needs_human": needs_human}
+        return {"state": state, "items": [item], "top_score": score, "sound_alert": False}
+
+    def _assert_fail(self, row: dict, fragment: str) -> None:
+        ok, why = run_30min_test.stage_verdict(row)
+        self.assertFalse(ok, f"{row['key']} should FAIL: {row}")
+        self.assertIn(fragment, why)
+
+    def test_all_clear_chair_vs_box_and_edge_cases_render_fail(self) -> None:
+        rows = [self._row(k, [self.CLEAR] * 6) for k, *_ in run_30min_test.STAGES]
+        by_key = {r["key"]: r for r in rows}
+        self._assert_fail(by_key["chair_vs_box"], "全程无检出")
+        self._assert_fail(by_key["edge_cases"], "UNREADABLE")
+        md = run_30min_test.render_markdown_table(rows)
+        lines = {ln.split("|")[1].strip(): ln for ln in md.splitlines() if ln.startswith("| ") and not ln.startswith("| 阶段")}
+        for key in ("chair_vs_box", "edge_cases"):
+            self.assertIn("FAIL", lines[key])
+            self.assertFalse(lines[key].rstrip().endswith("| PASS |"), lines[key])
+        self.assertIn("| PASS |", lines["empty"])  # an empty corridor seen as CLEAR is a genuine pass
+
+    def test_chair_vs_box_requires_flammable_outscoring_non_flammable(self) -> None:
+        self._assert_fail(self._row("chair_vs_box", [self._det("non_flammable", 3.0), self._det("flammable", 1.0)]), "≤")
+        self._assert_fail(self._row("chair_vs_box", [self._det("non_flammable", 1.0)]), "未检出易燃物")
+        self._assert_fail(self._row("chair_vs_box", [self._det("flammable", 5.0)]), "未检出不易燃物")
+        self._assert_fail(self._row("chair_vs_box", [self._det("unknown", 4.0, "UNKNOWN_OBJ")]), "未检出易燃物")
+        ok_row = self._row("chair_vs_box", [self.CLEAR, self._det("non_flammable", 0.4), self._det("flammable", 4.0)])
+        self.assertEqual(run_30min_test.stage_verdict(ok_row), (True, "PASS"))
+
+    def test_edge_cases_require_unreadable_unknown_and_clear(self) -> None:
+        unreadable = {**self.CLEAR, "state": "UNREADABLE"}
+        self._assert_fail(self._row("edge_cases", [unreadable, self.CLEAR]), "UNKNOWN_OBJ")
+        self._assert_fail(self._row("edge_cases", [self._det("unknown", 2.0, "UNKNOWN_OBJ"), self.CLEAR]), "UNREADABLE")
+        self._assert_fail(self._row("edge_cases", [unreadable, self._det("unknown", 2.0, "UNKNOWN_OBJ")]), "CLEAR")
+        good = self._row("edge_cases", [unreadable, self._det("unknown", 2.0, "UNKNOWN_OBJ"), self.CLEAR])
+        self.assertEqual(run_30min_test.stage_verdict(good), (True, "PASS"))
+        via_needs_human = self._row("edge_cases", [unreadable, self._det("flammable", 1.2, needs_human=True), self.CLEAR])
+        self.assertTrue(run_30min_test.stage_verdict(via_needs_human)[0])
+
+    def test_baseline_lighting_passerby_and_empty_stage_rules(self) -> None:
+        blind = {**self.CLEAR, "state": "UNKNOWN_SPOT"}
+        self._assert_fail(self._row("empty", [blind] * 4), "CLEAR")
+        self._assert_fail(self._row("empty", [self.CLEAR, self._det("flammable", 2.0)]), "误报")
+        self._assert_fail(self._row("lighting", [blind, {**self.CLEAR, "state": "MISALIGNED"}]), "CLEAR/UNREADABLE")
+        self.assertTrue(run_30min_test.stage_verdict(self._row("lighting", [{**self.CLEAR, "state": "UNREADABLE"}]))[0])
+        self._assert_fail(self._row("passerby", [{**self._det("unknown", 7.0, "UNKNOWN_OBJ"), "sound_alert": True}]), "误报")
+        self._assert_fail(self._row("passerby", []), "无采样帧")
 
 
 class TestUSBCameraHotReplugRecovery(unittest.TestCase):

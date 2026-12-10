@@ -209,6 +209,7 @@ def evaluate_real_photos(
 
 
 def main(argv: list[str] | None = None) -> int:
+    for _s in (sys.stdout, sys.stderr): getattr(_s, "reconfigure", lambda **_k: None)(encoding="utf-8", errors="replace")  # cp1252-safe Chinese output
     ap = argparse.ArgumentParser(description="Evaluate v1 / v2 models on real corridor photos (integer counts only)")
     ap.add_argument("--model", required=True, help="Path to v1 .pt model")
     ap.add_argument("--model-v2", dest="model_v2", help="Optional path to v2 .pt model")
