@@ -1699,9 +1699,143 @@ class TestAreaScan(unittest.TestCase):
                     time.sleep(0.2)
                 self.assertEqual(eng.get_snapshot_state()["area_scan"]["added"], [])
 
+    def test_patrol_pause_and_stop_interrupt_a_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Settings(data_dir=Path(tmp) / "data", force_sim=True, pitch_sweep_ticks=0)
+            app = create_app(settings=cfg)
+            with TestClient(app) as client:
+                _login_admin(app, client)
+                eng = app.state.engine
+                for stop in (lambda: client.post("/api/patrol/toggle", json={"running": False}),
+                             lambda: client.post("/api/scan/stop"),
+                             lambda: client.post("/api/gimbal/jog", json={"delta_yaw": 20})):
+                    self.assertEqual(client.post("/api/scan/start", json={"yaw_step_deg": 10}).status_code, 200)
+                    time.sleep(1.0)
+                    t0 = time.time()
+                    self.assertEqual(stop().status_code, 200)
+                    while time.time() - t0 < 10 and eng.get_snapshot_state()["area_scan"]["running"]:
+                        time.sleep(0.1)
+                    st = eng.get_snapshot_state()["area_scan"]
+                    self.assertFalse(st["running"])
+                    self.assertEqual(st["message"], "stopped")
+                    self.assertLess(time.time() - t0, 8.0)
+                    self.assertEqual(st["added"], [])
+
     def test_scan_requires_admin(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Settings(data_dir=Path(tmp) / "data", force_sim=True, pitch_sweep_ticks=0)
             app = create_app(settings=cfg)
             with TestClient(app) as client:
                 self.assertEqual(client.post("/api/scan/start", json={}).status_code, 401)
+
+
+import json  # noqa: E402
+import threading  # noqa: E402
+
+
+class TestAutoRecheck(unittest.TestCase):
+    """Items not seen for N s are rechecked: gone -> deleted, still there -> message."""
+
+    def _engine(self, tmp: str):
+        cfg = Settings(data_dir=Path(tmp) / "data", force_sim=True, pitch_sweep_ticks=0)
+        app = create_app(settings=cfg)
+        return app, cfg
+
+    def _seed(self, eng, spot_id: str, bbox=(0.2, 0.3, 0.5, 0.8)):
+        from backend.vision.hazard_scoring import TrackedHazard
+
+        hz = TrackedHazard(object_id=f"{spot_id}-H9001", spot_id=spot_id, spot_name="x", category="flammable",
+                           label="flammable", confidence=0.8, bbox=bbox, occupancy_pct=15.0, flammable_coeff=2.0,
+                           location_coeff=2.0, rounds_present=1, round_coeff=1.0, hazard_score=6.0,
+                           first_seen="2026-12-11T00:00:00Z", needs_human=False, sound_alert=False)
+        with eng.tracker._lock:
+            eng.tracker._active[spot_id] = [hz]
+        preset = eng.storage.get_preset(spot_id)
+        eng._note_items_seen(preset, [hz])
+        eng._item_meta[hz.object_id]["seen_mono"] -= 1000  # long ago
+        return hz, preset
+
+    def _fake_inspections(self, eng, preset, present: list):
+        """Stand-in for two readable inspections of ``preset`` (real ones are disabled)."""
+        def run():
+            for _ in range(2):
+                time.sleep(0.4)
+                with eng.tracker._lock:
+                    eng.tracker._active[preset.id] = list(present)
+                eng._note_items_seen(preset, present)
+        threading.Thread(target=run, daemon=True).start()
+
+    def test_removed_item_is_deleted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = self._engine(tmp)
+            with TestClient(app):
+                eng = app.state.engine
+                eng._run_inspection_step = lambda **kw: None
+                eng._recheck_after_sec = 0.0  # keep the background loop out of the way
+                hz, preset = self._seed(eng, "B")
+                self._fake_inspections(eng, preset, present=[])
+                eng._run_recheck(preset, [hz])
+                self.assertEqual([h.object_id for h in eng.tracker.get_all_hazards()], [])
+                msgs = eng.notifier.recent()
+                self.assertEqual(msgs[0]["kind"], "removed")
+                self.assertEqual(eng.get_snapshot_state()["recheck"]["last"]["result"], "removed")
+
+    def test_item_still_there_sends_message(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = self._engine(tmp)
+            with TestClient(app):
+                eng = app.state.engine
+                eng._run_inspection_step = lambda **kw: None
+                eng._recheck_after_sec = 0.0
+                hz, preset = self._seed(eng, "B")
+                self._fake_inspections(eng, preset, present=[hz])
+                eng._run_recheck(preset, [hz])
+                self.assertEqual([h.object_id for h in eng.tracker.get_all_hazards()], [hz.object_id])
+                msg = eng.notifier.recent()[0]
+                self.assertEqual(msg["kind"], "still_there")
+                self.assertIn("易燃物", msg["text_zh"])
+                item = eng.get_snapshot_state()["cleanup_queue"][0] if eng.get_snapshot_state()["cleanup_queue"] else None
+                if item is not None:
+                    self.assertEqual(item["location"]["spot_id"], "B")
+
+    def test_background_loop_picks_stale_items_and_respects_manual_quiet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = self._engine(tmp)
+            with TestClient(app):
+                eng = app.state.engine
+                eng._run_inspection_step = lambda **kw: None
+                eng._recheck_after_sec = 0.0
+                hz, preset = self._seed(eng, "C")
+                eng._recheck_after_sec = 60.0
+                eng._last_manual_at = time.monotonic()  # operator just moved the gimbal
+                self.assertIsNone(eng._recheck_candidate())
+                eng._last_manual_at = 0.0
+                cand = eng._recheck_candidate()
+                self.assertIsNotNone(cand)
+                self.assertEqual(cand[0].id, "C")
+
+    def test_config_api_validates_and_persists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app, cfg = self._engine(tmp)
+            with TestClient(app) as client:
+                self.assertEqual(client.post("/api/recheck", json={"after_sec": 120}).status_code, 401)
+                _login_admin(app, client)
+                self.assertEqual(client.post("/api/recheck", json={"after_sec": 5}).status_code, 400)
+                self.assertEqual(client.post("/api/recheck", json={"webhook_url": "ftp://x"}).status_code, 400)
+                res = client.post("/api/recheck", json={"after_sec": 120, "webhook_url": ""})
+                self.assertEqual(res.status_code, 200, res.text)
+                self.assertEqual(client.get("/api/recheck").json()["after_sec"], 120)
+                saved = json.loads((Path(cfg.data_dir) / "recheck.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["after_sec"], 120)
+                self.assertEqual(client.post("/api/notify/test").status_code, 200)
+                self.assertEqual(client.get("/api/status").json()["notifications"][0]["kind"], "test")
+
+
+class TestWebhookBody(unittest.TestCase):
+    def test_bot_formats(self) -> None:
+        from backend.core.notifier import webhook_body
+
+        self.assertEqual(webhook_body("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=k", "hi", {})["msgtype"], "text")
+        self.assertEqual(webhook_body("https://oapi.dingtalk.com/robot/send?access_token=t", "hi", {})["text"]["content"], "hi")
+        self.assertEqual(webhook_body("https://open.feishu.cn/open-apis/bot/v2/hook/x", "hi", {})["content"]["text"], "hi")
+        self.assertEqual(webhook_body("https://example.org/hook", "hi", {"kind": "x"}), {"text": "hi", "kind": "x"})

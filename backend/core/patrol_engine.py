@@ -25,7 +25,9 @@ import time
 from collections import deque
 from dataclasses import asdict, is_dataclass, replace
 from datetime import datetime, timezone
+import json
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
@@ -340,6 +342,15 @@ def _fallback_render_overlay(
     return out
 
 
+def _bbox_iou(a: Any, b: Any) -> float:
+    ax1, ay1, ax2, ay2 = (float(v) for v in a)
+    bx1, by1, bx2, by2 = (float(v) for v in b)
+    iw, ih = max(0.0, min(ax2, bx2) - max(ax1, bx1)), max(0.0, min(ay2, by2) - max(ay1, by1))
+    inter = iw * ih
+    union = (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - inter
+    return inter / union if union > 0 else 0.0
+
+
 def _bbox_area_pct(b: Any) -> float:
     x1, y1, x2, y2 = (float(v) for v in b)
     return max(0.0, x2 - x1) * max(0.0, y2 - y1) * 100.0
@@ -461,6 +472,18 @@ class PatrolEngine:
         self._live_fps_ts: deque[float] = deque(maxlen=20)
         self._live_thread: threading.Thread | None = None
         self._live_extra_threads: list[threading.Thread] = []
+        # Where each tracked item was last seen, for auto-recheck and the UI.
+        from backend.core.notifier import Notifier
+
+        self.notifier = Notifier()
+        self._item_meta: dict[str, dict[str, Any]] = {}
+        self._spot_inspect_seq: dict[str, int] = {}
+        self._last_manual_at = 0.0
+        self._recheck_hold = False
+        self._recheck_thread: threading.Thread | None = None
+        self._recheck_state: dict[str, Any] = {"active": False, "spot_id": None, "last": None}
+        self._recheck_after_sec = 300.0
+        self._load_recheck_config()
         self._live_apply_lock = threading.Lock()
         self._live_claimed_seq = -1
         self._live_applied_seq = -1
@@ -474,6 +497,7 @@ class PatrolEngine:
         self._sim_capture_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._scan_abort = threading.Event()
+        self._scan_abort_reason = ""
         self._scan_thread: threading.Thread | None = None
         self._scan_state: dict[str, Any] = {"running": False, "stops": [], "added": [], "message": None}
         self._analysis_wakeup = threading.Event()
@@ -630,6 +654,8 @@ class PatrolEngine:
             target=self._pose_poll_loop, name="sentinel-pose-poll", daemon=True
         )
         self._pose_thread.start()
+        self._recheck_thread = threading.Thread(target=self._recheck_loop, name="sentinel-recheck", daemon=True)
+        self._recheck_thread.start()
         self._capture_thread.start()
         self._analysis_thread.start()
         if self._live_enabled:
@@ -1036,6 +1062,8 @@ class PatrolEngine:
             with self._lock:
                 if self._mode != "patrol" or not self._patrol_running or not self._torque_enabled:
                     return
+                if self._recheck_hold:
+                    return  # an auto-recheck is looking at a spot; patrol resumes after it
                 if len(self._presets_cache) < 2:
                     return
                 cur = self._find_preset_locked(self._active_spot_id)
@@ -1563,6 +1591,7 @@ class PatrolEngine:
             obstruction_min_pct=obstruction_threshold_pct(matched.location_coeff, self._obstruction_min_pct),
             unknown_min_streak=1 if force_new_round else self._unknown_min_streak,
         )
+        self._note_items_seen(matched, tracked)
 
         with self._lock:
             if tracked:
@@ -1864,7 +1893,7 @@ class PatrolEngine:
         with self._lock:
             # Each item gains persistence (transient / lingering / long-term), its
             # danger level, handling deadline and overdue flag.
-            queue = [annotate_danger(item.to_dict()) for item in self._cleanup_queue]
+            queue = [self._with_location_locked(annotate_danger(item.to_dict())) for item in self._cleanup_queue]
             overdue_alert = any(it["overdue"] and it["danger_level"] >= 3 for it in queue)
             return {
                 "connection": connection,
@@ -1882,6 +1911,8 @@ class PatrolEngine:
                 "latency_ms": round(max(0.0, float(self._latency_ms)), 2),
                 "live_detection": self._live_status_locked(),
                 "area_scan": self._scan_status_locked(),
+                "recheck": self._recheck_status_locked(),
+                "notifications": self.notifier.recent(20),
                 "local_alert_active": bool(self._local_alert_active),
                 "sim_scenario": sim_scenario,
                 "gimbal": self._serialize_pose(pose),
@@ -2138,6 +2169,7 @@ class PatrolEngine:
         return {"ok": True, "mode": cleaned}
 
     def set_patrol_running(self, running: bool) -> dict[str, Any]:
+        self._interrupt_scan("manual" if not running else "patrol")
         flag = bool(running) and self._is_torque_enabled()
         now = time.monotonic()
         with self._lock:
@@ -2151,6 +2183,8 @@ class PatrolEngine:
 
     def goto_preset(self, spot_id: str) -> dict[str, Any]:
         """Aim gimbal to `spot_id` and pause auto-patrol (Smart Manual Takeover)."""
+        self._last_manual_at = time.monotonic()
+        self._interrupt_scan("manual")
         preset = self.storage.get_preset(spot_id)
         if preset is None:
             raise KeyError(f"Unknown preset spot: {spot_id}")
@@ -2223,6 +2257,219 @@ class PatrolEngine:
         return {"ok": True, "removed": removed, "patrol_schedule": schedule}
 
     # ------------------------------------------------------------------ #
+    # Item locations + automatic recheck
+    # ------------------------------------------------------------------ #
+    RECHECK_MIN_SEC = 30.0
+    RECHECK_MANUAL_QUIET_SEC = 60.0  # never grab the gimbal right after an operator used it
+    RECHECK_TIMEOUT_SEC = 30.0
+
+    def _recheck_config_path(self) -> Path | None:
+        data_dir = getattr(self._settings, "data_dir", None)
+        return Path(data_dir) / "recheck.json" if data_dir else None
+
+    def _load_recheck_config(self) -> None:
+        path = self._recheck_config_path()
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
+        except (OSError, ValueError):
+            cfg = {}
+        self._recheck_after_sec = float(cfg.get("after_sec", 300.0))
+        self.notifier.webhook_url = str(cfg.get("webhook_url", "") or "")
+
+    def set_recheck_config(self, after_sec: float | None = None, webhook_url: str | None = None) -> dict[str, Any]:
+        """``after_sec``: recheck items not seen for this long (0 = off)."""
+        if after_sec is not None:
+            after = float(after_sec)
+            if after != 0 and after < self.RECHECK_MIN_SEC:
+                raise ValueError(f"after_sec must be 0 (off) or >= {self.RECHECK_MIN_SEC:.0f}")
+            self._recheck_after_sec = after
+        if webhook_url is not None:
+            url = webhook_url.strip()
+            if url and not url.lower().startswith(("http://", "https://")):
+                raise ValueError("webhook_url must start with http:// or https://")
+            self.notifier.webhook_url = url
+        path = self._recheck_config_path()
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"after_sec": self._recheck_after_sec,
+                                        "webhook_url": self.notifier.webhook_url}), encoding="utf-8")
+        self._notify_listeners()
+        return {"ok": True, **self._recheck_status_locked()}
+
+    def test_notification(self) -> dict[str, Any]:
+        msg = self.notifier.send("test", "测试消息：提醒通道工作正常。", "Test message: notifications work.")
+        self._notify_listeners()
+        return {"ok": True, "message": msg}
+
+    def _recheck_status_locked(self) -> dict[str, Any]:
+        url = self.notifier.webhook_url
+        return {
+            "after_sec": self._recheck_after_sec,
+            "active": bool(self._recheck_state.get("active")),
+            "spot_id": self._recheck_state.get("spot_id"),
+            "last": self._recheck_state.get("last"),
+            "webhook_set": bool(url),
+            "webhook_host": (urlparse(url).hostname if url else None),
+            "webhook_error": self.notifier.last_webhook_error,
+        }
+
+    def _note_items_seen(self, spot: PresetSpot, tracked: list[TrackedHazard]) -> None:
+        pose = self._fast_pose()
+        now, iso = time.monotonic(), _utc_now_iso()
+        with self._lock:
+            for hz in tracked:
+                meta = self._item_meta.setdefault(hz.object_id, {})
+                meta.update({
+                    "seen_mono": now, "last_seen": iso, "spot_id": spot.id,
+                    "yaw": int(getattr(pose, "yaw", spot.yaw)), "pitch": int(getattr(pose, "pitch", spot.pitch)),
+                    "bbox": [round(float(v), 4) for v in hz.bbox],
+                })
+            self._spot_inspect_seq[spot.id] = self._spot_inspect_seq.get(spot.id, 0) + 1
+            if len(self._item_meta) > 512:
+                live = {hz.object_id for hz in self.tracker.get_all_hazards()}
+                for oid in [k for k in self._item_meta if k not in live]:
+                    self._item_meta.pop(oid, None)
+
+    def _with_location_locked(self, item: dict[str, Any]) -> dict[str, Any]:
+        meta = self._item_meta.get(item.get("id", ""))
+        if not meta:
+            return item
+        age = max(0.0, time.monotonic() - float(meta.get("seen_mono", 0.0)))
+        bx = meta.get("bbox") or [0, 0, 0, 0]
+        cx, cy = (bx[0] + bx[2]) / 2.0, (bx[1] + bx[3]) / 2.0
+        horiz = "左侧" if cx < 0.33 else ("右侧" if cx > 0.67 else "中间")
+        vert = "上方" if cy < 0.33 else ("下方" if cy > 0.67 else "")
+        item["location"] = {
+            "spot_id": meta.get("spot_id"),
+            "yaw": meta.get("yaw"), "pitch": meta.get("pitch"),
+            "yaw_deg": round((int(meta.get("yaw", 2048)) - 2048) * 360.0 / 4096.0, 1),
+            "pitch_deg": round((int(meta.get("pitch", 2048)) - 2048) * 360.0 / 4096.0, 1),
+            "bbox": bx,
+            "where_zh": f"画面{horiz}{vert}",
+            "where_en": ("left" if cx < 0.33 else "right" if cx > 0.67 else "centre")
+                        + (" top" if cy < 0.33 else " bottom" if cy > 0.67 else "") + " of the frame",
+        }
+        item["last_seen"] = meta.get("last_seen")
+        item["seen_ago_sec"] = round(age, 1)
+        after = self._recheck_after_sec
+        item["recheck_in_sec"] = round(max(0.0, after - age), 1) if after > 0 else None
+        return item
+
+    def _recheck_candidate(self) -> tuple[PresetSpot, list[TrackedHazard]] | None:
+        after = self._recheck_after_sec
+        if after <= 0:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            if (self._mode == "track" or not self._torque_enabled
+                    or self._scan_state.get("running")
+                    or (now - self._last_manual_at) < self.RECHECK_MANUAL_QUIET_SEC):
+                return None
+            stale: dict[str, list[TrackedHazard]] = {}
+            oldest: dict[str, float] = {}
+            for hz in self.tracker.get_all_hazards():
+                seen = float(self._item_meta.get(hz.object_id, {}).get("seen_mono", now))
+                if now - seen >= after:
+                    stale.setdefault(hz.spot_id, []).append(hz)
+                    oldest[hz.spot_id] = min(oldest.get(hz.spot_id, now), seen)
+            if not stale:
+                return None
+            spot_id = min(oldest, key=oldest.get)
+            preset = self._find_preset_locked(spot_id)
+        return (preset, stale[spot_id]) if preset is not None else None
+
+    def _recheck_loop(self) -> None:
+        while not self._stop_event.wait(2.0):
+            try:
+                cand = self._recheck_candidate()
+                if cand is not None:
+                    self._run_recheck(*cand)
+            except Exception:  # noqa: BLE001 - never kill the engine
+                logger.exception("Auto-recheck failed")
+                with self._lock:
+                    self._recheck_hold = False
+                    self._recheck_state["active"] = False
+
+    def _run_recheck(self, preset: PresetSpot, items: list[TrackedHazard]) -> None:
+        """Look at ``preset`` again: drop items that are gone, message about the rest."""
+        with self._lock:
+            self._recheck_hold = True
+            self._recheck_state.update({"active": True, "spot_id": preset.id})
+            seq0 = self._spot_inspect_seq.get(preset.id, 0)
+        self._notify_listeners()
+        logger.info("Auto-recheck of spot %s (%d item(s) not seen for %.0fs)", preset.id, len(items), self._recheck_after_sec)
+        with self._motion_lock:
+            pose = self.gimbal.move_to(yaw=preset.yaw, pitch=preset.pitch, speed=PATROL_SPEED, acc=PATROL_ACC)
+        self._note_pose(pose)
+        self._sync_camera_pose(preset.yaw, preset.pitch)
+        now = time.monotonic()
+        with self._lock:
+            self._active_spot_id = preset.id
+            self._spot_entered_at = now
+            self._settle_until = now + self._settle_sec
+            self._last_inspection_at = 0.0
+            self._sweeping = False
+            self._sweep_plan = None
+        self._notify_listeners()
+
+        # Two readable inspections: one missed detection must not delete an item.
+        deadline = time.monotonic() + self.RECHECK_TIMEOUT_SEC
+        seen_present: set[str] = set()
+        readable = 0
+        while time.monotonic() < deadline and not self._stop_event.is_set():
+            with self._lock:
+                seq = self._spot_inspect_seq.get(preset.id, 0)
+            if seq - seq0 > readable:
+                readable = seq - seq0
+                current = self.tracker.get_spot_hazards(preset.id)
+                for it in items:
+                    if any(_bbox_iou(it.bbox, c.bbox) >= 0.3 for c in current):
+                        seen_present.add(it.object_id)
+                if readable >= 2:
+                    break
+            self._stop_event.wait(0.3)
+
+        spot_label = f"{preset.id} {preset.name}"
+        if readable == 0:
+            self.notifier.send("recheck_failed",
+                               f"复查 {spot_label} 失败：画面看不清或认不出点位，{len(items)} 件物品状态未知。",
+                               f"Recheck of {spot_label} failed (unreadable / spot not recognised).",
+                               spot_id=preset.id)
+            result = "failed"
+            with self._lock:  # wait a full interval before trying again
+                for it in items:
+                    self._item_meta.setdefault(it.object_id, {})["seen_mono"] = time.monotonic()
+        else:
+            gone = [it for it in items if it.object_id not in seen_present]
+            still = [it for it in items if it.object_id in seen_present]
+            for it in gone:
+                self.tracker.remove_object(it.object_id)
+                with self._lock:
+                    self._item_meta.pop(it.object_id, None)
+            hazards = self.tracker.get_all_hazards()
+            with self._lock:
+                self._rebuild_cleanup_queue_locked(hazards, is_simulated=bool(self.camera.is_simulated))
+            if gone:
+                self.notifier.send("removed",
+                                   f"复查 {spot_label}：{len(gone)} 件物品已被移走，已从清理列表删除。",
+                                   f"Recheck {spot_label}: {len(gone)} item(s) removed, deleted from the list.",
+                                   spot_id=preset.id, items=[it.object_id for it in gone])
+            if still:
+                def _name(it: TrackedHazard) -> str:
+                    return {"flammable": "易燃物", "non_flammable": "不易燃物"}.get(it.category, "认不出的物品")
+                parts = "、".join(f"{_name(it)}（占画面 {it.occupancy_pct:.0f}%）" for it in still[:4])
+                self.notifier.send("still_there",
+                                   f"复查 {spot_label}：仍有 {len(still)} 件物品未清理：{parts}。请尽快处理。",
+                                   f"Recheck {spot_label}: {len(still)} item(s) still there, please clear them.",
+                                   spot_id=preset.id, items=[it.object_id for it in still])
+            result = "removed" if not still else ("still_there" if not gone else "partly_removed")
+        with self._lock:
+            self._recheck_hold = False
+            self._recheck_state.update({"active": False, "spot_id": None,
+                                        "last": {"spot_id": preset.id, "result": result, "at": _utc_now_iso()}})
+        self._notify_listeners()
+
+    # ------------------------------------------------------------------ #
     # 360° area scan -> auto-added patrol spots
     # ------------------------------------------------------------------ #
     def _scan_status_locked(self) -> dict[str, Any]:
@@ -2235,6 +2482,7 @@ class PatrolEngine:
             "added": list(st.get("added", [])),
             "skipped_full": int(st.get("skipped_full", 0)),
             "message": st.get("message"),
+            "stopping": bool(st.get("stopping")),
             "finished_at": st.get("finished_at"),
         }
 
@@ -2268,6 +2516,7 @@ class PatrolEngine:
             self._scan_state = {"running": True, "done": 0, "total": len(grid), "stops": [], "added": [],
                                 "skipped_full": 0, "message": None, "finished_at": None}
         self._scan_abort.clear()
+        self._scan_abort_reason = ""
         self._scan_thread = threading.Thread(target=self._area_scan_worker, args=(grid, bool(add_spots)),
                                              name="sentinel-area-scan", daemon=True)
         self._scan_thread.start()
@@ -2275,8 +2524,19 @@ class PatrolEngine:
         return {"ok": True, "total": len(grid), "yaw_stops": len(yaws), "pitch_rows": len(pitches)}
 
     def stop_area_scan(self) -> dict[str, Any]:
+        running = self._interrupt_scan("stop")
+        return {"ok": True, "was_running": running}
+
+    def _interrupt_scan(self, reason: str) -> bool:
+        """Abort a running scan (Stop button, patrol pause/start, any manual gimbal move)."""
+        if self._scan_thread is None or not self._scan_thread.is_alive():
+            return False
+        self._scan_abort_reason = reason
         self._scan_abort.set()
-        return {"ok": True}
+        with self._lock:
+            self._scan_state["stopping"] = True
+        self._notify_listeners()
+        return True
 
     def _wait_gimbal_settled(self, timeout: float = 5.0) -> Any:
         deadline = time.monotonic() + timeout
@@ -2297,18 +2557,28 @@ class PatrolEngine:
                     message = "stopped"
                     break
                 with self._motion_lock:
+                    if self._scan_abort.is_set():
+                        message = "stopped"
+                        break
                     pose = self.gimbal.move_to(yaw=yaw, pitch=pitch, speed=PATROL_SPEED, acc=PATROL_ACC)
                 self._note_pose(pose)
                 self._sync_camera_pose(yaw, pitch)
                 pose = self._wait_gimbal_settled()
-                time.sleep(max(0.4, float(getattr(self, "_settle_sec", 0.6))))  # let the auto-exposure catch up
+                if self._scan_abort.wait(max(0.4, float(getattr(self, "_settle_sec", 0.6)))):  # auto-exposure settles
+                    message = "stopped"
+                    break
                 ok, frame = self._read_camera_frame()
                 if not ok or frame is None:
                     with self._lock:
                         frame = self._latest_frame.copy() if self._latest_frame is not None else None
                 if frame is None:
                     continue
-                dets = [d for d in self.detector.detect(frame, conf=self._ebike_conf) if d.category in ("flammable", "non_flammable")]
+                if self._scan_abort.is_set():
+                    message = "stopped"
+                    break
+                det = self.detector
+                detect = getattr(det, "detect_fast", None) or det.detect  # NPU path, no people model wait
+                dets = [d for d in detect(frame, conf=self._ebike_conf) if d.category in ("flammable", "non_flammable")]
                 flam = [d.bbox for d in dets if d.category == "flammable"]
                 non = [d.bbox for d in dets if d.category == "non_flammable"]
                 flam_pct = _union_pct(flam)
@@ -2333,10 +2603,10 @@ class PatrolEngine:
             logger.exception("Area scan failed")
             message = f"error: {exc}"
         finally:
-            # Go back to the active spot; patrol stays paused until the operator restarts it.
+            # Go back to the active spot, unless the operator took over the gimbal.
             try:
                 preset = self.storage.get_preset(self._active_spot_id)
-                if preset is not None:
+                if preset is not None and self._scan_abort_reason not in ("manual", "patrol"):
                     with self._motion_lock:
                         pose = self.gimbal.move_to(yaw=preset.yaw, pitch=preset.pitch, speed=PATROL_SPEED, acc=PATROL_ACC)
                     self._note_pose(pose)
@@ -2344,7 +2614,8 @@ class PatrolEngine:
             except Exception:  # noqa: BLE001
                 logger.exception("Could not return the gimbal after the scan")
             with self._lock:
-                self._scan_state.update({"running": False, "message": message, "finished_at": _utc_now_iso()})
+                self._scan_state.update({"running": False, "stopping": False, "message": message,
+                                         "finished_at": _utc_now_iso()})
                 self._settle_until = time.monotonic() + self._settle_sec
                 self._updated_at = _utc_now_iso()
             self._notify_listeners()
@@ -2474,6 +2745,8 @@ class PatrolEngine:
 
     def _manual_gimbal_command(self, fn: Callable[[], ServoPose]) -> dict[str, Any]:
         """Execute manual gimbal command with Smart Manual Takeover & settle window."""
+        self._last_manual_at = time.monotonic()
+        self._interrupt_scan("manual")
         with self._motion_lock:
             with self._lock:
                 self._patrol_running = False

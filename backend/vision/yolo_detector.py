@@ -583,6 +583,28 @@ class UltralyticsYoloDetector(BaseYoloDetector):
         self._people_cache = (time.monotonic(), dets)
         return dets
 
+    @property
+    def cheap_extra_passes(self) -> bool:
+        """True when 4 more inferences per photo are affordable: the NPU answers, or
+        the model is small enough for the Pi CPU (YOLO-World-X on the CPU is ~4 s each)."""
+        m = self._ort_model
+        if isinstance(m, _RemoteNpuModel):
+            return bool(m.status().get("active"))
+        try:
+            return Path(str(self._ebike_model_path)).stat().st_size < 60_000_000
+        except OSError:
+            return True
+
+    def detect_objects(self, frame_bgr: np.ndarray, conf: float = 0.40) -> list[Detection]:
+        """Patrol model only (no people model): used on photo-analysis tiles."""
+        if frame_bgr is None or frame_bgr.size == 0:
+            return []
+        eff_conf = max(0.05, min(0.99, float(conf if conf is not None else self.default_conf)))
+        kwargs: dict[str, Any] = {"imgsz": self.imgsz, "conf": eff_conf, "verbose": False}
+        if self.device:
+            kwargs["device"] = self.device
+        return self._detect_main(frame_bgr, eff_conf, kwargs)
+
     def detect_fast(self, frame_bgr: np.ndarray, conf: float = 0.40) -> list[Detection]:
         """Patrol model on every call, people model at most every
         ``PEOPLE_LIVE_PERIOD_SEC`` (cached in between): for the live overlay."""

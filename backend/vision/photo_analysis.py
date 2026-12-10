@@ -60,6 +60,73 @@ def decode_image(data: bytes) -> np.ndarray:
     return img
 
 
+# Overlapping 2x2 tiles (60% of each side): a photo shrunk to the model's 416 px
+# loses piles of small items; each tile is seen at ~2.5x the resolution.
+PHOTO_TILES = ((0.0, 0.0, 0.6, 0.6), (0.4, 0.0, 1.0, 0.6), (0.0, 0.4, 0.6, 1.0), (0.4, 0.4, 1.0, 1.0))
+
+
+def _iou(a: Any, b: Any) -> float:
+    iw = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    ih = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = iw * ih
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _contained(small: Any, big: Any) -> float:
+    iw = max(0.0, min(small[2], big[2]) - max(small[0], big[0]))
+    ih = max(0.0, min(small[3], big[3]) - max(small[1], big[1]))
+    area = max(1e-9, (small[2] - small[0]) * (small[3] - small[1]))
+    return iw * ih / area
+
+
+def merge_detections(dets: list[Detection], iou: float = 0.45) -> list[Detection]:
+    """Class-agnostic NMS, plus: a same-category box mostly inside a stronger one is a
+    tile-cut fragment of it. People are kept apart from objects."""
+    kept: list[Detection] = []
+    for d in sorted(dets, key=lambda x: x.confidence, reverse=True):
+        dup = False
+        for k in kept:
+            if (d.category == "person") != (k.category == "person"):
+                continue
+            if _iou(d.bbox, k.bbox) >= iou or (d.category == k.category and _contained(d.bbox, k.bbox) >= 0.75):
+                dup = True
+                break
+        if not dup:
+            kept.append(d)
+    return kept
+
+
+def detect_tiled(detector: Any, image_bgr: np.ndarray, conf: float) -> list[Detection]:
+    """Whole photo (objects + people) plus 4 tiles (objects), merged.
+
+    Detectors without ``detect_objects`` (the mock) just get the whole photo.
+    Tiles go out in parallel: on the Orange Pi each NPU core takes one.
+    """
+    whole = list(detector.detect(image_bgr, conf=conf))
+    tile_fn = getattr(detector, "detect_objects", None)
+    h, w = image_bgr.shape[:2]
+    if tile_fn is None or min(h, w) < 320 or not getattr(detector, "cheap_extra_passes", True):
+        return whole
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run(tile: tuple[float, float, float, float]) -> list[Detection]:
+        x0, y0, x1, y1 = int(tile[0] * w), int(tile[1] * h), int(tile[2] * w), int(tile[3] * h)
+        tw, th = (x1 - x0) / w, (y1 - y0) / h
+        out = []
+        for d in tile_fn(np.ascontiguousarray(image_bgr[y0:y1, x0:x1]), conf=conf):
+            b = d.bbox
+            # Boxes cut by an inner tile edge are partial; the whole-photo pass or a
+            # neighbouring tile sees them whole, merge drops the fragment.
+            out.append(Detection(label=d.label, confidence=d.confidence, category=d.category, in_zone=d.in_zone,
+                                 bbox=(tile[0] + b[0] * tw, tile[1] + b[1] * th, tile[0] + b[2] * tw, tile[1] + b[3] * th)))
+        return out
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        parts = list(pool.map(run, PHOTO_TILES))
+    return merge_detections(whole + [d for part in parts for d in part])
+
+
 def analyze_photo(
     image_bgr: np.ndarray,
     detector: Any,
@@ -73,7 +140,7 @@ def analyze_photo(
     loc = max(0.0, min(10.0, float(location_coeff)))
     h, w = image_bgr.shape[:2]
     t0 = time.perf_counter()
-    detections: list[Detection] = list(detector.detect(image_bgr, conf=conf))
+    detections: list[Detection] = detect_tiled(detector, image_bgr, conf)
     infer_ms = (time.perf_counter() - t0) * 1000.0
 
     obstruction_pct = obstruction_threshold_pct(loc, obstruction_base_pct)

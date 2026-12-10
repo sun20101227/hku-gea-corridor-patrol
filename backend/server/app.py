@@ -936,6 +936,36 @@ def create_app(
         hub.notify_change()
         return JSONResponse(content=res)
 
+    # ---- auto-recheck + messages -------------------------------------- #
+    @fastapi_app.get("/api/recheck", tags=["patrol"])
+    async def get_recheck() -> JSONResponse:
+        eng = _require_engine()
+        return JSONResponse(content=_to_jsonable(eng.get_snapshot_state().get("recheck", {})))
+
+    @fastapi_app.post("/api/recheck", tags=["patrol"])
+    async def set_recheck(body: dict[str, Any]) -> JSONResponse:
+        """{"after_sec": 300 (0 = off), "webhook_url": "https://..." ("" = none)} (admin)."""
+        eng = _require_engine()
+        after = body.get("after_sec")
+        try:
+            after = None if after is None else float(after)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="after_sec must be a number") from exc
+        url = body.get("webhook_url")
+        try:
+            res = await asyncio.to_thread(eng.set_recheck_config, after, None if url is None else str(url))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        hub.notify_change()
+        return JSONResponse(content=_to_jsonable(res))
+
+    @fastapi_app.post("/api/notify/test", tags=["patrol"])
+    async def notify_test() -> JSONResponse:
+        eng = _require_engine()
+        res = await asyncio.to_thread(eng.test_notification)
+        hub.notify_change()
+        return JSONResponse(content=_to_jsonable(res))
+
     # ---- live model choice -------------------------------------------- #
     _model_swap_lock = threading.Lock()
 
