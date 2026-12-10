@@ -202,6 +202,29 @@ def _load_overlay_renderer() -> Callable[..., np.ndarray] | None:
         return None
 
 
+def _build_camera_disconnected_frame(width: int = 640, height: int = 480) -> np.ndarray:
+    """Create a clean dark status frame so MJPEG stays alive while USB camera reconnects."""
+    w, h = max(320, int(width)), max(240, int(height))
+    canvas = np.full((h, w, 3), (24, 24, 28), dtype=np.uint8)
+    if cv2 is None:
+        return canvas
+    cv2.rectangle(canvas, (16, 16), (w - 16, h - 16), (62, 66, 76), 2)
+    cx, cy = w // 2, h // 2 - 28
+    cv2.circle(canvas, (cx, cy), 24, (48, 159, 255), 2, cv2.LINE_AA)
+    cv2.line(canvas, (cx, cy - 11), (cx, cy + 3), (48, 159, 255), 3, cv2.LINE_AA)
+    cv2.circle(canvas, (cx, cy + 11), 2, (48, 159, 255), -1, cv2.LINE_AA)
+    line1 = "CAMERA DISCONNECTED"
+    line2 = "AUTO RECONNECTING..."
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    for text, scale, thick, color, dy in (
+        (line1, 0.72, 2, (242, 244, 248), 26),
+        (line2, 0.56, 1, (165, 195, 255), 58),
+    ):
+        (tw, _), _ = cv2.getTextSize(text, font, scale, thick)
+        cv2.putText(canvas, text, ((w - tw) // 2, h // 2 + dy), font, scale, color, thick, cv2.LINE_AA)
+    return canvas
+
+
 def _fallback_render_overlay(
     frame_bgr: np.ndarray,
     result: AnalysisResult | None,
@@ -379,12 +402,18 @@ class PatrolEngine:
         self._detections: list[Detection] = []
         self._latest_result: AnalysisResult | None = None
 
-        # Frame & JPEG caches
+        # Frame, JPEG & USB camera recovery state
         self._latest_frame: np.ndarray | None = None
         self._frame_seq: int = 0
         self._analysis_seq: int = 0
         self._jpeg_cache: dict[str, tuple[tuple[int, int, str, str], bytes]] = {}
         self._fps_timestamps: deque[float] = deque(maxlen=30)
+        self._camera_lost_since: float | None = None
+        self._camera_disconnected: bool = False
+        self._camera_disconnect_timeout_sec: float = 1.2
+        self._last_hotplug_probe_at: float = time.monotonic()
+        self._hotplug_probe_interval_sec: float = 3.5
+        self._disconnected_frame_cache: np.ndarray | None = None
 
         self._ref_cache: dict[str, np.ndarray | None] = {}
         self._presets_cache: list[PresetSpot] = presets
@@ -541,16 +570,161 @@ class PatrolEngine:
         else:
             self._next_spot_id = self._patrol_schedule[(self._schedule_cursor + 1) % len(self._patrol_schedule)]
 
+    def _get_disconnected_frame(self) -> np.ndarray:
+        if self._disconnected_frame_cache is None:
+            w = int(getattr(self.camera, "width", 640) or 640)
+            h = int(getattr(self.camera, "height", 480) or 480)
+            self._disconnected_frame_cache = _build_camera_disconnected_frame(w, h)
+        return self._disconnected_frame_cache
+
+    def _handle_camera_disconnect(self, now: float) -> None:
+        if self._camera_lost_since is None:
+            self._camera_lost_since = now
+            return
+        if (now - self._camera_lost_since) < self._camera_disconnect_timeout_sec:
+            return
+        placeholder = self._get_disconnected_frame()
+        notify = False
+        with self._lock:
+            was_disconnected = self._camera_disconnected
+            self._camera_disconnected = True
+            self._latest_frame = placeholder
+            self._frame_seq += 1
+            self._fps_timestamps.clear()
+            if not was_disconnected:
+                self._v3_state = self._state = "UNREADABLE"
+                self._priority, self._primary_label = "P3_REVIEW", "Camera Disconnected"
+                self._occupancy_ratio = 0.0
+                self._quality = QualityReport(False, 0.0, 0.0, False, 0.0, "camera_disconnected")
+                self._detections = []
+                self._latest_result = AnalysisResult(
+                    "UNREADABLE", "P3_REVIEW", "Camera Disconnected", 0.0, self._quality, [], None, placeholder, 0.0
+                )
+                self._spot_match["stable"] = False
+                self._last_ref_to_live_H = None
+                self._jpeg_cache.clear()
+                self._updated_at = _utc_now_iso()
+                self._analysis_seq += 1
+                notify = True
+        if notify:
+            logger.warning("USB camera disconnected — publishing reconnect frame while auto-recovering.")
+            self._notify_listeners()
+
+    def _handle_camera_recovered(self, frame: np.ndarray, now: float) -> None:
+        was_disconnected = self._camera_disconnected
+        self._camera_lost_since = None
+        if not was_disconnected:
+            return
+        try:
+            self.stability_gate.reset()
+            self.stability_gate.update(frame, now=now)
+        except Exception:
+            pass
+        with self._lock:
+            self._camera_disconnected = False
+            self._latest_frame = frame
+            self._frame_seq += 1
+            self._quality = QualityReport(True, 0.0, 0.0, True, 1.0, None)
+            self._primary_label = "Camera Reconnected"
+            self._last_inspection_at = 0.0
+            self._jpeg_cache.clear()
+            self._updated_at = _utc_now_iso()
+        logger.info("USB camera recovered — resumed live video.")
+        self._analysis_wakeup.set()
+        self._notify_listeners()
+
+    def _maybe_hotplug_usb_camera(self, now: float) -> bool:
+        """Probe for a newly plugged USB camera when real hardware mode booted into sim fallback."""
+        if (
+            self._settings is None
+            or getattr(self._settings, "force_sim", True)
+            or not self.camera.is_simulated
+            or cv2 is None
+        ):
+            return False
+        if (now - self._last_hotplug_probe_at) < self._hotplug_probe_interval_sec:
+            return False
+        self._last_hotplug_probe_at = now
+
+        try:
+            from backend.hardware.camera_capture import USBCameraStream
+
+            new_cam = USBCameraStream(
+                index=int(getattr(self._settings, "camera_index", 0)),
+                width=int(getattr(self._settings, "frame_width", 640)),
+                height=int(getattr(self._settings, "frame_height", 480)),
+            )
+            if not new_cam.start():
+                try:
+                    new_cam.stop()
+                except Exception:
+                    pass
+                return False
+        except Exception as exc:
+            logger.debug("USB camera hot-plug probe failed: %s", exc)
+            return False
+
+        with self._inspection_lock:
+            old_cam = self.camera
+            with self._sim_capture_lock:
+                self.camera = new_cam
+            try:
+                old_cam.stop()
+            except Exception:
+                pass
+
+            if getattr(self.detector, "is_simulated", False):
+                try:
+                    from backend.vision.yolo_detector import create_detector
+
+                    self.detector = create_detector(
+                        ebike_model_path=getattr(self._settings, "resolved_ebike_model_path", None),
+                        people_model_path=getattr(self._settings, "resolved_people_model_path", None),
+                        camera=new_cam,
+                        force_sim=False,
+                        imgsz=getattr(self._settings, "yolo_imgsz", None),
+                    )
+                except Exception as exc:
+                    logger.warning("Hot-plug detector upgrade skipped: %s", exc)
+
+            ok, fresh = self._read_camera_frame()
+            try:
+                self.stability_gate.reset()
+                if ok and fresh is not None:
+                    self.stability_gate.update(fresh, now=now)
+            except Exception:
+                pass
+            with self._lock:
+                self._camera_lost_since = None
+                self._camera_disconnected = False
+                self._last_ref_to_live_H = None
+                self._last_inspection_at = 0.0
+                self._jpeg_cache.clear()
+                self._fps_timestamps.clear()
+                if ok and fresh is not None:
+                    self._latest_frame = fresh
+                    self._frame_seq += 1
+                self._updated_at = _utc_now_iso()
+
+        logger.info("Hot-plugged real USB camera — switched to live video")
+        self._analysis_wakeup.set()
+        self._notify_listeners()
+        return True
+
     def _capture_loop(self) -> None:
         frame_period = 1.0 / self._target_fps
         while not self._stop_event.is_set():
             tick_start = time.monotonic()
+            if self.camera.is_simulated:
+                self._maybe_hotplug_usb_camera(tick_start)
             pose = self.gimbal.get_pose()
             self._sync_camera_pose(pose.yaw, pose.pitch)
 
             ok, frame = self._read_camera_frame()
             now = time.monotonic()
             if ok and frame is not None:
+                if self._camera_lost_since is not None or self._camera_disconnected:
+                    self._handle_camera_recovered(frame, now)
                 try:
                     if pose.moving:
                         self.stability_gate.reset()
@@ -566,6 +740,8 @@ class PatrolEngine:
                         tail = min(0.35, self._settle_sec)
                         if tail > 0.0:
                             self._settle_until = max(self._settle_until, now + tail)
+            elif not self.camera.is_simulated:
+                self._handle_camera_disconnect(now)
 
             self._maybe_advance_patrol(now)
             self._maybe_wake_analyzer(now)
@@ -626,7 +802,7 @@ class PatrolEngine:
 
     def _maybe_wake_analyzer(self, now: float) -> None:
         with self._lock:
-            if self._latest_frame is None:
+            if self._latest_frame is None or self._camera_disconnected:
                 return
             if self._mode == "track":
                 if (now - self._last_track_at) >= 0.06:
@@ -809,6 +985,8 @@ class PatrolEngine:
 
         now = time.monotonic()
         with self._lock:
+            if self._camera_disconnected:
+                return None
             if (self._mode == "track" and not force_new_round) or (
                 not force_new_round and (now < self._settle_until or self._latest_frame is None)
             ):
@@ -1297,6 +1475,7 @@ class PatrolEngine:
             mode = "hud"
 
         with self._lock:
+            disconnected = self._camera_disconnected
             frame, result = self._latest_frame, self._latest_result
             spot_id = self._active_spot_id
             preset = self._find_preset_locked(spot_id)
@@ -1305,9 +1484,28 @@ class PatrolEngine:
             if cached is not None and cached[0] == cache_key:
                 return cached[1]
 
+        if disconnected:
+            if cv2 is None:  # pragma: no cover
+                return None
+            ok, encoded = cv2.imencode(
+                ".jpg", self._get_disconnected_frame(), [int(cv2.IMWRITE_JPEG_QUALITY), self._jpeg_quality]
+            )
+            if not ok:
+                return None
+            jpeg_bytes = encoded.tobytes()
+            with self._lock:
+                self._jpeg_cache[mode] = (cache_key, jpeg_bytes)
+            return jpeg_bytes
+
         if frame is None:
             ok, fresh = self._read_camera_frame()
             if not ok or fresh is None:
+                if not self.camera.is_simulated and cv2 is not None:
+                    enc_ok, encoded = cv2.imencode(
+                        ".jpg", self._get_disconnected_frame(), [int(cv2.IMWRITE_JPEG_QUALITY), self._jpeg_quality]
+                    )
+                    if enc_ok:
+                        return encoded.tobytes()
                 return None
             frame = fresh
             with self._lock:
@@ -1897,6 +2095,8 @@ class PatrolEngine:
 
     def _safe_get_fps(self) -> float:
         with self._lock:
+            if self._camera_disconnected:
+                return 0.0
             if len(self._fps_timestamps) >= 2:
                 span = self._fps_timestamps[-1] - self._fps_timestamps[0]
                 if span > 1e-6:

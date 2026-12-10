@@ -13,9 +13,11 @@ Strictly implements Section 2.3 of the HKU GEA Corridor Sentinel architecture co
 
 from __future__ import annotations
 
+import glob
 import logging
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -260,19 +262,36 @@ class USBCameraStream(BaseCamera):
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
     def _candidate_indices(self) -> list[int]:
-        """Return ordered device indices: active/requested first, then 0..3 fallback."""
+        """Return ordered device indices: active/requested, Linux by-id, then 0..15."""
         ordered: list[int] = []
         for idx in (self._active_index, self._index):
-            if idx not in ordered:
+            if idx >= 0 and idx not in ordered:
                 ordered.append(idx)
-        if self._auto_probe:
-            for idx in range(4):
+        if not self._auto_probe:
+            return ordered
+
+        if sys.platform.startswith("linux"):
+            # 1. Dynamic /dev/v4l/by-id/* symlinks (handles USB unplug/replug re-enumeration)
+            for link in sorted(glob.glob("/dev/v4l/by-id/*")):
+                try:
+                    target = os.path.realpath(link)
+                except OSError:
+                    continue
+                match = re.fullmatch(r"video(\d+)", os.path.basename(target))
+                if match is not None:
+                    idx = int(match.group(1))
+                    if 0 <= idx < 19 and idx not in ordered:
+                        ordered.append(idx)
+            # 2. Existing /dev/video0..15 nodes (skip Pi 5 ISP/codec nodes >= 19)
+            for idx in range(16):
                 if idx in ordered:
                     continue
-                # On Linux/Pi 5, skip non-existent fallback /dev/video* nodes cleanly.
-                if sys.platform.startswith("linux") and not os.path.exists(f"/dev/video{idx}"):
-                    continue
-                ordered.append(idx)
+                if os.path.exists(f"/dev/video{idx}"):
+                    ordered.append(idx)
+        else:
+            for idx in range(4):
+                if idx not in ordered:
+                    ordered.append(idx)
         return ordered
 
     def _candidate_backends(self) -> list[tuple[int | None, bool, str]]:
@@ -424,10 +443,10 @@ class USBCameraStream(BaseCamera):
             return True
 
     def _capture_loop(self) -> None:
-        """Continuously grab frames to flush driver buffers and maintain fresh state."""
+        """Continuously grab frames to flush driver buffers and auto-recover on unplug."""
         consecutive_failures = 0
         reconnect_delay = self._reconnect_interval
-        max_failures_before_reconnect = 15
+        max_failures_before_reconnect = 5
 
         while not self._stop_event.is_set():
             with self._cap_lock:
@@ -450,9 +469,13 @@ class USBCameraStream(BaseCamera):
                     self._connected = True
                     consecutive_failures = 0
                     reconnect_delay = self._reconnect_interval
-                    logger.info("USBCameraStream reconnected on index %d.", self._index)
+                    logger.info(
+                        "USBCameraStream reconnected on index %d (%s).",
+                        self._active_index,
+                        self._backend_name,
+                    )
                 else:
-                    reconnect_delay = min(3.0, reconnect_delay * 1.5)
+                    reconnect_delay = min(1.5, reconnect_delay * 1.5)
                 continue
 
             try:
@@ -476,10 +499,19 @@ class USBCameraStream(BaseCamera):
                 logger.debug("USBCameraStream grab/retrieve error: %s", exc)
                 consecutive_failures += 1
 
-            if consecutive_failures >= max_failures_before_reconnect:
+            with self._frame_lock:
+                last_ts = self._latest_ts
+            stale = last_ts > 0.0 and (time.monotonic() - last_ts) > self._stale_timeout_sec
+            if consecutive_failures >= max_failures_before_reconnect or stale:
+                reason = (
+                    "stale frame timeout"
+                    if (stale and consecutive_failures < max_failures_before_reconnect)
+                    else "lost signal"
+                )
                 logger.warning(
-                    "USBCameraStream lost signal on index %d; attempting reconnect.",
-                    self._index,
+                    "USBCameraStream %s on index %d; attempting reconnect.",
+                    reason,
+                    self._active_index,
                 )
                 self._connected = False
                 with self._cap_lock:
@@ -490,6 +522,7 @@ class USBCameraStream(BaseCamera):
                             pass
                         self._cap = None
                 consecutive_failures = 0
+                reconnect_delay = self._reconnect_interval
             else:
                 self._stop_event.wait(0.015)
 
@@ -511,7 +544,7 @@ class USBCameraStream(BaseCamera):
         with self._frame_lock:
             if self._latest_frame is None:
                 return False, None
-            if (now - self._latest_ts) > self._stale_timeout_sec and not self._connected:
+            if not self._connected or (now - self._latest_ts) > self._stale_timeout_sec:
                 return False, None
             return True, self._latest_frame.copy()
 

@@ -280,6 +280,9 @@ function localizeQualityReason(reason: string | null, locale: Locale): string {
     return locale === 'zh' ? '镜头遮挡或照度不足' : 'Lens occlusion or low illumination';
   }
   const lower = reason.toLowerCase();
+  if (lower.includes('camera') || lower.includes('disconnect')) {
+    return locale === 'zh' ? '摄像头断开，正在自动重连' : 'Camera disconnected — auto-reconnecting';
+  }
   if (lower.includes('occlud') || lower.includes('blur') || lower.includes('sharp')) {
     return locale === 'zh' ? '镜头遮挡或严重虚焦' : 'Lens occluded or severely blurred';
   }
@@ -864,6 +867,18 @@ export function VisionViewport({
     return `${streamUrl}${sep}_r=${streamRetryNonce}`;
   }, [streamUrl, streamRetryNonce]);
 
+  // Automatically retry MJPEG stream every 2.5s whenever it drops until live frames resume
+  useEffect(() => {
+    if (!streamError || !effectiveStreamSrc) return;
+    const timerId = window.setInterval(() => {
+      setStreamError(false);
+      setStreamRetryNonce((n) => n + 1);
+    }, 2500);
+    return () => {
+      window.clearInterval(timerId);
+    };
+  }, [streamError, effectiveStreamSrc]);
+
   const isLiveStreamActive = Boolean(effectiveStreamSrc && !streamError);
 
   const mediaProjection = useMemo(
@@ -1109,9 +1124,9 @@ export function VisionViewport({
         {/* Graceful Stream Reconnect Pill when live MJPEG drops */}
         {effectiveStreamSrc && streamError && (
           <div className="absolute right-3.5 top-3.5 z-30 flex items-center gap-2 rounded-full border border-white/15 bg-[#141416]/82 px-3 py-1.5 text-[11.5px] font-medium text-[#F5F5F7] backdrop-blur-xl">
-            <span className="h-2 w-2 rounded-full bg-[#FF9F0A]" />
+            <span className="h-2 w-2 animate-pulse rounded-full bg-[#FF9F0A]" />
             <span>
-              {t('视频流中断 · 已切集成仿真画布', 'Stream offline · Integration sim canvas')}
+              {t('视频流中断 · 自动重连中...', 'Stream offline · Auto-reconnecting...')}
             </span>
             <button
               type="button"

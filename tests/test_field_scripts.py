@@ -16,6 +16,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -31,7 +32,8 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from backend.core.storage import DEFAULT_POLYGON  # noqa: E402
-from backend.hardware.camera_capture import BaseCamera  # noqa: E402
+from backend.hardware import camera_capture  # noqa: E402
+from backend.hardware.camera_capture import BaseCamera, USBCameraStream  # noqa: E402
 from backend.hardware.sts3215_driver import MockGimbalDriver  # noqa: E402
 from backend.vision.baseline_diff import BaselineDiffAnalyzer, Detection  # noqa: E402
 from backend.vision.hazard_scoring import CrossRoundTracker  # noqa: E402
@@ -324,6 +326,100 @@ class TestRun30MinBenchmarkScript(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
             self.assertIn("| empty |", proc.stdout)
             self.assertTrue((Path(tmp) / "test_30min_report.md").is_file())
+
+
+class TestUSBCameraHotReplugRecovery(unittest.TestCase):
+    """Verify Pi 5 dynamic /dev/v4l/by-id + /dev/video0..15 discovery & hot-replug recovery."""
+
+    def test_candidate_indices_discovers_re_enumerated_linux_nodes_and_skips_isp(self) -> None:
+        cam = USBCameraStream(index=0, auto_probe=True)
+        by_id_links = [
+            "/dev/v4l/by-id/usb-Generic_SIGMA_W420-video-index0",
+            "/dev/v4l/by-id/platform-rpi-isp-node",
+        ]
+        realpath_map = {
+            by_id_links[0]: "/dev/video4",
+            by_id_links[1]: "/dev/video19",  # Pi 5 ISP node >= 19 must be skipped
+        }
+        existing_nodes = {"/dev/video2", "/dev/video4", "/dev/video15", "/dev/video19"}
+        with (
+            mock.patch.object(camera_capture.sys, "platform", "linux"),
+            mock.patch.object(camera_capture.glob, "glob", return_value=by_id_links),
+            mock.patch.object(camera_capture.os.path, "realpath", side_effect=lambda p: realpath_map.get(p, p)),
+            mock.patch.object(camera_capture.os.path, "exists", side_effect=lambda p: p in existing_nodes),
+        ):
+            indices = cam._candidate_indices()
+        self.assertEqual(indices, [0, 4, 2, 15])
+        self.assertNotIn(19, indices)
+
+    def test_capture_loop_auto_recovers_after_mid_stream_disconnect_to_new_index(self) -> None:
+        state = {"phase": "cam0_ok"}
+        green_frame = np.full((480, 640, 3), (20, 210, 40), dtype=np.uint8)
+        blue_frame = np.full((480, 640, 3), (220, 60, 20), dtype=np.uint8)
+
+        class _FakeCap:
+            def __init__(self, idx: int) -> None:
+                self.idx = idx
+                self.opened = (idx == 0 and state["phase"] == "cam0_ok") or (idx == 2 and state["phase"] == "cam2_ok")
+
+            def isOpened(self) -> bool:
+                return self.opened
+
+            def set(self, _prop: int, _val: float) -> bool:
+                return True
+
+            def get(self, _prop: int) -> float:
+                return 0.0
+
+            def grab(self) -> bool:
+                if self.idx == 0:
+                    return state["phase"] == "cam0_ok"
+                if self.idx == 2:
+                    return state["phase"] == "cam2_ok"
+                return False
+
+            def retrieve(self) -> tuple[bool, np.ndarray | None]:
+                if self.idx == 0 and state["phase"] == "cam0_ok":
+                    return True, green_frame.copy()
+                if self.idx == 2 and state["phase"] == "cam2_ok":
+                    return True, blue_frame.copy()
+                return False, None
+
+            def release(self) -> None:
+                self.opened = False
+
+        cam = USBCameraStream(index=0, reconnect_interval=0.2, stale_timeout_sec=0.5, auto_probe=True)
+        with (
+            mock.patch.object(camera_capture.cv2, "VideoCapture", side_effect=lambda idx, *_a, **_kw: _FakeCap(int(idx))),
+            mock.patch.object(cam, "_candidate_indices", side_effect=lambda: [cam.active_index, 0, 2]),
+        ):
+            try:
+                self.assertTrue(cam.start())
+                self.assertEqual(cam.active_index, 0)
+                ok, fr = cam.read()
+                self.assertTrue(ok and fr is not None and int(fr[0, 0, 1]) == 210)
+
+                # Simulate USB camera unplug: cam0 dies, no replacement plugged in yet
+                state["phase"] = "unplugged"
+                deadline = time.monotonic() + 2.0
+                while cam.is_connected and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertFalse(cam.is_connected, "USBCameraStream should mark disconnected after 5 failed grabs")
+                ok_lost, fr_lost = cam.read()
+                self.assertFalse(ok_lost)
+                self.assertIsNone(fr_lost)
+
+                # Simulate USB camera replugged & Linux re-enumerating to /dev/video2
+                state["phase"] = "cam2_ok"
+                deadline = time.monotonic() + 2.5
+                while (not cam.is_connected or cam.active_index != 2) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(cam.is_connected, "USBCameraStream did not auto-recover after replug")
+                self.assertEqual(cam.active_index, 2)
+                ok2, fr2 = cam.read()
+                self.assertTrue(ok2 and fr2 is not None and int(fr2[0, 0, 0]) == 220)
+            finally:
+                cam.stop()
 
 
 if __name__ == "__main__":

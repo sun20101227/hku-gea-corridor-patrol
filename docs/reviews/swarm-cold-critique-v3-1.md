@@ -162,3 +162,72 @@
   4. `backend/core/patrol_engine.py:785-787, 801-851` — `FrameStabilityGate` never gates inspection/matching (telemetry display only).
   5. `pitch/SLIDES_DRAFT_12PAGES.md:62, 255, 272, 441, 453` & `pitch/SCRIPT_4M45_AND_QA.md:271` vs `backend/core/patrol_engine.py:493, 982-986` & `demoSimulator.ts:1006, 1739-1744` — Schedule emits `B→B→A→C` (not Slide 7's `B→A→C→B`), Q9 falsely claims cropped `>1`-round snapshots while code writes full-frame Round-1 & `UNREADABLE` images, HKFSD `8,050` citation TODO unresolved, and Google Docs `/edit` URL leaked on Slide 12.
 - **P1 High-Impact Findings (8 — address top runtime/hardware items before freeze)**: Concurrency race in `advance_round()` & false `mark_cleared` redump increment; 4 stray `Orange Pi` references + stale `test_opi5_runner.cpython-311.pyc`; uncached `STS3215GimbalDriver.get_pose()` serial contention; `setup_pi.sh` vs `README.md` `.venv` path mismatch + missing V3 profile in `check_pi5_hardware.py`; Windows Chinese-path `cv2.imread` failure + missing `--imgsz` in `tools/eval_real_photos.py`; 38.6k LOC bloat & legacy `P1 E-BIKE` / `app.py` V1 metadata; Script Steps 1–4 Spot A -> `下一站：B` slip + 100% empty empirical slide tables; uninitialized `.git` & unchecked `tasks.md`.
+
+---
+
+## 8. Round 2 Re-Verification (`fresh-review-v3`, Read-Only after Option A Wave `#169–#176`)
+
+> **Audit Scope**: Strictly read-only re-verification of all 5 Round-1 P0 blockers (`P0-1`..`P0-5`) and all Option A P1 fixes landed by `cv-vision` (`#174`), `hw-camera` (`#176`), `hw-servo` (`#172`), `patrol-core` (`#175`), `pitch-writer` (`#170`), `ui-state` (`#169`), and `ui-shell` (`#173`). Zero edits made to any code, test, script, config, pitch, or doc file outside this report; `docs/reviews/claude-gate3.md` untouched.
+
+### 8.1 Updated Dimension Scores (Host-Verifiable Engineering Gate vs On-Site T4 Reality)
+
+| Dimension | Round 1 | Round 2 | Delta | Key Verification Evidence |
+|---|---:|---:|---:|---|
+| (a) Real-World Readiness vs Simulator Illusion | 3.0 / 10 | **6.5 / 10** | +3.5 | Headless Pi 5 crash, shifted-frame false `CLEAR`, and silent dataset class-inversion eliminated. **Cap remains 6.5/10 honestly** until `best.pt` (`0 易燃物 / 1 不易燃物`), Group A 20 real photos, and physical Pi 5 `T4` hardware are actually executed on-site. |
+| (b) Bloat & Maintainability | 5.0 / 10 | **7.0 / 10** | +2.0 | `patrol_engine.py` concurrency race fixed with strict `_inspection_lock -> _motion_lock -> _lock` order, `_cleanup_snapshots` bounded (`<= 256`), `mark_cleared` 5s grace verified; Option B structural de-bloating (`~38.6k` LOC) explicitly deferred per Option A scope. |
+| (c) Official Hardware Purity & Safety | 6.5 / 10 | **9.5 / 10** | +3.0 | `0` stray `Orange Pi`/`香橙派`/`RK3588`/`二哈`/`opi5` hits across `backend/`, `scripts/`, `tools/`, `frontend/src/`, `pitch/`, and root docs; stale `test_opi5_runner.cpython-311.pyc` deleted; `STS3215GimbalDriver.get_pose()` 20 Hz pose cache + write invalidation verified; `confirm == "YES"`, soft limits, and registers `31/33/40/55` intact (`24/24` hardware tests OK). |
+| (d) Pi 5 Field Scripts & Eval Tools Audit | 3.5 / 10 | **9.0 / 10** | +5.5 | `audit_dataset.py` `27/27` tricky class mappings OK + 3-split `exact_within` fixed; `eval_real_photos.py` & `benchmark_baseline_diff.py` Unicode-safe `np.fromfile`/`cv2.imdecode`, `--imgsz 416`, safe `--labels`-omitted mode, same-class IoU priority; `test_spot_recognition.py` (`176` LOC) & `run_30min_test.py` (`179` LOC) headless-first with `cv2.error`-guarded `--gui`, `--round-interval`, `--people-model`, `finally:` report export; `setup_pi.sh` / `run_sentinel.sh` `.venv` unified (`~/gimbal/.venv` SD-safe symlink, `0` CRLF); `check_pi5_hardware.py` V3 2-class model profile added. |
+| (e) Pitch & HKU Judge Kill-Shots | 5.5 / 10 | **8.5 / 10** | +3.0 | Schedule & dwell reconciled 1:1 (`B→B→A→C`, `2.0×`) across `patrol_engine.py`, `demoSimulator.ts:1006`, Slide 7, and Script Step 4; Step 4 explicitly transitions to Spot B (`下一站：B`); Q9 privacy matches code honestly (`640×480` local snapshots on active alerts/faults); Slide 6 anchors `Zhou et al., IEEE Access 2021`; Slide 12 TODO & Google Docs `/edit` URL removed (`0` code fences, `0` backticks). Slide 8/9/10 tables remain honestly pending real on-site data. |
+| (f) Workflow & Git Hygiene | 5.0 / 10 | **7.5 / 10** | +2.5 | `81/81` unified read-only tests OK; `frontend/dist/` freshly built (`tsc -b --noEmit` exit `0`); remaining Phase 4 items (`tasks.md` checkboxes, `PROGRESS.md` append, optional `git init`) cleanly gated behind this Phase 3 PASS review. |
+| **Overall Host Pre-Pi5 Readiness** | **4.8 / 10** | **8.2 / 10** | **+3.4** | **All 5 P0 blockers & all targeted Option A P1 items empirically verified CLOSED.** |
+
+---
+
+### 8.2 P0 & Option A P1 Closure Matrix (Empirical Re-Verification)
+
+| ID | Target Files (`file:line`) | Verification Method & Observed Result | Status |
+|---|---|---|---|
+| **P0-1** | `tools/audit_dataset.py:13-30, 64-71, 108, 116, 143` | Direct read + read-only Python harness on `27` compound labels (`ebike`, `e-bike`, `e_bike`, `electric_bicycle`, `motorbike`, `scooter`, `plastic_bottle`, `trash_can`, `garbage_can`, `gas_can`, `fuel_can`, `wood_cart` -> `0`; `bicycle`, `bike`, `metal_cart`, `aluminum_can`, `glass_bottle`, `metal_chair`, `metal_folding_chair`, `Ladder`, `steel_cabinet` -> `1`; `Door`, `Person`, `Chair`, `candle` -> `None`): **`27/27` PASS (`failures=[]`)**; 3-split `split_md5` counting verified. | **FIXED** |
+| **P0-2** | `scripts/test_spot_recognition.py:26, 32-38, 109-146` (`176` LOC)<br>`scripts/run_30min_test.py:36, 48-52, 62, 68-70, 118-120, 136-162` (`179` LOC) | Direct read + `tests/test_field_scripts.py` (`11/11` OK): headless-first CLI default (`cv2.error` auto-fallback on `--gui`), `--mode aruco` empty-ref synthesis (`15/15` + `3/3`), `SHOT_OFFSETS` under `--use-gimbal`, `--round-interval` intra-round pacing (zero per-frame inflation, zero private `tracker._active` access), `--people-model yolo11n.pt` + `--imgsz 416`, guaranteed `finally:` report export, distinct `--smoke-test` H1 warning. | **FIXED** |
+| **P0-3** | `backend/core/patrol_engine.py:908-911, 951-952, 1925-1950`<br>`scripts/run_30min_test.py:62` | Direct read + empirical `+70 px` (~11%) shifted-frame reproducer with ref-space left-edge box `(0.14, 0.50, 0.28, 0.80)`: **`v3_state=DETECTED`, `occupancy_pct=10.9%`, `hazard_score=6.54`** (was `1.57%` `CLEAR` in Round 1); `_render_frame` verified cleanly in both `hud` (`H_ref_to_live` projection) and `diff` (`warped_frame`) modes (`(480, 640, 3)`). | **FIXED** |
+| **P0-4** | `backend/core/patrol_engine.py:555-558, 799-808` | Direct read + empirical spy check with `stability_gate.is_stable = False`: **`spot_matcher.match=0`, `analyzer.analyze=0`, `tracker.update_spot=0`, `spot_match["stable"]=False`**; `_capture_loop()` resets gate while `pose.moving`. | **FIXED** |
+| **P0-5** | `pitch/SLIDES_DRAFT_12PAGES.md:211, 230, 255, 272, 277, 441, 453`<br>`pitch/SCRIPT_4M45_AND_QA.md:70, 155-156, 271-272`<br>`frontend/src/services/demoSimulator.ts:1006, 1739-1744` | Direct read + automated hygiene scan: schedule & dwell unified (`B→B→A→C`, `2.0×`), Step 4 transitions to Spot B (`下一站：B`), Q9 aligned to `640×480` local alert/fault snapshots, `Zhou et al., IEEE Access 2021` anchored on Slide 6, `fences=0`, `backticks=0`, `gdocs=0`, `todo=0`; `frontend/dist/` rebuilt & `npx tsc -b --noEmit` -> `exit 0`. | **FIXED** |
+| **P1-1** | `backend/core/patrol_engine.py:720-760, 1016-1048, 1409-1443, 1750` | Direct read + empirical `mark_cleared` grace reproducer: dedicated `_inspection_lock`, all `tracker.*` calls outside `_lock`, bounded `_cleanup_snapshots` (`<= 256`), lingering box during 5s grace yields **`during_grace=0`**, genuine `CLEAR -> redump` yields **`after_clear_redump=1`**. | **FIXED** |
+| **P1-2** | `backend/`, `scripts/`, `tools/`, `frontend/src/`, `pitch/`, root docs | Regex scan (`orange\s*pi|香橙派|rk3588|二哈|opi5`): **`stray_hw_hits=0`**, **`root_doc_hw_hits=0`**, **`stale_opi5_pyc=[]`**. | **FIXED** |
+| **P1-3** | `backend/hardware/sts3215_driver.py:1-25, 178-190, 935-1055, 1138-1145` | Direct read + `tests/test_hardware.py` (`24/24` OK): `get_pose(force=False)` throttled via `POSE_CACHE_TTL_SEC = 0.05`, invalidated on `move_to()`, `set_torque()`, `calibrate_midpoint()`, `close()`, bypassed by `jog(force=True)`. | **FIXED** |
+| **P1-4** | `scripts/setup_pi.sh:149-158, 258-259`, `scripts/run_sentinel.sh:51, 138-140`, `scripts/check_pi5_hardware.py:523-569` | Direct read + LF byte scan (`0` CRLF in both `.sh` scripts): `.venv` unified with `~/gimbal/.venv` symlink + `--no-cache-dir` + `.pth`/`PYTHONPATH`; `check_pi5_hardware.py` adds `classify_yolo_model_profile()` recognizing V3 2-class flammable models (`flammable_patrol_v3` & reversed warning). | **FIXED** |
+| **P1-5** | `tools/eval_real_photos.py:25-34, 53-115, 144-219`, `tools/benchmark_baseline_diff.py:23-27, 50, 71` | Direct read + `tests/test_tools.py` (`10/10` OK): Unicode-safe `_imread_unicode`/`_imwrite_unicode` (tested with Chinese paths), `--imgsz` (default `416`) forwarded to `model.predict`, `--labels`-omitted mode emits `unlabeled_predictions` with `0` false positives, greedy same-class IoU priority before swap checks. | **FIXED** |
+
+---
+
+### 8.3 Read-Only Verification Command Outputs (Round 2)
+
+- **Unified Python Test Suite**: `C:\Users\ronfu\AppData\Local\hermes\hermes-agent\venv\Scripts\python.exe -B -m unittest discover -s tests -v` -> **`Ran 81 tests in 35.419s — OK`** (`+9` new regression tests over Round 1's `72/72`).
+- **Frontend Strict TypeCheck**: `npx tsc -b --noEmit` in `frontend/` -> **`exit 0`** (with `frontend/dist/` freshly built in `#173`).
+- **Empirical Reproducers & Workspace Hygiene**:
+  - `tools.audit_dataset._map_class_name`: `27/27` PASS (`0` failures).
+  - `PatrolEngine` P0-4 unstable frame gate: `match=0 analyze=0 tracker=0 stable_flag=False`.
+  - `PatrolEngine` P0-3 `+70 px` shifted frame: `v3_state=DETECTED method=aruco matches=300 occ=10.9 score=6.54 q_len=1`; `_render_frame` `hud=(480, 640, 3)`, `diff=(480, 640, 3)`.
+  - `PatrolEngine` P1 `mark_cleared` grace: `during_grace=0`, `after_clear_redump=1`.
+  - Stray non-official hardware strings across active code/scripts/tools/frontend/pitch/root docs: `0`; stale `*opi5*.pyc`: `[]`; shell `.sh` CRLF bytes: `0`; pitch code fences / backticks / `docs.google.com` / `定稿时请附上`: `0`.
+
+---
+
+### 8.4 Non-Blocking P2 Notes & Honest On-Site Boundaries
+
+1. **Honest On-Site T4 & Model Boundary (Mandatory Before Demo, Not a Host Code Blocker)**: `best.pt` (trained 2-class `0 易燃物 / 1 不易燃物` model), isolated real-photo `Group A (20)` / `Group B (20)` evaluation (`tools/eval_real_photos.py`), and physical Raspberry Pi 5 + ESP32 + 2× STS3215 + USB Camera `T4` field benchmarks (`check_pi5_hardware.py`, `test_spot_recognition.py`, `run_30min_test.py`) remain **`Pending On-Site`**. Do not present `81/81` integration tests as model accuracy or physical hardware sign-off.
+2. **Phase 4 Downstream Items**: Updating `openspec/changes/workflow-hardening-v3-1/tasks.md` checkboxes, appending `docs/PROGRESS.md`, and running clean `git init` belong to Phase 4 after this PASS review.
+3. **Minor Non-Blocking P2 Polish (Optional Post-Workshop)**:
+   - `frontend/src/services/demoSimulator.ts:1747-1754`: when a single spot is `repeat_dumping` in standalone browser auto-patrol mode, `recomputeScheduleAndNextSpot()` always sets `nextSpotId = firstRepeat.id` while already at `firstRepeat.id` (looping `B → B → B` instead of cursor-stepping `B → B → A → C` like backend `patrol_engine.py:533-543`).
+   - `backend/core/patrol_engine.py:1012-1013`: `_update_redump_state` still assigns `self.tracker._active[spot_id]` directly (safe under `_inspection_lock` + `tracker._lock`, but a public `tracker.set_spot_hazards()` setter is cleaner).
+   - `pitch/SLIDES_DRAFT_12PAGES.md:441`: pin the exact HKFSD annual report PDF page/table ID alongside `hkfsd.gov.hk` / `data.gov.hk` when pasting final empirical tables on Slide 8–10.
+   - Structural Option B de-bloating (`~38.6k` LOC across UI/simulator/legacy V1 metadata) remains deferred by design under Option A.
+
+---
+
+## Final Round 2 Audit Stamp (`fresh-review-v3`)
+
+- **FINAL VERDICT**: **`PASS`** *(Clears Phase 3 host-side code, scripts, tools, frontend build, and pitch gate; unblocks Phase 4 host gates and immediate transition to real 2-class `best.pt` training & Raspberry Pi 5 `T4` on-site testing.)*
+- **Blocking P0 Count**: **`0`** *(down from `5`)*
+- **Blocking Option A P1 Count**: **`0`** *(down from `5` runtime/hardware/tools/script/pitch P1s; remaining 3 items are deferred Option B bloat, Phase 4 `tasks.md`/`git init`, and honest on-site `T4`/`best.pt` execution)*
+- **Verified Suites (Read-Only)**: `python -B -m unittest discover -s tests -v` -> **`81/81 OK` (`35.419s`)**; `npx tsc -b --noEmit` -> **`exit 0`**.
