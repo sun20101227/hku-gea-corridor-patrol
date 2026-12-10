@@ -178,6 +178,8 @@ const PRESETS: Record<KitGlassKind, PresetConfig> = {
  * `[data-glass][data-glass-host]` element. Zero-cost airy CSS fallback renders immediately;
  * desktop browsers seamlessly upgrade after idle with `dispersion: 0` & `cursorLight: false`.
  */
+const SWELL_ROOM_PX = 10;
+
 export function KitGlass({
   kind = 'control',
   disabled = false,
@@ -224,6 +226,10 @@ export function KitGlass({
     tapGlow: tapGlow ?? resolvedSwell,
     melts: melts ?? resolvedSwell,
     live,
+    // Room in the glass's picture of the page: a hover/press swell (a few px) then reads the
+    // picture it has instead of walking the whole page again on every frame of the spring
+    // (60-180 ms frames on each click). A new picture is taken once the glass is at rest.
+    slack: resolvedSwell && !live ? SWELL_ROOM_PX : 0,
     optics: mergedOptics,
   };
 
