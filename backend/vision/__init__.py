@@ -18,6 +18,7 @@ from .hazard_scoring import (
     compute_hazard_score,
     compute_polygon_overlap_pct,
     compute_round_coeff,
+    obstruction_threshold_pct,
 )
 from .spot_matcher import (
     FrameStabilityGate,
@@ -30,6 +31,7 @@ from .yolo_detector import (
     MockYoloDetector,
     UltralyticsYoloDetector,
     create_detector,
+    detector_status,
     default_yolo_imgsz,
     render_overlay,
     resolve_yolo_imgsz,
@@ -55,7 +57,9 @@ __all__ = [
     "compute_hazard_score",
     "compute_polygon_overlap_pct",
     "compute_round_coeff",
+    "obstruction_threshold_pct",
     "create_detector",
+    "detector_status",
     "default_yolo_imgsz",
     "normalize_bbox",
     "render_overlay",

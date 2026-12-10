@@ -250,6 +250,23 @@ def build_arg_parser(defaults: Settings) -> argparse.ArgumentParser:
         help="Force Simulation Mode (synthetic corridor camera + virtual STS3215 gimbal).",
     )
     parser.add_argument(
+        "--allow-no-model",
+        dest="allow_no_model",
+        action="store_true",
+        default=False,
+        help=(
+            "Start even if the YOLO model cannot be loaded with a real camera "
+            "(detector disabled, red banner in the UI). Without it that is a startup error."
+        ),
+    )
+    parser.add_argument(
+        "--round-interval",
+        dest="round_min_interval_sec",
+        type=float,
+        default=None,
+        help="Minimum seconds between two counted patrol rounds at one spot (default 30).",
+    )
+    parser.add_argument(
         "--serial",
         "--serial-port",
         dest="serial_port",
@@ -396,6 +413,9 @@ def _export_env(settings: Settings) -> None:
     else:
         os.environ.pop("SENTINEL_IMGSZ", None)
     os.environ["SENTINEL_FORCE_SIM"] = "1" if settings.force_sim else "0"
+    os.environ["SENTINEL_ALLOW_NO_MODEL"] = "1" if settings.allow_no_model else "0"
+    os.environ["SENTINEL_ROUND_MIN_INTERVAL_SEC"] = str(settings.round_min_interval_sec)
+    os.environ["SENTINEL_OBSTRUCTION_MIN_PCT"] = str(settings.obstruction_min_pct)
     os.environ["SENTINEL_DATA_DIR"] = str(settings.data_dir)
     os.environ["SENTINEL_CHECK_INTERVAL_SEC"] = str(settings.check_interval_sec)
     os.environ["SENTINEL_EBIKE_CONF"] = str(settings.ebike_conf)
@@ -482,6 +502,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         people_model_path=args.people_model_path,
         yolo_imgsz=args.yolo_imgsz,
         force_sim=bool(args.sim),
+        allow_no_model=True if args.allow_no_model else None,
+        round_min_interval_sec=args.round_min_interval_sec,
         data_dir=args.data_dir,
         check_interval_sec=args.check_interval_sec,
         ebike_conf=args.ebike_conf,

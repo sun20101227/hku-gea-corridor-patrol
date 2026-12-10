@@ -1,0 +1,174 @@
+"""Single source of truth for class names (dataset remapping + live detector).
+
+Every mapping here is an explicit dictionary entry. There is deliberately no
+substring matching: "fire_hose_box" must never become flammable just because it
+contains "box". Names that are not listed map to ``unknown`` (live detector) or
+``None`` (dataset remap) so a human decides, and building / fire-safety fixtures
+are listed explicitly so they are always dropped.
+"""
+
+from __future__ import annotations
+
+FLAMMABLE = "flammable"
+NON_FLAMMABLE = "non_flammable"
+
+_CANONICAL_LABELS: dict[str, str] = {
+    "flammable": "Flammable",
+    "non_flammable": "Non-Flammable",
+    "person": "Person",
+    "ebike": "E-bike",
+    "bicycle": "Bicycle",
+    "unknown": "Unknown",
+}
+
+
+def normalize_label(raw: object) -> str:
+    """Lower-case, trim, and unify separators so ``Non Flammable`` == ``non-flammable``."""
+    text = str(raw if raw is not None else "").strip().lower()
+    for sep in ("-", " ", "."):
+        text = text.replace(sep, "_")
+    while "__" in text:
+        text = text.replace("__", "_")
+    return text.strip("_")
+
+
+def _entries(category: str, label: str, *names: str) -> dict[str, tuple[str, str]]:
+    return {normalize_label(n): (category, label) for n in names}
+
+
+# ---------------------------------------------------------------------------
+# Live detector: model class name -> (category, display label)
+# ---------------------------------------------------------------------------
+DETECTOR_CLASS_MAP: dict[str, tuple[str, str]] = {
+    # V3 two-class patrol model (the only classes a trained best.pt should have)
+    **_entries(
+        "flammable", "Flammable",
+        "flammable", "combustible", "易燃物", "易燃", "可燃物", "0易燃物", "0 易燃物",
+        # simulator / legacy prop names
+        "cardboard", "cardboard_box", "cardboard_boxes", "carton",
+    ),
+    **_entries(
+        "non_flammable", "Non-Flammable",
+        "non_flammable", "nonflammable", "not_flammable", "non_combustible", "incombustible",
+        "不易燃物", "不易燃", "不燃物", "不可燃", "1不易燃物", "1 不易燃物",
+        "metal_chair",
+    ),
+    # Official HKU GEA workshop Part 3 helmet model
+    **_entries(
+        "person", "NO HELMET",
+        "head", "no_helmet", "nohelmet", "without_helmet", "unhelmeted", "bare_head",
+        "barehead", "未戴头盔", "无头盔",
+    ),
+    **_entries(
+        "person", "HELMET DETECTED",
+        "helmet", "helmet_detected", "with_helmet", "safety_helmet", "hardhat", "hard_hat",
+        "头盔", "安全帽",
+    ),
+    # COCO / legacy corridor classes (people model, simulator)
+    **_entries("person", "Person", "person", "pedestrian", "people", "行人"),
+    **_entries(
+        "ebike", "E-bike",
+        "ebike", "e_bike", "electric_bike", "electric_bicycle", "electric_scooter",
+        "scooter", "moped", "motorcycle", "motorbike", "电动车",
+    ),
+    **_entries("bicycle", "Bicycle", "bicycle", "bike", "自行车"),
+    **_entries("unknown", "Unknown", "unknown", "unknown_item"),
+}
+
+
+def classify_label(raw_label: object) -> tuple[str, str]:
+    """Map a model / simulator class name to ``(category, display_label)``.
+
+    Unlisted names return ``("unknown", <original name>)``.
+    """
+    hit = DETECTOR_CLASS_MAP.get(normalize_label(raw_label))
+    if hit is not None:
+        return hit
+    original = str(raw_label if raw_label is not None else "").strip()
+    return ("unknown", original or "Unknown")
+
+
+def unmapped_model_classes(names: object) -> list[str]:
+    """Return model class names that would silently become ``unknown``.
+
+    ``names`` is an Ultralytics ``model.names`` dict/list. A numeric two-class
+    export (``{0: "0", 1: "1"}``) is accepted as 0=flammable, 1=non_flammable.
+    """
+    if isinstance(names, dict):
+        values = [str(v) for v in names.values()]
+    elif isinstance(names, (list, tuple)):
+        values = [str(v) for v in names]
+    else:
+        return []
+    if len(values) == 2 and {v.strip() for v in values} == {"0", "1"}:
+        return []
+    return [v for v in values if classify_label(v)[0] == "unknown"]
+
+
+# ---------------------------------------------------------------------------
+# Dataset remapping: source dataset class name -> 0 / 1 / None (drop)
+# Keep consistent with docs/DATASET_GUIDE.md and Slide 8 class examples.
+# ---------------------------------------------------------------------------
+_FLAMMABLE_DATASET_NAMES = (
+    "flammable", "combustible", "易燃物", "易燃", "0", "0易燃物",
+    "cardboard", "cardboard_box", "carton", "box", "paper", "waste_paper", "paper_bag",
+    "plastic", "plastic_bag", "plastic_bottle", "plastic_chair", "trash", "trash_bag",
+    "garbage", "garbage_bag", "trash_can", "garbage_can", "foam", "styrofoam",
+    "cloth", "clothes", "textile", "fabric", "sofa", "couch", "mattress", "carpet",
+    "wood", "wooden_box", "wooden_cabinet", "wooden_chair", "wooden_table", "wood_plank",
+    "plank", "pallet", "wood_cart", "wooden_cart", "luggage", "suitcase", "stroller",
+    "appliance", "fridge", "refrigerator", "washing_machine", "microwave",
+    "gas_can", "fuel_can", "gas_cylinder", "gas_tank", "lpg",
+    "ebike", "e_bike", "electric_bike", "electric_bicycle", "electric_scooter",
+    "scooter", "moped", "motorcycle", "motorbike", "battery",
+)
+_NON_FLAMMABLE_DATASET_NAMES = (
+    "non_flammable", "nonflammable", "not_flammable", "non_combustible", "incombustible",
+    "不易燃物", "不易燃", "1", "1不易燃物",
+    "bicycle", "bike", "metal", "steel", "iron", "metal_chair", "metal_folding_chair",
+    "metal_cart", "cart", "trolley", "metal_cabinet", "steel_cabinet", "metal_box",
+    "steel_box", "metal_shelf", "metal_shoe_rack", "ladder", "metal_ladder", "iron_ladder",
+    "wheelchair", "glass", "glass_bottle", "metal_can", "aluminum_can", "tin_can",
+    "ceramic", "ceramic_pot", "flower_pot", "metal_drum", "metal_bucket", "metal_tool",
+    "toolbox",
+)
+# Building / fire-safety fixtures and people are never labelled as clutter.
+_FIXTURE_DATASET_NAMES = (
+    "fire_hose_box", "fire_hydrant", "hydrant", "hydrant_box", "fire_extinguisher",
+    "extinguisher", "electrical_box", "meter_box", "gas_meter", "fuse_box", "mailbox",
+    "door", "exit_sign", "sign", "handrail", "person", "people", "pedestrian",
+)
+
+DATASET_CLASS_MAP: dict[str, int] = {
+    **{normalize_label(n): 0 for n in _FLAMMABLE_DATASET_NAMES},
+    **{normalize_label(n): 1 for n in _NON_FLAMMABLE_DATASET_NAMES},
+}
+FIXTURE_NAMES: frozenset[str] = frozenset(normalize_label(n) for n in _FIXTURE_DATASET_NAMES)
+
+_overlap = set(DATASET_CLASS_MAP) & FIXTURE_NAMES
+assert not _overlap, f"taxonomy conflict: {_overlap}"
+
+
+def dataset_class_id(raw_name: object) -> int | None:
+    """Map a source dataset class name to 0 / 1, or ``None`` (fixture or unlisted -> drop)."""
+    key = normalize_label(raw_name)
+    if key in FIXTURE_NAMES:
+        return None
+    return DATASET_CLASS_MAP.get(key)
+
+
+def dataset_mapping_reason(raw_name: object) -> str:
+    """Human-readable decision for the remap preview table."""
+    key = normalize_label(raw_name)
+    if key in FIXTURE_NAMES:
+        return "DROP (fixture/person, never labelled)"
+    cid = DATASET_CLASS_MAP.get(key)
+    if cid == 0:
+        return "0 flammable"
+    if cid == 1:
+        return "1 non_flammable"
+    return "DROP (not in taxonomy - decide manually)"
+
+
+def canonical_label(category: str) -> str:
+    return _CANONICAL_LABELS.get(category, category)

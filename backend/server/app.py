@@ -195,6 +195,12 @@ def _build_engine(settings: Settings) -> Any:
         {
             "imgsz": settings.yolo_imgsz,
             "yolo_imgsz": settings.yolo_imgsz,
+            # Real camera: an unloadable model is fatal unless --allow-no-model.
+            "strict": bool(
+                not settings.force_sim
+                and not getattr(camera, "is_simulated", True)
+                and not getattr(settings, "allow_no_model", False)
+            ),
         },
     )
 

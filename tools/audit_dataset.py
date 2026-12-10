@@ -9,25 +9,14 @@ from typing import Any
 import cv2
 import numpy as np
 
+import sys
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from backend.vision.taxonomy import dataset_class_id, dataset_mapping_reason  # noqa: E402
+
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-NON_FLAMMABLE_PHRASES = (
-    "non_flammable", "nonflammable", "not_flammable", "non_combustible", "incombustible",
-    "不易燃", "不燃", "不可燃", "metal_chair", "metal_cart", "metal_can", "aluminum_can",
-    "tin_can", "glass_bottle", "metal_box", "steel_cabinet", "iron_ladder",
-)
-FLAMMABLE_PHRASES = (
-    "flammable", "combustible", "易燃", "可燃", "ebike", "e_bike", "electric_bike",
-    "electric_bicycle", "motorbike", "motorcycle", "scooter", "moped", "gas_can",
-    "fuel_can", "trash_can", "garbage_can", "plastic_bottle", "wood_cart", "wooden_cart",
-    "cardboard", "carton", "paper", "box", "trash", "garbage", "plastic", "styrofoam",
-    "foam", "textile", "cloth", "fabric", "sofa", "couch", "mattress", "closet", "wood",
-    "wooden", "pallet", "plank", "carpet", "lpg", "gas", "cylinder", "appliance", "fridge",
-    "washer", "microwave", "luggage", "suitcase", "stroller", "battery",
-)
-NON_FLAMMABLE_TOKENS = frozenset({
-    "bicycle", "bike", "cart", "trolley", "ladder", "wheelchair", "can", "tin",
-    "glass", "bottle", "metal", "iron", "steel", "aluminum", "bucket", "ceramic", "tool",
-})
 
 
 def _dhash(gray: np.ndarray) -> int:
@@ -62,13 +51,20 @@ def _safe_extract_zip(zip_path: Path, dst: Path) -> None:
 
 
 def _map_class_name(raw: str) -> int | None:
-    """Map raw class name strictly to 0 (flammable), 1 (non_flammable), or None (drop)."""
-    key = raw.strip().lower().replace("-", "_").replace(" ", "_")
-    if key in ("1", "1不易燃物") or any(p in key for p in NON_FLAMMABLE_PHRASES): return 1
-    if key in ("0", "0易燃物") or any(p in key for p in FLAMMABLE_PHRASES): return 0
-    tokens = {tok for tok in key.split("_") if tok}
-    if tokens & NON_FLAMMABLE_TOKENS: return 1
-    return None
+    """Map a source class name to 0 / 1 / None via the shared explicit taxonomy (no substrings)."""
+    return dataset_class_id(raw)
+
+
+def mapping_table(src_yaml_or_dir: str | Path) -> list[tuple[int, str, int | None, str]]:
+    """Preview ``(source_id, source_name, target_id, reason)`` for every source class."""
+    yp = _find_yaml(Path(src_yaml_or_dir).expanduser().resolve())
+    return [(cid, nm, dataset_class_id(nm), dataset_mapping_reason(nm)) for cid, nm in sorted(_parse_yaml_names(yp).items())]
+
+
+def _find_yaml(src: Path) -> Path:
+    yp = src if src.is_file() else next((p for p in (src / "data.yaml", src / "dataset.yaml") if p.is_file()), None)
+    if yp is None: raise FileNotFoundError(f"No data.yaml found at {src}")
+    return yp
 
 
 def _parse_yaml_names(yaml_path: Path) -> dict[int, str]:
@@ -92,8 +88,43 @@ def _parse_yaml_names(yaml_path: Path) -> dict[int, str]:
     return names
 
 
-def audit_dataset(input_path: str | Path) -> dict[str, Any]:
-    """Audit YOLO dir or zip strictly against 0 易燃物 / 1 不易燃物 rules."""
+def _image_fingerprints(root: Path) -> list[tuple[str, str, int]]:
+    """``(relative_path, md5, dhash)`` for every readable image under ``root``."""
+    out: list[tuple[str, str, int]] = []
+    for ip in sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in IMG_EXTS):
+        raw = ip.read_bytes()
+        arr = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_GRAYSCALE)
+        if arr is None: continue
+        out.append((ip.relative_to(root).as_posix(), hashlib.md5(raw).hexdigest(), _dhash(arr)))
+    return out
+
+
+def _with_root(path: Path, fn: Any) -> Any:
+    with tempfile.TemporaryDirectory(prefix="sentinel_audit_h_") as tmp:
+        root = Path(tmp) if path.is_file() and path.suffix.lower() == ".zip" else path
+        if root != path: _safe_extract_zip(path, root)
+        return fn(root)
+
+
+def holdout_leaks(train_input: str | Path, holdout: str | Path, max_bits: int = 4) -> list[dict[str, Any]]:
+    """Pairs of (training image, holdout image) that are identical (MD5) or near-duplicates (dHash)."""
+    tr = _with_root(Path(train_input).expanduser().resolve(), _image_fingerprints)
+    ho = _with_root(Path(holdout).expanduser().resolve(), _image_fingerprints)
+    pairs: list[dict[str, Any]] = []
+    for hp, hm, hd in ho:
+        for tp, tm, td in tr:
+            dist = (hd ^ td).bit_count()
+            if hm == tm or dist <= max_bits:
+                pairs.append({"train": tp, "holdout": hp, "kind": "exact" if hm == tm else f"dhash={dist}"})
+    return pairs
+
+
+def audit_dataset(input_path: str | Path, holdouts: list[str | Path] | None = None) -> dict[str, Any]:
+    """Audit YOLO dir or zip strictly against 0 易燃物 / 1 不易燃物 rules.
+
+    ``holdouts``: locked test sets (e.g. Group A / Group B images); any training
+    image identical or near-identical to a holdout image is reported as leakage.
+    """
     src = Path(input_path).expanduser().resolve()
     if not src.exists(): raise FileNotFoundError(f"Dataset not found: {src}")
     with tempfile.TemporaryDirectory(prefix="sentinel_audit_") as tmp:
@@ -155,7 +186,15 @@ def audit_dataset(input_path: str | Path) -> dict[str, Any]:
     if tot and empty == 0: warns.append("Zero empty-corridor negatives (Ultralytics guidance 0-10%)")
     elif emp_r > 0.20: warns.append(f"High empty-image ratio ({empty}/{tot} > 20%)")
     if imb is None or imb > 2.5: warns.append(f"Class imbalance between 0 ({c0}) and 1 ({c1})")
+    ho_pairs: list[dict[str, Any]] = []
+    for ho in holdouts or []:
+        found = holdout_leaks(src, ho)
+        for pr in found: pr["holdout_set"] = str(ho)
+        ho_pairs.extend(found)
+    if ho_pairs: warns.append(f"HOLDOUT LEAKAGE: {len(ho_pairs)} training/test image pairs identical or near-identical")
     return {
+        "holdout_sets": [str(h) for h in holdouts or []], "holdout_leaks": len(ho_pairs),
+        "holdout_leak_pairs": ho_pairs[:50],
         "input": str(src), "total_images": tot, "unreadable_images": unreadable, "splits": dict(split_cnt),
         "class_0_boxes": c0, "class_1_boxes": c1, "imbalance_ratio": imb, "empty_images": empty,
         "empty_ratio": emp_r, "low_res_images": low_res, "portrait_images": portrait, "portrait_ratio": port_r,
@@ -165,17 +204,21 @@ def audit_dataset(input_path: str | Path) -> dict[str, Any]:
     }
 
 
-def remap_roboflow_dataset(src_yaml_or_dir: str | Path, out_dir: str | Path) -> dict[str, int]:
-    """Remap Roboflow/YOLO dataset strictly into 0 (0易燃物) and 1 (1不易燃物), dropping others."""
+def remap_roboflow_dataset(src_yaml_or_dir: str | Path, out_dir: str | Path, prefix: str | None = None) -> dict[str, int]:
+    """Remap a Roboflow/YOLO dataset into 0 (flammable) / 1 (non_flammable), dropping others.
+
+    Output files are prefixed with ``prefix`` (default: source folder name) so
+    several sources can be merged into one directory without overwriting.
+    """
     src = Path(src_yaml_or_dir).expanduser().resolve()
-    yp = src if src.is_file() else next((p for p in (src / "data.yaml", src / "dataset.yaml") if p.is_file()), None)
-    if yp is None: raise FileNotFoundError(f"No data.yaml found at {src}")
+    yp = _find_yaml(src)
     root, out = yp.parent, Path(out_dir).expanduser().resolve()
+    tag = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (prefix or root.name)) or "src"
     id_map = {cid: _map_class_name(nm) for cid, nm in _parse_yaml_names(yp).items()}
     cnt = {"images": 0, "kept_0": 0, "kept_1": 0, "dropped_boxes": 0}
     for ip in sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in IMG_EXTS):
         sp = "train" if _detect_split(ip, root) == "all" else _detect_split(ip, root)
-        di, dl = out / "images" / sp / ip.name, out / "labels" / sp / f"{ip.stem}.txt"
+        di, dl = out / "images" / sp / f"{tag}__{ip.name}", out / "labels" / sp / f"{tag}__{ip.stem}.txt"
         di.parent.mkdir(parents=True, exist_ok=True)
         dl.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ip, di)
@@ -190,8 +233,8 @@ def remap_roboflow_dataset(src_yaml_or_dir: str | Path, out_dir: str | Path) -> 
                 kept.append(" ".join([str(m), *parts[1:5]]))
                 cnt["kept_0" if m == 0 else "kept_1"] += 1
         dl.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
-    (out / "classes.txt").write_text("0易燃物\n1不易燃物\n", encoding="utf-8")
-    (out / "data.yaml").write_text(f"path: {out.as_posix()}\ntrain: images/train\nval: images/val\nnames:\n  0: 0易燃物\n  1: 1不易燃物\n", encoding="utf-8")
+    (out / "classes.txt").write_text("flammable\nnon_flammable\n", encoding="utf-8")
+    (out / "data.yaml").write_text(f"path: {out.as_posix()}\ntrain: images/train\nval: images/val\nnames:\n  0: flammable\n  1: non_flammable\n", encoding="utf-8")
     return cnt
 
 
@@ -201,18 +244,33 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--remap-roboflow", help="Roboflow data.yaml or dir to remap into 0/1")
     ap.add_argument("--out", help="Output dir for --remap-roboflow")
     ap.add_argument("--json", dest="json_out", help="Optional JSON report path")
+    ap.add_argument("--holdout", action="append", default=[], help="Locked test set dir/zip (Group A / B); repeatable. Any overlap with --input fails the audit.")
+    ap.add_argument("--confirm-mapping", action="store_true", help="Actually write the remapped dataset (without it only the mapping table is printed)")
+    ap.add_argument("--prefix", help="Filename prefix for remapped files (default: source folder name)")
     args = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        try: stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError): pass
     if args.remap_roboflow:
         if not args.out: ap.error("--remap-roboflow requires --out")
-        c = remap_roboflow_dataset(args.remap_roboflow, args.out)
+        print("Class mapping (source -> target):")
+        for cid, nm, _tgt, why in mapping_table(args.remap_roboflow):
+            print(f"  {cid:>3}  {nm:<30} -> {why}")
+        if not args.confirm_mapping:
+            print("Review the table above, then re-run with --confirm-mapping to write files. Spot-check 30 images afterwards.")
+            return 2
+        c = remap_roboflow_dataset(args.remap_roboflow, args.out, prefix=args.prefix)
         print(f"[remap] images={c['images']} class0={c['kept_0']} class1={c['kept_1']} dropped={c['dropped_boxes']} -> {args.out}")
         if not args.input: return 0
     if not args.input: ap.error("Provide --input or --remap-roboflow")
-    rep = audit_dataset(args.input)
+    rep = audit_dataset(args.input, holdouts=args.holdout)
     print(f"Audit {rep['input']}: imgs={rep['total_images']} c0={rep['class_0_boxes']} c1={rep['class_1_boxes']} empty={rep['empty_images']} low_res={rep['low_res_images']} leaks={rep['exact_cross_split_leaks']}/{rep['near_cross_split_leaks']}")
+    if args.holdout:
+        print(f"Holdout leakage vs {len(args.holdout)} test set(s): {rep['holdout_leaks']} pair(s)")
+        for pr in rep["holdout_leak_pairs"][:20]: print(f"  LEAK {pr['train']}  <->  {pr['holdout']}  ({pr['kind']})")
     print("Warnings: " + ("; ".join(rep["warnings"]) if rep["warnings"] else "NONE (PASS)"))
     if args.json_out: Path(args.json_out).write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
-    return 0 if not rep["illegal_classes"] and rep["malformed_label_count"] == 0 else 1
+    return 0 if not rep["illegal_classes"] and rep["malformed_label_count"] == 0 and rep["holdout_leaks"] == 0 else 1
 
 
 if __name__ == "__main__":

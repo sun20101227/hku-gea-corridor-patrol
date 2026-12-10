@@ -104,6 +104,16 @@ class Settings:
 
     # Simulation override (graceful automatic fallback also applies when HW missing)
     force_sim: bool = False
+    # With a real camera, a missing / unloadable YOLO model is a startup error
+    # unless this is set (then the UI shows a red "detector disabled" banner).
+    allow_no_model: bool = False
+
+    # Patrol rounds: a spot's round counter only advances when the gimbal left
+    # the spot and came back at least this many seconds after the last count.
+    round_min_interval_sec: float = 30.0
+    # Exit obstruction: any object (any class) covering at least this % of an
+    # exit spot's safety polygon on two real revisits raises an alert.
+    obstruction_min_pct: float = 15.0
 
     # Persistent storage root (`data/refs`, `data/alerts`, `data/negatives`, `data/logs`)
     data_dir: Path = field(default_factory=_default_data_dir)
@@ -217,6 +227,15 @@ class Settings:
             people_model_path=env.get("SENTINEL_PEOPLE_MODEL", cls.people_model_path),
             yolo_imgsz=_parse_optional_int(imgsz_raw, cls.yolo_imgsz),
             force_sim=_parse_bool(env.get("SENTINEL_FORCE_SIM"), cls.force_sim),
+            allow_no_model=_parse_bool(env.get("SENTINEL_ALLOW_NO_MODEL"), cls.allow_no_model),
+            round_min_interval_sec=max(
+                0.0,
+                _parse_float(env.get("SENTINEL_ROUND_MIN_INTERVAL_SEC"), cls.round_min_interval_sec),
+            ),
+            obstruction_min_pct=max(
+                0.0,
+                _parse_float(env.get("SENTINEL_OBSTRUCTION_MIN_PCT"), cls.obstruction_min_pct),
+            ),
             data_dir=(
                 _resolve_project_path(data_dir_raw, PROJECT_ROOT)
                 if data_dir_raw

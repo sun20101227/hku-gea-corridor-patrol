@@ -28,6 +28,7 @@ import cv2
 import numpy as np
 
 from .baseline_diff import AnalysisResult, Detection, bbox_to_pixels, normalize_bbox
+from .taxonomy import classify_label, unmapped_model_classes
 
 if TYPE_CHECKING:
     from backend.hardware.camera_capture import BaseCamera
@@ -52,7 +53,7 @@ def resolve_yolo_imgsz(imgsz: int | None = None, machine: str | None = None) -> 
 # Apple HIG inspired semantic palette (OpenCV BGR tuples)
 _COL_GREEN = (89, 199, 52)       # #34C759 — CLEAR
 _COL_ORANGE = (0, 149, 255)      # #FF9500 — CHECKING / P2_OBSTACLE / bicycle
-_COL_RED = (48, 59, 255)         # #FF3B30 — P1_EBIKE / high-priority alert
+_COL_RED = (48, 59, 255)         # #FF3B30 — P1_FLAMMABLE / high-priority alert
 _COL_INDIGO = (214, 86, 88)      # #5856D6 — UNREADABLE / MISALIGNED
 _COL_BLUE = (227, 113, 0)        # #0071E3 — NO_REF / brand accent
 _COL_SKY = (255, 132, 10)        # #0A84FF — person bounding box
@@ -63,118 +64,12 @@ _COL_HAIRLINE = (78, 76, 74)     # subtle 1px specular border
 
 
 def _classify_label(raw_label: str) -> tuple[str, str]:
-    """Map arbitrary YOLO / simulator class names to canonical ``(category, label)``.
+    """Map a YOLO / simulator class name to canonical ``(category, label)``.
 
-    Supports:
-      - V3 strict 2-class flammable patrol model:
-        ``0`` = ``flammable`` / ``易燃物`` -> ``("flammable", "Flammable")``,
-        ``1`` = ``non_flammable`` / ``不易燃物`` -> ``("non_flammable", "Non-Flammable")``
-      - Official HKU GEA Workshop Part 3 helmet ``best.pt`` classes:
-        ``head`` / ``no_helmet`` -> ``("person", "NO HELMET")``,
-        ``helmet`` -> ``("person", "HELMET DETECTED")``
-      - Legacy corridor classes (``ebike``, ``bicycle``, ``person``).
+    Delegates to the explicit dictionary in :mod:`backend.vision.taxonomy`
+    (no substring matching); unlisted names return ``("unknown", name)``.
     """
-    low = str(raw_label).strip().lower()
-    normalized = low.replace("-", "_").replace(" ", "_")
-
-    # 1. Official HKU workshop Part 3 helmet model classes (check negative-helmet BEFORE helmet!)
-    if normalized in (
-        "head",
-        "no_helmet",
-        "nohelmet",
-        "without_helmet",
-        "unhelmeted",
-        "barehead",
-        "bare_head",
-    ) or any(
-        tok in normalized
-        for tok in (
-            "no_helmet",
-            "nohelmet",
-            "without_helmet",
-            "bare_head",
-            "barehead",
-            "未戴头盔",
-            "无头盔",
-        )
-    ):
-        return ("person", "NO HELMET")
-
-    if any(
-        tok in normalized
-        for tok in (
-            "helmet",
-            "hardhat",
-            "hard_hat",
-            "头盔",
-            "安全帽",
-        )
-    ):
-        return ("person", "HELMET DETECTED")
-
-    # 2. V3 2-class flammable patrol ontology (check non_flammable BEFORE flammable!)
-    if any(
-        tok in normalized
-        for tok in (
-            "non_flammable",
-            "nonflammable",
-            "not_flammable",
-            "non_combustible",
-            "incombustible",
-            "不易燃物",
-            "不易燃",
-            "不燃物",
-            "不可燃",
-            "metal_chair",
-            "metal_cart",
-            "iron_ladder",
-            "wheelchair",
-        )
-    ):
-        return ("non_flammable", "Non-Flammable")
-
-    if any(
-        tok in normalized
-        for tok in (
-            "flammable",
-            "combustible",
-            "易燃物",
-            "易燃",
-            "可燃物",
-            "cardboard_box",
-            "cardboard_boxes",
-            "cardboard",
-            "carton",
-            "trashbag",
-            "trash_bag",
-            "styrofoam",
-            "mattress",
-            "wood_plank",
-        )
-    ):
-        return ("flammable", "Flammable")
-
-    # 3. Legacy corridor / COCO classes
-    if any(
-        tok in normalized
-        for tok in (
-            "ebike",
-            "e_bike",
-            "electric",
-            "scooter",
-            "moped",
-            "motorcycle",
-            "motorbike",
-            "diandongche",
-            "电动车",
-        )
-    ):
-        return ("ebike", "E-bike")
-    if any(tok in normalized for tok in ("bicycle", "bike", "cycle", "自行车")):
-        return ("bicycle", "Bicycle")
-    if any(tok in normalized for tok in ("person", "pedestrian", "human", "people", "人")):
-        return ("person", "Person")
-    return ("unknown", raw_label.strip() or "Unknown")
+    return classify_label(raw_label)
 
 
 def _box_iou(
@@ -227,14 +122,19 @@ def _resolve_existing_weight(raw_path: str | None) -> Path | None:
     if not raw_path:
         return None
     candidate = Path(raw_path).expanduser()
-    if candidate.is_file():
-        return candidate.resolve()
-
     project_root = Path(__file__).resolve().parents[2]
-    for rel in (project_root / candidate, project_root / "models" / candidate):
-        if rel.is_file():
+    for rel in (candidate, project_root / candidate, project_root / "models" / candidate):
+        if rel.is_file() or _is_ncnn_model_dir(rel):
             return rel.resolve()
     return None
+
+
+def _is_ncnn_model_dir(path: Path) -> bool:
+    """Ultralytics NCNN exports are directories (``best_ncnn_model/``) holding ``model.ncnn.param``."""
+    try:
+        return path.is_dir() and (path / "model.ncnn.param").is_file()
+    except OSError:
+        return False
 
 
 def _ascii_safe(text: str) -> str:
@@ -314,6 +214,20 @@ class UltralyticsYoloDetector(BaseYoloDetector):
         self._ebike_model_path = str(ebike_file) if ebike_file is not None else None
         self._people_model_path = str(people_file) if people_file is not None else None
 
+        names = getattr(self._ebike_model, "names", None) if self._ebike_model is not None else None
+        self.class_names: list[str] = (
+            [str(v) for v in names.values()] if isinstance(names, dict)
+            else [str(v) for v in names] if isinstance(names, (list, tuple)) else []
+        )
+        unmapped = unmapped_model_classes(names) if names is not None else []
+        if unmapped:
+            raise ValueError(
+                f"Model {self._ebike_model_path} has class names the backend does not recognise: "
+                f"{unmapped}. Every detection of these classes would silently become 'unknown'. "
+                "Rename the classes to 'flammable' (id 0) and 'non_flammable' (id 1) and retrain, "
+                "or add them explicitly to backend/vision/taxonomy.py."
+            )
+
         logger.info(
             "UltralyticsYoloDetector initialized (ebike=%s, people=%s, imgsz=%d)",
             self._ebike_model_path,
@@ -328,6 +242,19 @@ class UltralyticsYoloDetector(BaseYoloDetector):
     @property
     def is_simulated(self) -> bool:
         return False
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "kind": "ultralytics",
+            "simulated": False,
+            "model_path": self._ebike_model_path,
+            "main_model_loaded": self._ebike_model is not None,
+            "people_model_path": self._people_model_path,
+            "people_masking": self._people_model is not None,
+            "class_names": list(self.class_names),
+            "imgsz": self.imgsz,
+            "fallback_reason": None,
+        }
 
     def detect(self, frame_bgr: np.ndarray, conf: float = 0.40) -> list[Detection]:
         if frame_bgr is None or frame_bgr.size == 0:
@@ -437,6 +364,8 @@ class MockYoloDetector(BaseYoloDetector):
         self._rng = random.Random(seed)
         requested_imgsz = imgsz if imgsz is not None else yolo_imgsz
         self.imgsz = resolve_yolo_imgsz(requested_imgsz)
+        # Why the real detector is not running (None when simulation was requested on purpose).
+        self.fallback_reason: str | None = None
 
     @property
     def yolo_imgsz(self) -> int:
@@ -445,6 +374,21 @@ class MockYoloDetector(BaseYoloDetector):
     @property
     def is_simulated(self) -> bool:
         return True
+
+    def status(self) -> dict[str, Any]:
+        cam_sim = bool(getattr(self._camera, "is_simulated", True)) if self._camera is not None else True
+        return {
+            "kind": "mock",
+            "simulated": True,
+            "model_path": None,
+            "main_model_loaded": False,
+            "people_model_path": None,
+            # Simulator boxes already carry "person"; on a real camera nobody is masked.
+            "people_masking": cam_sim,
+            "class_names": [],
+            "imgsz": self.imgsz,
+            "fallback_reason": self.fallback_reason,
+        }
 
     def set_camera(self, camera: BaseCamera | None) -> None:
         """Attach or swap the camera providing ground-truth boxes."""
@@ -539,12 +483,15 @@ def create_detector(
     force_sim: bool = False,
     imgsz: int | None = None,
     yolo_imgsz: int | None = None,
+    strict: bool = False,
 ) -> BaseYoloDetector:
-    """Create production ``UltralyticsYoloDetector`` or fall back cleanly to ``MockYoloDetector``.
+    """Create production ``UltralyticsYoloDetector`` or fall back to ``MockYoloDetector``.
 
-    Automatically selects ``MockYoloDetector`` whenever ``force_sim=True``,
-    when paired with a simulated camera (ensuring 100% coherence with procedural
-    corridor objects), or when ``ultralytics`` / model weights are unavailable.
+    ``MockYoloDetector`` is used on purpose when ``force_sim=True`` or the camera
+    is simulated. Otherwise a missing ``ultralytics`` install, missing ``best.pt``
+    or unrecognised class names is an error when ``strict=True`` (real camera
+    without ``--allow-no-model``); with ``strict=False`` it falls back to the mock
+    detector and records ``fallback_reason`` so the UI can show it.
     Defaults ``imgsz`` to ``416`` on ARM/Raspberry Pi 5 and ``640`` on x86.
     """
     eff_imgsz = resolve_yolo_imgsz(imgsz if imgsz is not None else yolo_imgsz)
@@ -554,16 +501,46 @@ def create_detector(
         return MockYoloDetector(camera=camera, imgsz=eff_imgsz)
 
     try:
-        return UltralyticsYoloDetector(
+        detector = UltralyticsYoloDetector(
             ebike_model_path=ebike_model_path,
             people_model_path=people_model_path,
             imgsz=eff_imgsz,
         )
+        if detector.status()["main_model_loaded"] is False:
+            raise FileNotFoundError(
+                f"Main model {ebike_model_path!r} not found (only the people model loaded); "
+                "flammable / non_flammable objects would never be detected."
+            )
+        return detector
     except Exception as exc:
-        logger.warning(
-            "Falling back to MockYoloDetector (Ultralytics unavailable: %s).", exc
-        )
-        return MockYoloDetector(camera=camera, imgsz=eff_imgsz)
+        reason = f"{type(exc).__name__}: {exc}"
+        if strict:
+            raise RuntimeError(
+                "Real camera detected but the YOLO model could not be loaded "
+                f"({reason}). Fix the model (see docs/DATASET_GUIDE.md) or start with "
+                "--allow-no-model to run with the detector disabled."
+            ) from exc
+        logger.error("YOLO detector DISABLED, using empty mock detector: %s", reason)
+        mock = MockYoloDetector(camera=camera, imgsz=eff_imgsz)
+        mock.fallback_reason = reason
+        return mock
+
+
+def detector_status(detector: Any) -> dict[str, Any]:
+    """Uniform JSON-safe description of the active detector for ``/api/status``."""
+    fn = getattr(detector, "status", None)
+    if callable(fn):
+        try:
+            return dict(fn())
+        except Exception as exc:  # pragma: no cover - defensive
+            return {"kind": "error", "simulated": True, "fallback_reason": str(exc)}
+    return {
+        "kind": type(detector).__name__,
+        "simulated": bool(getattr(detector, "is_simulated", True)),
+        "main_model_loaded": not bool(getattr(detector, "is_simulated", True)),
+        "people_masking": False,
+        "fallback_reason": None,
+    }
 
 
 # =============================================================================
@@ -581,7 +558,7 @@ def _state_palette(result: AnalysisResult | None) -> tuple[tuple[int, int, int],
     primary = _ascii_safe(result.primary_label) or state
 
     if state == "BLOCKED":
-        if priority == "P1_EBIKE":
+        if priority == "P1_FLAMMABLE":
             return (_COL_RED, "P1 E-BIKE", f"BLOCKED - {primary.upper()}")
         return (_COL_ORANGE, "P2 OBSTACLE", f"BLOCKED - {primary.upper()}")
     if state == "CHECKING":
@@ -922,8 +899,8 @@ def render_overlay(
             heat[:, :, 1] += glow * 155.0
             heat[:, :, 2] += glow * 255.0
 
-            # Vivid core (crimson for P1_EBIKE, bright amber-coral otherwise)
-            core_col = (52.0, 58.0, 255.0) if result.priority == "P1_EBIKE" else (24.0, 140.0, 255.0)
+            # Vivid core (crimson for P1_FLAMMABLE, bright amber-coral otherwise)
+            core_col = (52.0, 58.0, 255.0) if result.priority == "P1_FLAMMABLE" else (24.0, 140.0, 255.0)
             for c_idx in range(3):
                 heat[:, :, c_idx] = heat[:, :, c_idx] * (1.0 - 0.65 * core) + core * core_col[c_idx]
 
@@ -993,6 +970,7 @@ __all__ = [
     "MockYoloDetector",
     "UltralyticsYoloDetector",
     "create_detector",
+    "detector_status",
     "default_yolo_imgsz",
     "render_overlay",
     "resolve_yolo_imgsz",

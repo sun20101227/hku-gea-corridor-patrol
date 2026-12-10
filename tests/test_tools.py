@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -116,10 +117,48 @@ class TestDatasetAuditTool(unittest.TestCase):
 
             counts = remap_roboflow_dataset(src, out)
             self.assertEqual(counts, {"images": 1, "kept_0": 1, "kept_1": 2, "dropped_boxes": 2})
-            remapped = (out / "labels/train/s1.txt").read_text(encoding="utf-8").splitlines()
+            remapped = (out / "labels/train/rf_src__s1.txt").read_text(encoding="utf-8").splitlines()
             self.assertEqual([ln.split()[0] for ln in remapped], ["0", "1", "1"])
-            self.assertIn("0易燃物", (out / "data.yaml").read_text(encoding="utf-8"))
-            self.assertIn("1不易燃物", (out / "data.yaml").read_text(encoding="utf-8"))
+            self.assertTrue((out / "images/train/rf_src__s1.jpg").is_file())
+            yaml_text = (out / "data.yaml").read_text(encoding="utf-8")
+            self.assertIn("0: flammable", yaml_text)
+            self.assertIn("1: non_flammable", yaml_text)
+
+            # CLI without --confirm-mapping only prints the table and writes nothing
+            out2 = root / "rf_out2"
+            self.assertEqual(audit_main(["--remap-roboflow", str(src), "--out", str(out2)]), 2)
+            self.assertFalse(out2.exists())
+
+    def test_real_corridor_labels_follow_explicit_taxonomy(self) -> None:
+        # Gate 3 P0-7: fixtures are never clutter; no substring false hits.
+        for raw in ("fire_hose_box", "hydrant_box", "electrical_box", "mailbox", "gas_meter",
+                    "fire_extinguisher", "door", "exit_sign", "person", "wallpaper", "chair",
+                    "candle", "unknown_thing"):
+            self.assertIsNone(_map_class_name(raw), msg=raw)
+        for raw in ("steel_box", "metal_box", "metal_cabinet", "toolbox", "metal_shoe_rack",
+                    "bicycle", "glass_bottle", "flower_pot"):
+            self.assertEqual(_map_class_name(raw), 1, msg=raw)
+        for raw in ("cardboard_box", "paper", "plastic_bag", "sofa", "stroller", "luggage",
+                    "mattress", "wooden_cabinet", "fridge", "washing_machine", "ebike"):
+            self.assertEqual(_map_class_name(raw), 0, msg=raw)
+
+    def test_holdout_leakage_between_training_set_and_group_a(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            train, group_a = root / "train_set", root / "group_a"
+            train.mkdir(); group_a.mkdir()
+            for i in range(3):
+                cv2.imwrite(str(train / f"t{i}.jpg"), _make_scene(100 + i, 640, 480))
+            for i in range(2):
+                cv2.imwrite(str(group_a / f"a{i}.jpg"), _make_scene(200 + i, 640, 480))
+            clean = audit_dataset(train, holdouts=[group_a])
+            self.assertEqual(clean["holdout_leaks"], 0)
+            # Copy one Group A photo into the training set -> must be caught and fail the CLI
+            shutil.copy2(group_a / "a1.jpg", train / "copied.jpg")
+            leaky = audit_dataset(train, holdouts=[group_a])
+            self.assertGreaterEqual(leaky["holdout_leaks"], 1)
+            self.assertTrue(any(p["train"] == "copied.jpg" and p["kind"] == "exact" for p in leaky["holdout_leak_pairs"]))
+            self.assertEqual(audit_main(["--input", str(train), "--holdout", str(group_a)]), 1)
 
     def test_p0_1_compound_flammable_vs_non_flammable_mapping(self) -> None:
         # P0-1 regression: flammable compounds containing bike/can/bottle/cart MUST map to 0!
