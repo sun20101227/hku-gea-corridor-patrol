@@ -1876,3 +1876,50 @@ class TestLiveStaticGate(unittest.TestCase):
         eng._live_scene_unchanged(frame)
         eng._live_gate_at -= eng.LIVE_STATIC_REFRESH_SEC + 0.1
         self.assertFalse(eng._live_scene_unchanged(frame))
+
+
+class TestGimbalMissingRefusesMotion(unittest.TestCase):
+    """Real camera + simulated gimbal: motion must be refused, not silently faked."""
+
+    def _engine(self):
+        from types import SimpleNamespace
+
+        from backend.core.patrol_engine import PatrolEngine
+
+        eng = PatrolEngine.__new__(PatrolEngine)
+        eng._cached_pose = SimpleNamespace(simulated=True)
+        eng.camera = SimpleNamespace(is_simulated=False)
+        eng.gimbal = SimpleNamespace(is_simulated=True)
+        return eng
+
+    def test_motion_refused_with_real_camera_and_sim_gimbal(self):
+        from backend.core.patrol_engine import GimbalUnavailableError
+
+        eng = self._engine()
+        self.assertIsNotNone(eng.gimbal_unavailable_reason())
+        with self.assertRaises(GimbalUnavailableError):
+            eng.set_patrol_running(True)
+        with self.assertRaises(GimbalUnavailableError):
+            eng.goto_preset("A")
+        with self.assertRaises(GimbalUnavailableError):
+            eng._manual_gimbal_command(lambda: None)
+
+    def test_full_simulation_still_moves(self):
+        eng = self._engine()
+        eng.camera.is_simulated = True
+        self.assertIsNone(eng.gimbal_unavailable_reason())
+
+    def test_api_returns_409_with_code(self):
+        import tempfile
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        app = create_app(settings=Settings(data_dir=Path(tmp.name) / "data", force_sim=True))
+        with TestClient(app) as c:
+            _login_admin(app, c)
+            eng = app.state.engine
+            eng.gimbal_unavailable_reason = lambda: "Gimbal not connected"
+            r = c.post("/api/patrol/toggle", json={"running": True})
+            self.assertEqual(r.status_code, 409, r.text)
+            self.assertEqual(r.json()["code"], "gimbal_unavailable")
+            self.assertEqual(c.get("/api/status").json()["gimbal_unavailable"], "Gimbal not connected")

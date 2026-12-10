@@ -77,6 +77,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+class GimbalUnavailableError(RuntimeError):
+    """Motion refused: the real camera is not paired with a real gimbal."""
+
+
 VALID_MODES: frozenset[str] = frozenset({"patrol", "track", "manual"})
 VALID_OVERLAYS: frozenset[str] = frozenset({"hud", "diff", "raw"})
 VALID_RECOGNITION_MODES: frozenset[str] = frozenset({"auto", "orb", "aruco"})
@@ -1933,6 +1938,7 @@ class PatrolEngine:
             and not bool(detector_info.get("simulated", True))
         )
         connection = "live_hardware" if all_real else "backend_sim"
+        gimbal_reason = self.gimbal_unavailable_reason()
 
         with self._lock:
             # Each item gains persistence (transient / lingering / long-term), its
@@ -1941,6 +1947,7 @@ class PatrolEngine:
             overdue_alert = any(it["overdue"] and it["danger_level"] >= 3 for it in queue)
             return {
                 "connection": connection,
+                "gimbal_unavailable": gimbal_reason,
                 "detector": detector_info,
                 "mode": self._mode,
                 "patrol_running": bool(self._patrol_running),
@@ -2212,7 +2219,28 @@ class PatrolEngine:
         self._notify_listeners()
         return {"ok": True, "mode": cleaned}
 
+    def gimbal_unavailable_reason(self) -> str | None:
+        """Why motion is refused: a real camera paired with the simulated gimbal.
+
+        Without the servo board the backend falls back to a simulated gimbal. Moving
+        it would scan, patrol and recheck directions the real camera never looked
+        at (bogus hotspots, items wrongly "removed"), so motion is refused instead.
+        A fully simulated rig (demo) still moves.
+        """
+        pose = self._cached_pose
+        sim_gimbal = bool(pose.simulated) if pose is not None else bool(getattr(self.gimbal, "is_simulated", False))
+        if sim_gimbal and not self.camera.is_simulated:
+            return "Gimbal not connected (servo board missing): motion, patrol, scan and recheck are paused."
+        return None
+
+    def _require_gimbal(self) -> None:
+        reason = self.gimbal_unavailable_reason()
+        if reason:
+            raise GimbalUnavailableError(reason)
+
     def set_patrol_running(self, running: bool) -> dict[str, Any]:
+        if running:
+            self._require_gimbal()
         self._interrupt_scan("manual" if not running else "patrol")
         flag = bool(running) and self._is_torque_enabled()
         now = time.monotonic()
@@ -2227,6 +2255,7 @@ class PatrolEngine:
 
     def goto_preset(self, spot_id: str) -> dict[str, Any]:
         """Aim gimbal to `spot_id` and pause auto-patrol (Smart Manual Takeover)."""
+        self._require_gimbal()
         self._last_manual_at = time.monotonic()
         self._interrupt_scan("manual")
         preset = self.storage.get_preset(spot_id)
@@ -2407,7 +2436,7 @@ class PatrolEngine:
 
     def _recheck_candidate(self) -> tuple[PresetSpot, list[TrackedHazard]] | None:
         after = self._recheck_after_sec
-        if after <= 0:
+        if after <= 0 or self.gimbal_unavailable_reason():
             return None
         now = time.monotonic()
         with self._lock:
@@ -2541,6 +2570,7 @@ class PatrolEngine:
         """Sweep the gimbal over its whole range and add spots where flammables pile up."""
         if self._scan_thread is not None and self._scan_thread.is_alive():
             raise RuntimeError("A scan is already running.")
+        self._require_gimbal()
         if not self._is_torque_enabled():
             raise RuntimeError("Gimbal torque is off (freewheel): enable torque before scanning.")
         if self.detector is None:
@@ -2795,6 +2825,7 @@ class PatrolEngine:
 
     def _manual_gimbal_command(self, fn: Callable[[], ServoPose]) -> dict[str, Any]:
         """Execute manual gimbal command with Smart Manual Takeover & settle window."""
+        self._require_gimbal()
         self._last_manual_at = time.monotonic()
         self._interrupt_scan("manual")
         with self._motion_lock:

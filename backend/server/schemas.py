@@ -269,6 +269,8 @@ class SentinelState(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     connection: ConnectionStatus
+    # Set when the real camera has no real gimbal: motion is refused, with this reason.
+    gimbal_unavailable: str | None = None
     mode: SystemMode
     patrol_running: bool
     active_spot_id: str

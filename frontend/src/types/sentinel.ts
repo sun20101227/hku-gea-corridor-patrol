@@ -378,6 +378,8 @@ export interface AreaScanStatus {
 
 export interface SentinelState {
   connection: ConnectionMode;
+  /** Set when the real camera has no real gimbal: motion is refused (reason, English). */
+  gimbal_unavailable?: string | null;
   detector?: DetectorStatus;
   live_detection?: LiveDetectionStatus;
   /** 360° area scan progress / result. */

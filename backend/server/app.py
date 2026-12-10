@@ -574,6 +574,13 @@ def create_app(
     )
     fastapi_app.state.settings = cfg
 
+    from backend.core.patrol_engine import GimbalUnavailableError
+
+    @fastapi_app.exception_handler(GimbalUnavailableError)
+    async def _gimbal_unavailable(_request: Request, exc: GimbalUnavailableError) -> JSONResponse:
+        # 409: the request is fine, the rig is not (servo board missing).
+        return JSONResponse(status_code=409, content={"ok": False, "detail": str(exc), "code": "gimbal_unavailable"})
+
     # CORS: allow Vite dev server (localhost:5173) and LAN demo clients
     fastapi_app.add_middleware(
         CORSMiddleware,

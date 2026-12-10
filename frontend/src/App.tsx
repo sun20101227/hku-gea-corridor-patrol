@@ -408,10 +408,11 @@ export function App() {
   );
 
   const hasDetectorBanner = Boolean(
-    data.detector &&
-      data.connection !== 'standalone_demo' &&
-      (data.detector.fallback_reason ||
-        (data.detector.kind === 'ultralytics' && data.detector.people_masking === false))
+    data.gimbal_unavailable ||
+      (data.detector &&
+        data.connection !== 'standalone_demo' &&
+        (data.detector.fallback_reason ||
+          (data.detector.kind === 'ultralytics' && data.detector.people_masking === false)))
   );
 
   // Sync document title to active locale (Section 2 monster maker brand)

@@ -366,6 +366,13 @@ export function localizeBackendError(
       : 'Admin sign-in is required for this control';
   }
 
+  // Real camera without a real gimbal (servo board missing): motion refused
+  if (code === 'gimbal_unavailable' || lower.includes('gimbal not connected')) {
+    return locale === 'zh'
+      ? '云台未连接（舵机驱动板没有接上）：转动、巡查、扫描和复查都已暂停，实时识别照常'
+      : 'Gimbal not connected (servo board missing): motion, patrol, scan and recheck are paused; live detection continues';
+  }
+
   // Local-only EEPROM safety gate
   if (code === 'local_only' || (status === 403 && lower.includes('calibration'))) {
     return locale === 'zh'
