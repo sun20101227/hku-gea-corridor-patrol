@@ -192,7 +192,7 @@ export const TopBar = memo(function TopBar({
             <h1 className="truncate text-[15px] font-semibold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
               {t('楼道易燃物巡检', 'Corridor Flammable Patrol')}
             </h1>
-            <span className="squircle-xs hidden shrink-0 border border-[var(--border-subtle)] bg-[var(--surface-card)]/60 px-2 py-0.5 text-[10.5px] font-medium tracking-[0.01em] text-[var(--text-secondary)] shadow-[inset_0_1px_0.5px_var(--glass-rim-top)] xl:inline-flex">
+            <span className="hidden shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)]/60 px-2.5 py-0.5 text-[10.5px] font-medium tracking-[0.01em] text-[var(--text-secondary)] shadow-[inset_0_1px_0.5px_var(--glass-rim-top)] xl:inline-flex">
               monster maker
             </span>
           </div>
@@ -355,14 +355,14 @@ export const TopBar = memo(function TopBar({
             <KitGlass kind="control" />
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute inset-[1px] z-[5] rounded-full transition-opacity duration-150"
+              className="pointer-events-none absolute inset-[1px] z-[5] rounded-full"
               style={{
                 backgroundColor: 'var(--action-primary-bg)',
                 opacity: projectorMode ? 1 : 0,
               }}
             />
             <span
-              className="relative z-10 inline-flex items-center justify-center gap-1.5 transition-colors duration-150 sm:px-2.5"
+              className="relative z-10 inline-flex items-center justify-center gap-1.5 sm:px-2.5"
               style={{
                 color: projectorMode ? 'var(--action-primary-fg)' : 'var(--text-primary)',
               }}

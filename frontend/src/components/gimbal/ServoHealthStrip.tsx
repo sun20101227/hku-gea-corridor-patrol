@@ -189,12 +189,12 @@ export function GimbalCollapsedHeader({
         </div>
       </button>
 
-      {/* Sibling (non-nested) Floating Liquid Glass Side-by-Side Live Aim Studio Trigger */}
+      {/* Sibling (non-nested) Floating Liquid Glass Side-by-Side Live Aim Studio Trigger (0 WebGL teardown) */}
       {onToggleSideAim && (
         <button
           type="button"
           aria-pressed={gimbalAimOpen}
-          data-glass={gimbalAimOpen ? 'tinted' : 'regular'}
+          data-glass="regular"
           data-glass-host=""
           onClick={onToggleSideAim}
           title={t(
@@ -207,13 +207,16 @@ export function GimbalCollapsedHeader({
               ? 'text-white'
               : 'text-[var(--text-primary)] hover:text-[var(--sem-brand-text)]',
           ].join(' ')}
-          style={
-            gimbalAimOpen
-              ? { backgroundColor: 'var(--sem-brand-solid)' }
-              : undefined
-          }
         >
-          <KitGlass kind={gimbalAimOpen ? 'accent' : 'control'} />
+          <KitGlass kind="control" />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-[1px] z-[5] rounded-full"
+            style={{
+              backgroundColor: 'var(--sem-brand-solid)',
+              opacity: gimbalAimOpen ? 1 : 0,
+            }}
+          />
           <span className="relative z-10 inline-flex items-center gap-1.5">
             <Crosshair className="h-3 w-3 shrink-0" strokeWidth={2.1} />
             <span>{t('同屏瞄准', 'Side Aim')}</span>

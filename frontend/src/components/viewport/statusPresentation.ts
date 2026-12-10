@@ -349,7 +349,7 @@ export function resolveStatusPresentation(
     };
   }
 
-  // 4. Detected 2-class objects (`0 易燃物` / `1 不易燃物`) — Pure verdict, zero score duplication
+  // 4. Detected 2-class objects (`易燃物` / `不易燃物`) — Pure verdict, zero score duplication
   if (
     v3State !== 'CLEAR' &&
     (v3State === 'DETECTED' || topItem || state === 'BLOCKED' || priority === 'P1_FLAMMABLE')
@@ -363,11 +363,11 @@ export function resolveStatusPresentation(
           headline:
             locale === 'zh'
               ? isExitObstruction
-                ? '1 不易燃物 · 堵通道'
-                : '1 不易燃物'
+                ? '不易燃物 · 堵通道'
+                : '不易燃物'
               : isExitObstruction
-                ? '1 Non-Flammable · Obstruction'
-                : '1 Non-Flammable',
+                ? 'Non-Flammable · Obstruction'
+                : 'Non-Flammable',
           subtitle:
             locale === 'zh' ? '低火险杂物 · 保持通道畅通' : 'Low fire risk · Keep passage clear',
           factors,
@@ -381,11 +381,11 @@ export function resolveStatusPresentation(
         headline:
           locale === 'zh'
             ? isExitObstruction
-              ? '0 易燃物 · 堵通道'
-              : '0 易燃物'
+              ? '易燃物 · 堵通道'
+              : '易燃物'
             : isExitObstruction
-              ? '0 Flammable · Obstruction'
-              : '0 Flammable',
+              ? 'Flammable · Obstruction'
+              : 'Flammable',
         subtitle:
           locale === 'zh'
             ? '高火险堆放 · 纳入优先清理顺序'

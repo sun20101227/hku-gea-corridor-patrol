@@ -614,7 +614,7 @@ function OpsAnalyticsInner({
       {
         value: 'flammable',
         label: t('易燃', 'Flam'),
-        title: t('仅看 0 易燃物', 'Filter 0 Flammable items'),
+        title: t('仅看 易燃物', 'Filter Flammable items'),
         badge: (
           <span
             className={
@@ -1239,7 +1239,7 @@ function OpsAnalyticsInner({
                     key: 'flammable',
                     dot: 'var(--sem-danger-solid)',
                     scoreColor: 'var(--sem-danger-text)',
-                    label: t('纸箱堆 · 0 易燃物', 'Cardboard · 0 Flammable'),
+                    label: t('纸箱堆 · 易燃物', 'Cardboard · Flammable'),
                     factor: '2.0',
                     score: demoBoxScore,
                     ratio: demoBoxScore / demoMaxScore,
@@ -1259,7 +1259,7 @@ function OpsAnalyticsInner({
                     key: 'non_flammable',
                     dot: 'var(--sem-info-solid)',
                     scoreColor: 'var(--sem-info-text)',
-                    label: t('同尺寸金属椅 · 1 不易燃物', 'Metal Chair · 1 Non-Flammable'),
+                    label: t('同尺寸金属椅 · 不易燃物', 'Metal Chair · Non-Flammable'),
                     factor: '0.2',
                     score: demoChairScore,
                     ratio: demoChairScore / demoMaxScore,

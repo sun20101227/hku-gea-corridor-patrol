@@ -309,8 +309,8 @@ export function localizeFallbackReason(
   }
   if (lower.includes('class') && (lower.includes('unrecogni') || lower.includes('mismatch') || lower.includes('invalid'))) {
     return locale === 'zh'
-      ? '模型类别名称与两类规范（0 易燃物 / 1 不易燃物）不匹配'
-      : 'Model class names do not match the 2-class taxonomy (0 Flammable / 1 Non-Flammable)';
+      ? '模型类别名称与两类规范（易燃物 / 不易燃物）不匹配'
+      : 'Model class names do not match the 2-class taxonomy (Flammable / Non-Flammable)';
   }
   if (lower.includes('permission')) {
     return locale === 'zh'

@@ -138,13 +138,13 @@ export const ViewportControlBar = memo(function ViewportControlBar({
             </button>
           )}
 
-          {/* Side-by-Side Live Gimbal Aim Studio Toggle (`Aim G`, collapsed by default) */}
+          {/* Side-by-Side Live Gimbal Aim Studio Toggle (`Aim G`, keeps KitGlass mounted — 0 WebGL teardown) */}
           {onToggleGimbalAim && (
             <button
               type="button"
               aria-pressed={gimbalAimOpen}
               onClick={onToggleGimbalAim}
-              data-glass={gimbalAimOpen ? 'tinted' : 'regular'}
+              data-glass="regular"
               data-glass-host=""
               title={
                 gimbalAimOpen
@@ -159,11 +159,20 @@ export const ViewportControlBar = memo(function ViewportControlBar({
               }
               className={`relative inline-flex h-8 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 text-[11.5px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] @[560px]:px-2.5 ${
                 gimbalAimOpen
-                  ? 'border-[var(--sem-brand-border)] bg-[var(--sem-brand-tint)] font-semibold text-[var(--sem-brand-text)]'
+                  ? 'border-[var(--sem-brand-border)] font-semibold text-[var(--sem-brand-text)]'
                   : 'border-[var(--border-subtle)] font-medium text-[var(--text-primary)]'
               }`}
             >
-              <KitGlass kind={gimbalAimOpen ? 'accent' : 'control'} />
+              <KitGlass kind="control" />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-[1px] z-[5] rounded-full"
+                style={{
+                  backgroundColor: 'var(--sem-brand-tint)',
+                  boxShadow: 'inset 0 0 0 1px var(--sem-brand-border)',
+                  opacity: gimbalAimOpen ? 1 : 0,
+                }}
+              />
               <span className="relative z-10 inline-flex items-center gap-1 @[560px]:gap-1.5">
                 <Compass
                   className="h-3.5 w-3.5 shrink-0 text-[var(--sem-brand-text)]"
@@ -177,20 +186,28 @@ export const ViewportControlBar = memo(function ViewportControlBar({
             </button>
           )}
 
-          {/* Primary Liquid Glass CTA (`Capture Ref R`) with Apple Pay-style SVG check-draw */}
+          {/* Primary Liquid Glass CTA (`Capture Ref R`, keeps KitGlass mounted — 0 WebGL teardown) */}
           <button
             type="button"
             disabled={capturingRef}
             onClick={onCaptureRefClick}
-            data-glass={capturedFeedback ? 'tinted' : 'regular'}
+            data-glass="regular"
             data-glass-host=""
             className={`relative inline-flex h-8 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 text-[12px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-65 @[560px]:px-3 ${
               capturedFeedback
-                ? 'border-[var(--sem-clear-solid)] bg-[var(--sem-clear-solid)] text-white'
+                ? 'border-[var(--sem-clear-solid)] text-white'
                 : 'border-[var(--border-strong)] text-[var(--text-primary)]'
             }`}
           >
-            <KitGlass kind={capturedFeedback ? 'accent' : 'control'} />
+            <KitGlass kind="control" />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-[1px] z-[5] rounded-full"
+              style={{
+                backgroundColor: 'var(--sem-clear-solid)',
+                opacity: capturedFeedback ? 1 : 0,
+              }}
+            />
             <span className="relative z-10 inline-flex items-center gap-1.5">
               <span className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center">
                 {capturingRef ? (

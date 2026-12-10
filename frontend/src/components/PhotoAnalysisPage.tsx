@@ -572,9 +572,9 @@ export function PhotoAnalysisPage() {
   const categoryName = useCallback(
     (c: PhotoCategory) =>
       c === 'flammable'
-        ? t('0 易燃物', '0 Flammable')
+        ? t('易燃物', 'Flammable')
         : c === 'non_flammable'
-          ? t('1 不易燃物', '1 Non-Flammable')
+          ? t('不易燃物', 'Non-Flammable')
           : t('认不出', 'Unknown'),
     [t]
   );
@@ -780,7 +780,7 @@ export function PhotoAnalysisPage() {
               <h1 className="truncate text-[15px] font-semibold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
                 {t('楼道易燃物巡检', 'Corridor Flammable Patrol')}
               </h1>
-              <span className="squircle-xs hidden shrink-0 border border-[var(--border-subtle)] bg-[var(--surface-card)]/60 px-2 py-0.5 text-[10.5px] font-medium tracking-[0.01em] text-[var(--text-secondary)] shadow-[inset_0_1px_0.5px_var(--glass-rim-top)] xl:inline-flex">
+              <span className="hidden shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)]/60 px-2.5 py-0.5 text-[10.5px] font-medium tracking-[0.01em] text-[var(--text-secondary)] shadow-[inset_0_1px_0.5px_var(--glass-rim-top)] xl:inline-flex">
                 monster maker
               </span>
             </div>
@@ -879,8 +879,8 @@ export function PhotoAnalysisPage() {
             </h2>
             <p className="text-[12px] text-[var(--text-secondary)]">
               {t(
-                '识别 0 易燃物 / 1 不易燃物并按火灾隐患公式分级（独立于实时巡查）',
-                'Detects 0 Flammable / 1 Non-Flammable clutter and ranks fire hazard (independent of live patrol)'
+                '识别 易燃物 / 不易燃物并按火灾隐患公式分级（独立于实时巡查）',
+                'Detects Flammable / Non-Flammable clutter and ranks fire hazard (independent of live patrol)'
               )}
             </p>
           </div>

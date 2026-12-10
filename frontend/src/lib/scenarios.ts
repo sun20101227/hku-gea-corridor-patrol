@@ -37,8 +37,8 @@ export const SCENARIO_LIST: ReadonlyArray<ScenarioSpec> = [
     enLabel: 'Metal Chair',
     zhShort: '金属椅',
     enShort: 'Chair',
-    zhTag: '1 不易燃物 · 易燃系数 0.2 · 低火险',
-    enTag: '1 Non-Flammable · Coeff 0.2 · Low Risk',
+    zhTag: '不易燃物 · 易燃系数 0.2 · 低火险',
+    enTag: 'Non-Flammable · Coeff 0.2 · Low Risk',
     tone: 'info',
   },
   {
@@ -48,8 +48,8 @@ export const SCENARIO_LIST: ReadonlyArray<ScenarioSpec> = [
     enLabel: 'Cardboard Boxes',
     zhShort: '纸箱堆',
     enShort: 'Boxes',
-    zhTag: '0 易燃物 · 系数 2.0 · 7.8→15.6 分',
-    enTag: '0 Flammable · Coeff 2.0 · 7.8→15.6 pts',
+    zhTag: '易燃物 · 系数 2.0 · 7.8→15.6 分',
+    enTag: 'Flammable · Coeff 2.0 · 7.8→15.6 pts',
     tone: 'danger',
   },
   {
@@ -59,8 +59,8 @@ export const SCENARIO_LIST: ReadonlyArray<ScenarioSpec> = [
     enLabel: 'Compare',
     zhShort: '同框对比',
     enShort: 'Compare',
-    zhTag: '同尺寸对照：0 易燃物 7.8 分 vs 1 不易燃物 0.78 分',
-    enTag: 'Same Size: 0 Flammable 7.8 vs 1 Non-Flammable 0.78',
+    zhTag: '同尺寸对照：易燃物 7.8 分 vs 不易燃物 0.78 分',
+    enTag: 'Same Size: Flammable 7.8 vs Non-Flammable 0.78',
     tone: 'warn',
   },
   {

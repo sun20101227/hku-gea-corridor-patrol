@@ -64,8 +64,8 @@ export const ViewportTelemetryRail = memo(function ViewportTelemetryRail({
         : 'var(--text-muted)';
 
   const liveCountSummary = t(
-    `实时检测计数：0 易燃物 ${liveCounts.flammable} · 1 不易燃物 ${liveCounts.non_flammable} · 认不出 ${liveCounts.unknown}`,
-    `Live detections: 0 Flammable ${liveCounts.flammable} · 1 Non-Flammable ${liveCounts.non_flammable} · Unknown ${liveCounts.unknown}`
+    `实时检测计数：易燃物 ${liveCounts.flammable} · 不易燃物 ${liveCounts.non_flammable} · 认不出 ${liveCounts.unknown}`,
+    `Live detections: Flammable ${liveCounts.flammable} · Non-Flammable ${liveCounts.non_flammable} · Unknown ${liveCounts.unknown}`
   );
 
   return (

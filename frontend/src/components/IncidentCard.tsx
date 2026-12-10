@@ -26,8 +26,8 @@ const CATEGORY_META: Record<
   FlammableCategory,
   { zh: string; en: string; tone: SemanticTone; solid: string; Icon: typeof Flame }
 > = {
-  flammable: { zh: '0 易燃物', en: '0 Flammable', tone: 'danger', solid: 'var(--sem-danger-solid)', Icon: Flame },
-  non_flammable: { zh: '1 不易燃物', en: '1 Non-Flammable', tone: 'info', solid: 'var(--sem-info-solid)', Icon: Info },
+  flammable: { zh: '易燃物', en: 'Flammable', tone: 'danger', solid: 'var(--sem-danger-solid)', Icon: Flame },
+  non_flammable: { zh: '不易燃物', en: 'Non-Flammable', tone: 'info', solid: 'var(--sem-info-solid)', Icon: Info },
   unknown: { zh: '认不出', en: 'Unknown', tone: 'warn', solid: 'var(--sem-warn-solid)', Icon: HelpCircle },
 };
 

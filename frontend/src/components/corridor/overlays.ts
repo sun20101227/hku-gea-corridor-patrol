@@ -481,8 +481,8 @@ function formatDetPill(det: DetectionBox, kind: ReturnType<typeof classifyDet>, 
         ? ` · ${formatHazardScore(det.hazard_score)} 分`
         : ` · ${formatHazardScore(det.hazard_score)} pts`
       : '';
-  if (kind === 'flammable') return locale === 'zh' ? `0 易燃物 ${c}%${sc}` : `0 Flammable ${c}%${sc}`;
-  if (kind === 'non_flammable') return locale === 'zh' ? `1 不易燃物 ${c}%${sc}` : `1 Non-Flammable ${c}%${sc}`;
+  if (kind === 'flammable') return locale === 'zh' ? `易燃物 ${c}%${sc}` : `Flammable ${c}%${sc}`;
+  if (kind === 'non_flammable') return locale === 'zh' ? `不易燃物 ${c}%${sc}` : `Non-Flammable ${c}%${sc}`;
   if (kind === 'no_helmet') return locale === 'zh' ? `未戴头盔 ${c}%` : `No Helmet ${c}%`;
   if (kind === 'helmet_ok') return locale === 'zh' ? `已戴头盔 ${c}%` : `Helmet ${c}%`;
   if (kind === 'person') return locale === 'zh' ? `行人 ${c}%` : `Person ${c}%`;
