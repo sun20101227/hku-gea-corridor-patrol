@@ -1248,6 +1248,19 @@ export function useSentinel(): SentinelController {
           (sim) => sim.savePresetPose(spotId)
         ),
 
+      // Adding / removing spots only exists on the real backend (the browser demo keeps A/B/C).
+      addSpot: (name: string, locationCoeff: number) =>
+        runAction(
+          () => sentinelApi.postAddPreset(name, locationCoeff),
+          () => undefined
+        ),
+
+      deleteSpot: (spotId: string) =>
+        runAction(
+          () => sentinelApi.deletePreset(spotId),
+          () => undefined
+        ),
+
       updateZone: (spotId: string, zone: [number, number, number, number]) =>
         runAction(
           () => sentinelApi.postUpdateZone(spotId, zone),

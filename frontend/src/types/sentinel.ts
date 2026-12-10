@@ -100,6 +100,13 @@ export interface CleanupItem {
   is_simulated: boolean;
   /** Last frame with a person at this spot before the item appeared ("possible placer"). */
   person_snapshot_url?: string | null;
+  /** Dwell time class: transient (just put down) / lingering / long_term (dumping). */
+  persistence?: { key: 'transient' | 'lingering' | 'long_term'; zh: string; en: string; dwell_min: number } | null;
+  /** Danger level 0..4 of this item (after the transient cap and overdue escalation). */
+  danger_level?: number;
+  /** Handling deadline for its level (ISO), and whether it has passed while pending. */
+  deadline?: string | null;
+  overdue?: boolean;
 }
 
 export interface RecognitionConfigPatch {
@@ -346,6 +353,10 @@ export interface SentinelActions {
   togglePatrol: (running: boolean) => Promise<ActionResult>;
   gotoPreset: (spotId: string) => Promise<ActionResult>;
   savePresetPose: (spotId: string) => Promise<ActionResult>;
+  /** Add a spot at the current gimbal pose (1..5 spots). */
+  addSpot: (name: string, locationCoeff: number) => Promise<ActionResult>;
+  /** Remove a spot (at least one stays). */
+  deleteSpot: (spotId: string) => Promise<ActionResult>;
   updateZone: (spotId: string, zone: [number, number, number, number]) => Promise<ActionResult>;
   captureReference: (
     spotId?: string,

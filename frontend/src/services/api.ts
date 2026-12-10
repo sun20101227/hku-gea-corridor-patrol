@@ -16,8 +16,9 @@ import type {
   WeeklyHotspot,
 } from '../types/sentinel';
 
-export const STATUS_PROBE_TIMEOUT_MS = 2500;
-const DEFAULT_REQUEST_TIMEOUT_MS = 5000;
+// Generous: the Pi usually sits behind a phone hotspot whose latency spikes past 0.5 s.
+export const STATUS_PROBE_TIMEOUT_MS = 6000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
 const CALIBRATION_TIMEOUT_MS = 12000;
 
 export class ApiError extends Error {
@@ -82,7 +83,7 @@ function parseRetryAfter(
 async function requestJson<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST';
+    method?: 'GET' | 'POST' | 'DELETE';
     body?: unknown;
     timeoutMs?: number;
   } = {}
@@ -374,6 +375,16 @@ export function postSavePresetPose(spotId: string): Promise<{ ok: boolean }> {
   });
 }
 
+/** Add a patrol spot (1..5) at the gimbal's current pose. */
+export function postAddPreset(name: string, locationCoeff: number): Promise<{ ok: boolean }> {
+  return requestJson('/api/presets', { method: 'POST', body: { name, location_coeff: locationCoeff } });
+}
+
+/** Remove a patrol spot (at least one stays). */
+export function deletePreset(spotId: string): Promise<{ ok: boolean }> {
+  return requestJson(`/api/presets/${encodeURIComponent(spotId)}`, { method: 'DELETE' });
+}
+
 export function postUpdateZone(
   spotId: string,
   zone: [number, number, number, number]
@@ -605,10 +616,14 @@ export class SentinelTelemetrySocket {
   private hasEverOpened = false;
   private lastMessageAt = 0;
 
-  private readonly maxQuickRetries = 2;
-  private readonly baseDelayMs = 1200;
+  // Reconnect quietly a few times (~7 s) before the UI is told the link is lost,
+  // so a hotspot hiccup never flashes "disconnected".
+  private readonly maxQuickRetries = 3;
+  private readonly baseDelayMs = 1000;
   private readonly maxDelayMs = 8000;
-  private readonly staleThresholdMs = 7000;
+  private readonly staleThresholdMs = 12000;
+  private readonly pingEveryMs = 4000;
+  private lastPingAt = 0;
 
   constructor(handlers: TelemetrySocketHandlers) {
     this.handlers = handlers;
@@ -734,14 +749,24 @@ export class SentinelTelemetrySocket {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         return;
       }
-      if (Date.now() - this.lastMessageAt > this.staleThresholdMs) {
+      const now = Date.now();
+      // Keep-alive: the server answers "pong", which also proves the path is alive.
+      if (now - this.lastPingAt >= this.pingEveryMs) {
+        this.lastPingAt = now;
+        try {
+          this.ws.send('ping');
+        } catch {
+          // Ignore; onclose will follow
+        }
+      }
+      if (now - this.lastMessageAt > this.staleThresholdMs) {
         try {
           this.ws.close();
         } catch {
           // Ignore
         }
       }
-    }, 3000);
+    }, 2000);
   }
 
   private scheduleReconnect(): void {
@@ -774,6 +799,8 @@ export const sentinelApi = {
   postPatrolToggle,
   postGotoPreset,
   postSavePresetPose,
+  postAddPreset,
+  deletePreset,
   postUpdateZone,
   postCaptureReference,
   postGimbalMove,
