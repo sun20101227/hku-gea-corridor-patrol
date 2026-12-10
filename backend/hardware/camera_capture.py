@@ -37,6 +37,23 @@ logger = logging.getLogger(__name__)
 # V4L2 driver buffers for USBCameraStream (see _configure_capture for why not 1).
 V4L2_BUFFER_COUNT = 2
 
+# Sensor mode requested from the USB camera, independent of the 640x480 output.
+# The kit camera (SIGMA-W420) has no 640x480 mode; asking for it negotiates
+# 800x480, which the camera produces by cropping its 16:9 image and stretching it
+# 24% horizontally (measured with ORB affine fit against 1280x720: x/y = 1.24).
+# 960x544 and 640x360 are geometrically true (x/y = 1.00), so request a 16:9
+# mode and centre-crop it to the output aspect. Override with
+# SENTINEL_CAMERA_CAPTURE_SIZE=WxH (e.g. "640x480" for a native 4:3 camera).
+DEFAULT_CAPTURE_SIZE = (960, 540)
+
+
+def _capture_size_from_env(default: tuple[int, int]) -> tuple[int, int]:
+    raw = os.environ.get("SENTINEL_CAMERA_CAPTURE_SIZE", "").strip().lower()
+    match = re.fullmatch(r"(\d{2,4})\s*x\s*(\d{2,4})", raw)
+    if match is None:
+        return default
+    return int(match.group(1)), int(match.group(2))
+
 VALID_SCENARIOS: tuple[str, ...] = (
     # Guide 6 V3 primary scenarios (Flammable Corridor Patrol)
     "clear",
@@ -287,8 +304,9 @@ class USBCameraStream(BaseCamera):
         # (measured on Pi 5 + SIGMA-W420: 1 buffer = 15-20 FPS, 2 buffers = 30 FPS).
         # The capture thread drains continuously, so latency stays <= 1 frame.
         cap.set(cv2.CAP_PROP_BUFFERSIZE, V4L2_BUFFER_COUNT)
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(self._width))
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self._height))
+        cap_w, cap_h = _capture_size_from_env(DEFAULT_CAPTURE_SIZE)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(cap_w))
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(cap_h))
         cap.set(cv2.CAP_PROP_FPS, float(self._target_fps))
         # Re-assert buffer size after resolution/FourCC negotiation (required by V4L2)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, V4L2_BUFFER_COUNT)
@@ -401,9 +419,12 @@ class USBCameraStream(BaseCamera):
                     except Exception:
                         self._negotiated_fps = 0.0
                     logger.info(
-                        "USBCameraStream negotiated native %s @ %.1f FPS (requested %dx%d @ %d), output %dx%d.",
+                        "USBCameraStream negotiated native %s @ %.1f FPS (requested %s @ %d), "
+                        "output %dx%d (centre-cropped, aspect preserved).",
                         "x".join(str(v) for v in (self._native_size or (0, 0))),
-                        self._negotiated_fps, self._width, self._height, self._target_fps,
+                        self._negotiated_fps,
+                        "x".join(str(v) for v in _capture_size_from_env(DEFAULT_CAPTURE_SIZE)),
+                        self._target_fps,
                         self._width, self._height,
                     )
                     if cam_idx != self._index:

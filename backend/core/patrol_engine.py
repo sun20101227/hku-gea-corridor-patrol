@@ -385,6 +385,9 @@ class PatrolEngine:
         # capture loop and dropped camera frames when polled inline.
         self._cached_pose: ServoPose | None = None
         self._pose_thread: threading.Thread | None = None
+        self._pose_wakeup = threading.Event()
+        self._pose_fast_until = 0.0
+        self._pose_cmd_seq = 0
         self._jpeg_quality = max(40, min(98, int(jpeg_quality)))
 
         # Concurrency primitives (strict lock order: _inspection_lock -> _motion_lock -> _lock)
@@ -540,7 +543,8 @@ class PatrolEngine:
         self._analysis_thread = threading.Thread(
             target=self._analysis_loop, name="sentinel-analysis-loop", daemon=True
         )
-        self._cached_pose = self.gimbal.get_pose()
+        # The start-up move to the active spot may still be running.
+        self._note_pose(self.gimbal.get_pose(), motion=active_preset is not None)
         self._pose_thread = threading.Thread(
             target=self._pose_poll_loop, name="sentinel-pose-poll", daemon=True
         )
@@ -558,6 +562,7 @@ class PatrolEngine:
             self._started = False
         self._stop_event.set()
         self._analysis_wakeup.set()
+        self._pose_wakeup.set()
         for thread in (self._capture_thread, self._analysis_thread, self._pose_thread):
             if thread is not None and thread.is_alive():
                 thread.join(timeout=2.5)
@@ -792,13 +797,38 @@ class PatrolEngine:
     def _pose_poll_loop(self) -> None:
         """Keep ``_cached_pose`` fresh off the capture thread (serial reads are slow)."""
         while not self._stop_event.is_set():
+            seq = self._pose_cmd_seq
             try:
-                self._cached_pose = self.gimbal.get_pose()
+                polled = self.gimbal.get_pose()
+                # Drop a read that started before the latest motion/torque command:
+                # it could report the old pose as "not moving" and let callers act
+                # (save pose, capture a reference) while the gimbal is still travelling.
+                if seq == self._pose_cmd_seq:
+                    self._cached_pose = polled
             except Exception as exc:  # pragma: no cover - driver already logs
                 logger.debug("Pose poll failed: %s", exc)
-            # ~10 Hz is plenty (move_to/manual commands update the cache directly)
-            # and leaves the serial bus free for motion commands.
-            self._stop_event.wait(timeout=0.1)
+            if self._stop_event.is_set():
+                break
+            # The scservo SDK busy-spins in Python while waiting for each serial reply
+            # (~62 ms per pose read, holding the GIL), which starved the web server.
+            # Poll fast while the gimbal moves or was just commanded; 1 Hz is enough
+            # to notice a hand moving it while idle. Motion commands wake us at once.
+            pose = self._cached_pose
+            busy = (pose is not None and pose.moving) or time.monotonic() < self._pose_fast_until
+            self._pose_wakeup.wait(timeout=0.1 if busy else 1.0)
+            self._pose_wakeup.clear()
+
+    def _note_pose(self, pose: ServoPose, *, motion: bool = True) -> None:
+        """Record a pose returned by a motion/torque command and poll fast for a while.
+
+        After a motion command the cache reports ``moving=True`` until a poll that
+        started after the command replaces it (a command's own return value may not
+        reflect the motion yet).
+        """
+        self._pose_cmd_seq += 1
+        self._cached_pose = replace(pose, moving=True) if motion else pose
+        self._pose_fast_until = time.monotonic() + 3.0
+        self._pose_wakeup.set()
 
     def _fast_pose(self) -> ServoPose:
         """Non-blocking pose for the capture path; falls back to a direct read before start()."""
@@ -911,7 +941,7 @@ class PatrolEngine:
                 pose = self.gimbal.move_to(
                     yaw=sweep_pose[0], pitch=sweep_pose[1], speed=PATROL_SPEED, acc=PATROL_ACC
                 )
-                self._cached_pose = pose
+                self._note_pose(pose)
                 self._sync_camera_pose(pose.yaw, pose.pitch)
                 self._notify_listeners()
                 return
@@ -946,7 +976,7 @@ class PatrolEngine:
             pose = self.gimbal.move_to(
                 yaw=next_preset.yaw, pitch=next_preset.pitch, speed=PATROL_SPEED, acc=PATROL_ACC
             )
-            self._cached_pose = pose  # reflect "moving" immediately, before the next poll
+            self._note_pose(pose)  # reflect "moving" immediately, before the next poll
             self._sync_camera_pose(pose.yaw, pose.pitch)
             self._notify_listeners()
 
@@ -1034,6 +1064,7 @@ class PatrolEngine:
         with self._motion_lock:
             if self._is_torque_enabled():
                 pose = self.gimbal.jog(delta_yaw=int(dy), delta_pitch=int(dp), speed=RUN_SPEED, acc=RUN_ACC)
+                self._note_pose(pose)
                 self._sync_camera_pose(pose.yaw, pose.pitch)
 
     def _run_pid_tracking_step(self) -> None:
@@ -1157,7 +1188,7 @@ class PatrolEngine:
         self, *, force_new_round: bool
     ) -> tuple[np.ndarray, PresetSpot, list[PresetSpot], bool, float, str, bool, float] | None:
         """Stage 1: enforce pan/settle & `FrameStabilityGate`, grab latest frame."""
-        if not force_new_round and self.gimbal.get_pose().moving:
+        if not force_new_round and self._fast_pose().moving:
             return None
         frame_stable = bool(self.stability_gate.is_stable) or bool(force_new_round)
         if not frame_stable:
@@ -1317,7 +1348,7 @@ class PatrolEngine:
         scoring_polygon = ref_polygon if aligned_to_ref else live_polygon
         h, w = frame.shape[:2]
         dets, eff_diff = self._apply_suppressed_boxes(matched.id, raw.detections, raw.diff_mask, w, h)
-        if not force_new_round and self.gimbal.get_pose().moving:
+        if not force_new_round and self._fast_pose().moving:
             return None
 
         now_iso = _utc_now_iso()
@@ -1507,7 +1538,7 @@ class PatrolEngine:
         force_new_round: bool = False,
     ) -> None:
         """Commit `UNREADABLE`, `UNKNOWN_SPOT`, `MISALIGNED`, or `NO_REF` safely."""
-        if not force_new_round and self.gimbal.get_pose().moving:
+        if not force_new_round and self._fast_pose().moving:
             return
         should_log = True
         with self._lock:
@@ -1610,7 +1641,10 @@ class PatrolEngine:
 
     def get_snapshot_state(self) -> dict[str, Any]:
         """Return the exact `SentinelState` JSON dictionary (V2 + V3 fields)."""
-        pose = self.gimbal.get_pose()
+        # Cached pose: a direct STS3215 read costs ~62 ms of GIL-holding serial I/O on
+        # every /api/status and WebSocket push. Health/voltage fields come from the
+        # driver's own cache, refreshed by the pose-poll thread.
+        pose = self._fast_pose()
         sim_scenario = self._safe_get_sim_scenario()
         pid_cfg = self._serialize_pid_config()
         cam_fps = self._safe_get_fps()
@@ -1907,6 +1941,10 @@ class PatrolEngine:
             with self._lock:
                 self._patrol_running = False
             pose = self.gimbal.move_to(yaw=preset.yaw, pitch=preset.pitch, speed=PATROL_SPEED, acc=PATROL_ACC)
+        self._note_pose(pose)
+        with self._lock:
+            self._sweeping = False
+            self._sweep_plan = None
         if self.camera.is_simulated and self._safe_get_sim_scenario() == "unknown_spot":
             self._reset_sim_to_clear(refresh_frame=False)
         self._sync_camera_pose(pose.yaw, pose.pitch)
@@ -2041,7 +2079,7 @@ class PatrolEngine:
             with self._lock:
                 self._patrol_running = False
             pose = fn()
-        self._cached_pose = pose
+        self._note_pose(pose)
         with self._lock:
             self._sweeping = False
             self._sweep_plan = None
@@ -2083,7 +2121,7 @@ class PatrolEngine:
                 self.pid.reset()
             ok = bool(self.gimbal.set_torque(flag))
             pose = self.gimbal.get_pose(force=True) if self._supports_kwarg(self.gimbal.get_pose, "force") else self.gimbal.get_pose()
-            self._cached_pose = pose  # interlock checks read the cache: never let it lag a torque change
+            self._note_pose(pose, motion=False)  # interlock checks read the cache: never let it lag a torque change
             eff_torque = bool(pose.torque_enabled)
             with self._lock:
                 self._torque_enabled = eff_torque
@@ -2100,7 +2138,7 @@ class PatrolEngine:
         token = confirm if confirm is not None else confirm_token
         result = self.gimbal.calibrate_midpoint(axis=axis, confirm_token=token)
         pose = self.gimbal.get_pose()
-        self._cached_pose = pose
+        self._note_pose(pose, motion=False)
         self._sync_camera_pose(pose.yaw, pose.pitch)
         with self._lock:
             self._settle_until = time.monotonic() + self._settle_sec

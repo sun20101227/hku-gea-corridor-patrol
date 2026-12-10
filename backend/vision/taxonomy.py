@@ -73,6 +73,10 @@ DETECTOR_CLASS_MAP: dict[str, tuple[str, str]] = {
     ),
     **_entries("bicycle", "Bicycle", "bicycle", "bike", "自行车"),
     **_entries("unknown", "Unknown", "unknown", "unknown_item"),
+    # corridor-fire-guard-v3 blockage.onnx ships a generic "clutter" class next to
+    # flammable / non_flammable. It is NOT a third patrol class: it maps onto the
+    # existing "unknown" (认不出, coeff 1.0, needs_human) category.
+    **_entries("unknown", "Clutter (needs check)", "clutter", "杂物"),
 }
 
 
@@ -102,7 +106,9 @@ def unmapped_model_classes(names: object) -> list[str]:
         return []
     if len(values) == 2 and {v.strip() for v in values} == {"0", "1"}:
         return []
-    return [v for v in values if classify_label(v)[0] == "unknown"]
+    # Explicitly listed names (including ones deliberately mapped to "unknown",
+    # e.g. "clutter") are fine; only names the table has never heard of are not.
+    return [v for v in values if normalize_label(v) not in DETECTOR_CLASS_MAP]
 
 
 def missing_patrol_classes(names: object) -> list[str]:

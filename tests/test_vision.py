@@ -962,3 +962,14 @@ class TestGate3PatrolModelClasses(unittest.TestCase):
         self.assertEqual(missing_patrol_classes({0: "0易燃物", 1: "1不易燃物"}), [])
         self.assertEqual(missing_patrol_classes({0: "0", 1: "1"}), [])
         self.assertEqual(missing_patrol_classes({0: "flammable"}), ["non_flammable"])
+
+    def test_v3_blockage_model_clutter_class_maps_to_unknown_not_a_third_class(self) -> None:
+        from backend.vision.taxonomy import classify_label, missing_patrol_classes, unmapped_model_classes
+
+        names = {0: "clutter", 1: "flammable", 2: "non_flammable"}  # corridor-fire-guard-v3 blockage.onnx
+        self.assertEqual(missing_patrol_classes(names), [])
+        self.assertEqual(unmapped_model_classes(names), [])
+        self.assertEqual(classify_label("clutter")[0], "unknown")
+        self.assertEqual({classify_label(n)[0] for n in names.values()}, {"unknown", "flammable", "non_flammable"})
+        # A truly unheard-of class is still rejected.
+        self.assertEqual(unmapped_model_classes({0: "flammable", 1: "non_flammable", 2: "banana"}), ["banana"])

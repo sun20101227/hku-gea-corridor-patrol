@@ -137,6 +137,32 @@ def _is_ncnn_model_dir(path: Path) -> bool:
         return False
 
 
+def _fixed_export_imgsz(path: Path) -> int | None:
+    """Input size baked into a static ONNX export (Ultralytics ``imgsz`` metadata), else None.
+
+    Running a fixed 320x320 export at the Pi default ``imgsz=416`` fails, so the
+    model's own size wins for ``.onnx`` files.
+    """
+    if path.suffix.lower() != ".onnx":
+        return None
+    try:
+        import ast
+
+        import onnxruntime as ort  # type: ignore
+
+        sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+        shape = sess.get_inputs()[0].shape
+        if len(shape) == 4 and isinstance(shape[2], int) and isinstance(shape[3], int):
+            return int(max(shape[2], shape[3]))
+        meta = sess.get_modelmeta().custom_metadata_map.get("imgsz")
+        if meta:
+            val = ast.literal_eval(meta)
+            return int(max(val)) if isinstance(val, (list, tuple)) else int(val)
+    except Exception as exc:  # pragma: no cover - onnxruntime missing / unreadable file
+        logger.debug("Could not read ONNX input size from %s: %s", path, exc)
+    return None
+
+
 def _ascii_safe(text: str) -> str:
     """Strip non-ASCII characters (e.g. bilingual CJK suffix) for cv2 Hershey fonts."""
     if not text:
@@ -203,7 +229,14 @@ class UltralyticsYoloDetector(BaseYoloDetector):
                 f"({people_model_path!r}) exist locally."
             )
 
-        self._ebike_model: Any = YOLO(str(ebike_file)) if ebike_file is not None else None
+        fixed = _fixed_export_imgsz(ebike_file) if ebike_file is not None else None
+        if fixed is not None and fixed != self.imgsz:
+            logger.info("Model %s was exported with a fixed %dpx input; using imgsz=%d (not %d).",
+                        ebike_file, fixed, fixed, self.imgsz)
+            self.imgsz = fixed
+        self._ebike_model: Any = (
+            YOLO(str(ebike_file), task="detect") if ebike_file is not None else None
+        )
         self._people_model: Any = YOLO(str(people_file)) if people_file is not None else None
         for mdl in (self._ebike_model, self._people_model):
             if mdl is not None:

@@ -840,6 +840,19 @@ class TestUsbCameraFrameRateAndAspect(unittest.TestCase):
 
         self.assertGreaterEqual(camera_capture.V4L2_BUFFER_COUNT, 2)
 
+    def test_capture_requests_a_true_aspect_16x9_mode_not_800x480(self) -> None:
+        import os
+        from unittest.mock import patch
+
+        from backend.hardware import camera_capture
+
+        # 800x480 on the kit camera is a cropped + 24% horizontally stretched mode.
+        self.assertEqual(camera_capture.DEFAULT_CAPTURE_SIZE, (960, 540))
+        with patch.dict(os.environ, {"SENTINEL_CAMERA_CAPTURE_SIZE": "640x480"}):
+            self.assertEqual(camera_capture._capture_size_from_env((960, 540)), (640, 480))
+        with patch.dict(os.environ, {"SENTINEL_CAMERA_CAPTURE_SIZE": "garbage"}):
+            self.assertEqual(camera_capture._capture_size_from_env((960, 540)), (960, 540))
+
     def test_800x480_native_frame_is_centre_cropped_not_squashed(self) -> None:
         import numpy as np
 
