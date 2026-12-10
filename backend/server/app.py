@@ -18,6 +18,7 @@ import inspect
 import logging
 import mimetypes
 import os
+import threading
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
@@ -940,6 +941,34 @@ def create_app(
         data.setdefault("zone", zone_list)
         return JSONResponse(content=data)
 
+    # Photo analysis may use a bigger, slower model than live patrol (one photo can
+    # take a few seconds). SENTINEL_PHOTO_MODEL=<path> selects it; it is loaded on
+    # the first upload and kept. Unset, or failing to load: the live detector.
+    _photo_det_cache: dict[str, Any] = {}
+    _photo_det_lock = threading.Lock()
+
+    def _photo_detector(eng: Any) -> Any:
+        live = getattr(eng, "detector", None)
+        path = os.environ.get("SENTINEL_PHOTO_MODEL", "").strip()
+        if not path or getattr(live, "is_simulated", False):
+            return live
+        with _photo_det_lock:
+            if path not in _photo_det_cache:
+                try:
+                    from backend.vision.yolo_detector import create_detector
+
+                    det = create_detector(
+                        ebike_model_path=path,
+                        people_model_path=os.environ.get("SENTINEL_PEOPLE_MODEL", "yolo11n.pt"),
+                        strict=True,
+                    )
+                    logger.info("Photo-analysis detector loaded: %s", path)
+                except Exception as exc:  # noqa: BLE001 - fall back to the live model
+                    logger.warning("Photo-analysis model %s failed to load (%s); using the live detector.", path, exc)
+                    det = None
+                _photo_det_cache[path] = det
+            return _photo_det_cache[path] or live
+
     @fastapi_app.post("/api/analyze/image", tags=["vision"])
     async def analyze_uploaded_image(
         file: UploadFile = File(..., description="Corridor photo (JPEG / PNG / WebP)"),
@@ -954,7 +983,7 @@ def create_app(
         from backend.vision.photo_analysis import MAX_UPLOAD_BYTES, PhotoAnalysisError, analyze_photo, decode_image
 
         eng = _require_engine()
-        detector = getattr(eng, "detector", None)
+        detector = await asyncio.to_thread(_photo_detector, eng)
         if detector is None:
             return JSONResponse(status_code=503, content={"ok": False, "detail": "Detector not available."})
         data = await file.read(MAX_UPLOAD_BYTES + 1)
@@ -971,6 +1000,7 @@ def create_app(
             obstruction_base_pct=float(getattr(cfg, "obstruction_min_pct", 15.0)),
         )
         result["filename"] = file.filename
+        result["model"] = os.path.basename(str(getattr(detector, "_ebike_model_path", "") or ""))
         return JSONResponse(content=result)
 
     @fastapi_app.post("/api/reference/capture", tags=["vision"])
