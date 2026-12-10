@@ -1,0 +1,330 @@
+"""Unit and headless integration tests for Raspberry Pi 5 field benchmark & shell scripts.
+
+Covers:
+  - ``scripts/test_spot_recognition.py`` (Guide 4 15-shot A/B/C + 3-shot unknown,
+    headless-first CLI & ``cv2.error`` fallback, pure ``--mode aruco`` with empty refs,
+    optional STS3215 gimbal auto-pan with viewpoint offsets, and ``--self-test``)
+  - ``scripts/run_30min_test.py`` (5-stage 30-min benchmark, false-alarm rules,
+    P0-3 shifted-camera coordinate-frame alignment, per-round pacing without frame-rate
+    escalation, distinct smoke-test H1 header, and ``--smoke-test``)
+  - ``scripts/setup_pi.sh`` & ``scripts/run_sentinel.sh`` (LF endings, repo ``.venv``
+    unification, zero Orange Pi / ``opi5_runner`` remnants).
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import cv2
+import numpy as np
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = PROJECT_ROOT / "scripts"
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from backend.core.storage import DEFAULT_POLYGON  # noqa: E402
+from backend.hardware.camera_capture import BaseCamera  # noqa: E402
+from backend.hardware.sts3215_driver import MockGimbalDriver  # noqa: E402
+from backend.vision.baseline_diff import BaselineDiffAnalyzer, Detection  # noqa: E402
+from backend.vision.hazard_scoring import CrossRoundTracker  # noqa: E402
+from backend.vision.spot_matcher import SpotMatcher, SpotRef  # noqa: E402
+import run_30min_test  # noqa: E402
+import test_spot_recognition  # noqa: E402
+
+
+class _InstantMockGimbal(MockGimbalDriver):
+    """MockGimbalDriver subclass that settles instantaneously for fast headless tests."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.moves: list[tuple[int | None, int | None]] = []
+
+    def move_to(self, yaw: int | None = None, pitch: int | None = None, speed: int = 1200, acc: int = 100) -> bool:
+        self.moves.append((yaw, pitch))
+        ok = super().move_to(yaw=yaw, pitch=pitch, speed=speed, acc=acc)
+        with self._lock:
+            if yaw is not None:
+                self._yaw_pos = self._yaw_target
+                self._yaw_duration = 0.0
+            if pitch is not None:
+                self._pitch_pos = self._pitch_target
+                self._pitch_duration = 0.0
+        return ok
+
+
+class _PoseSyncedFakeCamera(BaseCamera):
+    """Minimal mock camera returning matching spot frames based on gimbal yaw."""
+
+    def __init__(self, refs: dict[str, SpotRef], gimbal: MockGimbalDriver) -> None:
+        super().__init__(640, 480)
+        self._refs = refs
+        self._gimbal = gimbal
+        self._shot = 0
+
+    @property
+    def is_simulated(self) -> bool:
+        return True
+
+    def start(self) -> bool:
+        return True
+
+    def stop(self) -> None:
+        return None
+
+    def get_fps(self) -> float:
+        return 30.0
+
+    def read(self) -> tuple[bool, np.ndarray | None]:
+        yaw = self._gimbal.get_pose().yaw
+        self._shot += 1
+        if abs(yaw - 1500) <= 120:
+            return True, test_spot_recognition._perturb_frame(self._refs["A"].ref_bgr, self._shot)
+        if abs(yaw - 2048) <= 120:
+            return True, test_spot_recognition._perturb_frame(self._refs["B"].ref_bgr, self._shot)
+        if abs(yaw - 2600) <= 120:
+            return True, test_spot_recognition._perturb_frame(self._refs["C"].ref_bgr, self._shot)
+        return True, test_spot_recognition._make_unknown_frame(200 + self._shot)
+
+
+class _SequenceFakeCamera(BaseCamera):
+    """Simple camera yielding frames from a preset list in order."""
+
+    def __init__(self, frames: list[np.ndarray]) -> None:
+        super().__init__(640, 480)
+        self._frames = frames
+        self._idx = 0
+
+    @property
+    def is_simulated(self) -> bool:
+        return True
+
+    def start(self) -> bool:
+        return True
+
+    def stop(self) -> None:
+        return None
+
+    def get_fps(self) -> float:
+        return 30.0
+
+    def read(self) -> tuple[bool, np.ndarray | None]:
+        fr = self._frames[min(self._idx, len(self._frames) - 1)]
+        self._idx += 1
+        return True, fr.copy()
+
+
+class TestFieldScriptsHygiene(unittest.TestCase):
+    """Verify <=180 line budgets, LF shell endings, repo .venv default, and zero Orange Pi."""
+
+    def test_line_budgets_shell_lf_and_no_orange_pi(self) -> None:
+        self.assertFalse((PROJECT_ROOT / "opi5_runner").exists(), "opi5_runner must not exist")
+        self.assertFalse((PROJECT_ROOT / "tests" / "test_opi5_runner.py").exists())
+        stale_pyc = list((PROJECT_ROOT / "tests" / "__pycache__").glob("*opi5*")) if (PROJECT_ROOT / "tests" / "__pycache__").is_dir() else []
+        self.assertEqual(stale_pyc, [], f"Stale opi5 bytecode found: {stale_pyc}")
+
+        forbidden = ("orange pi", "香橙派", "rk3588", "opi5_runner", "opi5_data")
+        for fname in ("test_spot_recognition.py", "run_30min_test.py", "setup_pi.sh", "run_sentinel.sh"):
+            path = SCRIPTS_DIR / fname
+            raw = path.read_bytes()
+            text = raw.decode("utf-8")
+            if fname.endswith(".py"):
+                lines = text.splitlines()
+                self.assertLessEqual(len(lines), 180, f"{fname} has {len(lines)} lines (limit 180)")
+            else:
+                self.assertNotIn(b"\r", raw, f"{fname} must use Unix LF only")
+            low = text.lower()
+            for tok in forbidden:
+                self.assertNotIn(tok, low, f"Forbidden token '{tok}' found in {fname}")
+
+        setup_text = (SCRIPTS_DIR / "setup_pi.sh").read_text(encoding="utf-8")
+        self.assertIn('VENV_DIR="${SENTINEL_VENV:-${PROJECT_ROOT}/.venv}"', setup_text)
+        self.assertIn('ln -s "${GIMBAL_VENV}" "${VENV_DIR}"', setup_text)
+        self.assertIn("--no-cache-dir", setup_text)
+        self.assertIn('("cv2", "opencv-python-headless>=4.10.0")', setup_text)
+        self.assertIn("test_spot_recognition.py", setup_text)
+        self.assertIn("run_30min_test.py", setup_text)
+
+
+class TestSpotRecognitionScript(unittest.TestCase):
+    """Verify Guide 4 15-shot A/B/C + 3-shot unknown, headless safety, empty-ref ArUco & gimbal."""
+
+    def _build_marker_refs(self) -> dict[str, SpotRef]:
+        mdir = PROJECT_ROOT / "assets" / "markers"
+        return {
+            sid: SpotRef(sid, test_spot_recognition._compose_scene(sid, mdir / fname), list(DEFAULT_POLYGON), test_spot_recognition.SPOT_ARUCO[sid])
+            for sid, fname in test_spot_recognition.MARKER_FILES.items()
+        }
+
+    def test_recommendation_formatting(self) -> None:
+        high = test_spot_recognition.format_recommendation(15, 3, "auto")
+        self.assertIn("15 次认对 15 次；未知点位 3 次正确拒识 3 次", high)
+        self.assertIn(">=14/15", high)
+        low = test_spot_recognition.format_recommendation(12, 3, "orb")
+        self.assertIn("--mode aruco", low)
+
+    def test_self_test_all_modes_on_real_marker_assets(self) -> None:
+        for mode in ("auto", "aruco", "orb"):
+            res = test_spot_recognition.run_self_test(mode=mode)
+            self.assertEqual(res["known_ok"], 15, f"mode={mode}: {res['details']}")
+            self.assertEqual(res["unknown_ok"], 3, f"mode={mode}: {res['details']}")
+
+    def test_aruco_mode_works_with_empty_refs_and_headless_cv2_error_fallback(self) -> None:
+        marker_refs = self._build_marker_refs()
+        seq_frames = [test_spot_recognition._perturb_frame(marker_refs[s].ref_bgr, i) for s in ("A", "B", "C") for i in range(5)]
+        seq_frames += [test_spot_recognition._make_unknown_frame(300 + u) for u in range(3)]
+        # Prepend 1 live preview frame read before cv2.imshow raises cv2.error & falls back to CLI
+        cam = _SequenceFakeCamera([seq_frames[0], *seq_frames])
+        with (
+            mock.patch.object(cv2, "imshow", side_effect=cv2.error("headless build")),
+            mock.patch.object(cv2, "waitKey", side_effect=cv2.error("headless build")),
+            mock.patch.object(cv2, "destroyAllWindows", side_effect=cv2.error("headless build")),
+        ):
+            out = test_spot_recognition.run_live_benchmark(
+                cam,
+                refs={},  # Empty refs must still succeed in pure --mode aruco!
+                poses=test_spot_recognition.DEFAULT_POSES,
+                mode="aruco",
+                gimbal=None,
+                settle_sec=0.0,
+                interactive=True,
+                gui=True,  # Explicitly tests graceful fallback when cv2.imshow raises cv2.error
+                input_fn=lambda _prompt: "",
+            )
+        self.assertEqual(out["known_ok"], 15)
+        self.assertEqual(out["unknown_ok"], 3)
+
+    def test_gimbal_auto_pan_live_benchmark_with_viewpoint_offsets(self) -> None:
+        refs = self._build_marker_refs()
+        gimbal = _InstantMockGimbal()
+        gimbal.connect()
+        try:
+            cam = _PoseSyncedFakeCamera(refs, gimbal)
+            out = test_spot_recognition.run_live_benchmark(
+                cam, refs, test_spot_recognition.DEFAULT_POSES, mode="auto", gimbal=gimbal, settle_sec=0.0, interactive=False,
+            )
+            self.assertEqual(len(gimbal.moves), 18)
+            self.assertGreater(len(set(gimbal.moves[:5])), 1, "Spot A 5 shots should apply small pan/tilt offsets")
+            self.assertEqual(out["known_ok"], 15)
+            self.assertEqual(out["unknown_ok"], 3)
+        finally:
+            gimbal.close()
+
+    def test_cli_self_test_subprocess(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "test_spot_recognition.py"), "--self-test", "--mode", "auto"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+        self.assertIn("15 次认对 15 次；未知点位 3 次正确拒识 3 次", proc.stdout)
+
+
+class TestRun30MinBenchmarkScript(unittest.TestCase):
+    """Verify 5-stage benchmark, P0-2 round pacing, P0-3 coordinate alignment, and Markdown export."""
+
+    def test_false_alarm_rules(self) -> None:
+        self.assertTrue(run_30min_test.is_false_alarm("empty", {"state": "DETECTED"}))
+        self.assertFalse(run_30min_test.is_false_alarm("empty", {"state": "CLEAR"}))
+        self.assertTrue(run_30min_test.is_false_alarm("lighting", {"state": "UNKNOWN_OBJ"}))
+        self.assertFalse(run_30min_test.is_false_alarm("lighting", {"state": "UNREADABLE"}))
+        self.assertTrue(run_30min_test.is_false_alarm("passerby", {"state": "DETECTED", "sound_alert": True}))
+        self.assertFalse(run_30min_test.is_false_alarm("passerby", {"state": "UNKNOWN_OBJ", "sound_alert": False}))
+
+    def test_no_frame_rate_round_inflation_when_advance_round_false(self) -> None:
+        adict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+        mk = cv2.aruco.generateImageMarker(adict, 0, 64) if hasattr(cv2.aruco, "generateImageMarker") else cv2.aruco.drawMarker(adict, 0, 64)
+        ref = np.full((480, 640, 3), (186, 190, 194), dtype=np.uint8)
+        for x in range(40, 640, 60):
+            cv2.line(ref, (x, 180), (x, 480), (142, 146, 150), 2)
+        cv2.rectangle(ref, (36, 26), (120, 110), (255, 255, 255), -1)
+        ref[36:100, 46:110] = cv2.cvtColor(mk, cv2.COLOR_GRAY2BGR)
+        box_img = ref.copy()
+        cv2.rectangle(box_img, (256, 286), (384, 396), (68, 118, 174), -1)
+
+        refs = {"A": SpotRef("A", ref, list(DEFAULT_POLYGON), 0)}
+        matcher, analyzer, tracker, stub = SpotMatcher(), BaselineDiffAnalyzer(enable_align=False), CrossRoundTracker(), run_30min_test._StubDetector()
+        stub.boxes = [Detection("Flammable", 0.94, (0.40, 0.595, 0.60, 0.825), "flammable")]
+
+        first = run_30min_test.evaluate_sample(box_img, refs, matcher, analyzer, tracker, stub, mode="aruco", advance_round=True)
+        self.assertEqual(first["items"][0].rounds_present, 1)
+        self.assertFalse(first["sound_alert"])
+
+        # 10 consecutive intra-round frames MUST stay at Round 1 (no frame-rate escalation!)
+        for _ in range(10):
+            intra = run_30min_test.evaluate_sample(box_img, refs, matcher, analyzer, tracker, stub, mode="aruco", advance_round=False)
+            self.assertEqual(intra["items"][0].rounds_present, 1)
+            self.assertFalse(intra["sound_alert"])
+
+        # Explicit next round advances cleanly to Round 2 and triggers sound_alert
+        r2 = run_30min_test.evaluate_sample(box_img, refs, matcher, analyzer, tracker, stub, mode="aruco", advance_round=True)
+        self.assertEqual(r2["items"][0].rounds_present, 2)
+        self.assertTrue(r2["sound_alert"])
+
+    def test_p0_3_shifted_camera_70px_aligned_polygon_no_false_clear(self) -> None:
+        """Reproduces P0-3: +70px camera shift with edge box (0.14..0.28) must NOT drop to CLEAR."""
+        rng = np.random.default_rng(42)
+        ref = np.full((480, 640, 3), (185, 190, 195), dtype=np.uint8)
+        for i in range(45):
+            x, y = int(rng.integers(30, 590)), int(rng.integers(25, 190))
+            cv2.rectangle(ref, (x, y), (x + 28, y + 22), (int(rng.integers(50, 140)), int(rng.integers(60, 150)), int(rng.integers(70, 160))), -1)
+        for x in range(40, 620, 48):
+            cv2.line(ref, (x, 200), (x, 470), (140, 145, 150), 2)
+
+        # Draw flammable box at left edge of safety polygon in REF space: (0.14, 0.50, 0.28, 0.80)
+        scene = ref.copy()
+        cv2.rectangle(scene, (int(0.14 * 640), int(0.50 * 480)), (int(0.28 * 640), int(0.80 * 480)), (55, 110, 178), -1)
+        # Shift live camera right by +70px (~11% width, inside 15% align tolerance)
+        M = np.float32([[1, 0, 70], [0, 1, 0]])
+        shifted_live = cv2.warpAffine(scene, M, (640, 480), borderMode=cv2.BORDER_REPLICATE)
+
+        refs = {"A": SpotRef("A", ref, list(DEFAULT_POLYGON), 0)}
+        matcher, analyzer, tracker, stub = SpotMatcher(), BaselineDiffAnalyzer(enable_align=True), CrossRoundTracker(), run_30min_test._StubDetector()
+        # BaselineDiffAnalyzer runs detector on warped_bgr (ref space!), so detection bbox is in ref space
+        stub.boxes = [Detection("Flammable", 0.93, (0.14, 0.50, 0.28, 0.80), "flammable")]
+
+        res = run_30min_test.evaluate_sample(shifted_live, refs, matcher, analyzer, tracker, stub, mode="orb", advance_round=True)
+        self.assertEqual(res["state"], "DETECTED", f"Shifted-camera edge box was wrongly dropped: {res}")
+        self.assertGreaterEqual(res["items"][0].occupancy_pct, 8.0)
+
+    def test_smoke_test_5_stages_headless_safety_and_distinct_header(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(cv2, "imshow", side_effect=cv2.error("headless build")),
+                mock.patch.object(cv2, "waitKey", side_effect=cv2.error("headless build")),
+                mock.patch.object(cv2, "destroyAllWindows", side_effect=cv2.error("headless build")),
+            ):
+                rows, md_path = run_30min_test.run_smoke_test(Path(tmp))
+            self.assertEqual([r["key"] for r in rows], ["empty", "lighting", "passerby", "chair_vs_box", "edge_cases"])
+            for r in rows:
+                self.assertEqual(r["false_alarms"], 0, f"Unexpected false alarm in {r}")
+            by_key = {r["key"]: r for r in rows}
+            self.assertIn("DETECTED", by_key["chair_vs_box"]["states"])
+            self.assertIn("UNREADABLE", by_key["edge_cases"]["states"])
+            self.assertIn("UNKNOWN_OBJ", by_key["edge_cases"]["states"])
+            self.assertIn("UNKNOWN_SPOT", by_key["edge_cases"]["states"])
+            self.assertIn("CLEAR", by_key["edge_cases"]["states"])
+
+            md = md_path.read_text(encoding="utf-8")
+            self.assertIn("非现场实测 · 请勿粘贴至 Slide 10", md)
+            self.assertIn("不代表真实模型准确率", md)
+
+    def test_cli_smoke_test_subprocess(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "run_30min_test.py"), "--smoke-test", "--out-dir", tmp],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+            self.assertIn("| empty |", proc.stdout)
+            self.assertTrue((Path(tmp) / "test_30min_report.md").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

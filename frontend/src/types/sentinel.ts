@@ -1,0 +1,255 @@
+export type SystemMode = 'patrol' | 'track' | 'manual';
+export type DetectionState =
+  | 'CLEAR'
+  | 'CHECKING'
+  | 'BLOCKED'
+  | 'UNREADABLE'
+  | 'MISALIGNED'
+  | 'NO_REF';
+export type PriorityLevel = 'NONE' | 'P1_EBIKE' | 'P2_OBSTACLE' | 'P3_REVIEW';
+export type OverlayMode = 'hud' | 'diff' | 'raw';
+export type SimScenario =
+  | 'clear'
+  | 'metal_chair'
+  | 'cardboard_boxes'
+  | 'mixed_compare'
+  | 'unknown_item'
+  | 'occluded'
+  | 'dim_light'
+  | 'unknown_spot'
+  | 'box'
+  | 'ebike'
+  | 'bicycle'
+  | 'person'
+  | 'hard_shadow';
+export type ReviewAction =
+  | 'confirmed_cleared'
+  | 'false_positive'
+  | 'facility_updated';
+
+// V3 Flammable Corridor Patrol Types (monster maker · OpenSpec V3)
+export type FlammableCategory = 'flammable' | 'non_flammable' | 'unknown';
+export type RecognitionMode = 'auto' | 'orb' | 'aruco';
+export type CleanupAction =
+  | 'confirm_correct'
+  | 'mark_wrong'
+  | 'new_facility'
+  | 'mark_cleared';
+export type PatrolStateV3 =
+  | 'CLEAR'
+  | 'DETECTED'
+  | 'UNKNOWN_OBJ'
+  | 'UNREADABLE'
+  | 'UNKNOWN_SPOT'
+  | 'MISALIGNED'
+  | 'NO_REF';
+
+export interface SpotMatchInfo {
+  method: 'aruco' | 'orb' | 'manual' | 'none';
+  match_count: number;
+  runner_up_count: number;
+  recognized_spot_id: string | null;
+  stable: boolean;
+}
+
+export interface CleanupItem {
+  id: string;
+  rank: number;
+  hazard_score: number;
+  spot_id: string;
+  spot_name: string;
+  category: FlammableCategory;
+  label: string;
+  confidence: number;
+  occupancy_pct: number;
+  flammable_coeff: number;
+  location_coeff: number;
+  rounds_present: number;
+  round_coeff: number;
+  first_seen: string;
+  flags: string[]; // e.g. ['repeat_dumping', 'needs_human', 'simulated']
+  sound_alert: boolean;
+  review_status: 'pending' | CleanupAction;
+  snapshot_url: string | null;
+  is_simulated: boolean;
+}
+
+export interface RecognitionConfigPatch {
+  mode?: RecognitionMode;
+  repeat_threshold?: number;
+}
+
+export interface GimbalTelemetry {
+  yaw: number;             // 0..4095, center 2048
+  pitch: number;           // 0..4095, center 2048
+  yaw_deg: number;         // -180..+180
+  pitch_deg: number;       // -90..+90
+  connected: boolean;
+  simulated: boolean;
+  torque_enabled: boolean;
+  moving: boolean;
+  last_error: string | null;
+  port: string;
+  detected_ids: number[];
+  yaw_voltage_v: number;
+  pitch_voltage_v: number;
+  yaw_temp_c: number;
+  pitch_temp_c: number;
+  yaw_load_pct: number;
+  pitch_load_pct: number;
+  host_platform: string;
+}
+
+export interface QualityMetrics {
+  ok: boolean;
+  brightness: number;      // 0..255
+  sharpness: number;       // Laplacian variance
+  alignment_ok: boolean;
+  alignment_score: number; // 0..1
+  reason: string | null;
+}
+
+export interface DetectionBox {
+  label: string;
+  confidence: number;
+  bbox: [number, number, number, number]; // normalized 0..1 [x1,y1,x2,y2]
+  category: 'flammable' | 'non_flammable' | 'ebike' | 'bicycle' | 'person' | 'unknown';
+  in_zone: boolean;
+  occupancy_pct?: number;
+  hazard_score?: number;
+  rounds_present?: number;
+}
+
+export interface PresetSpot {
+  id: string;
+  name: string;
+  floor: string;
+  yaw: number;
+  pitch: number;
+  zone: [number, number, number, number]; // normalized 0..1 [x1,y1,x2,y2]
+  has_reference: boolean;
+  last_state: DetectionState;
+  last_checked: string | null;
+  occupancy_ratio: number;
+  location_coeff?: number;
+  aruco_id?: number;
+  redump_count?: number;
+  repeat_dumping?: boolean;
+  polygon?: [number, number][];
+}
+
+export interface IncidentRecord {
+  id: string;
+  timestamp: string;
+  spot_id: string;
+  spot_name: string;
+  state: DetectionState;
+  priority: PriorityLevel;
+  label: string;
+  occupancy_ratio: number;
+  streak: number;
+  snapshot_url: string | null;
+  review_status: 'pending' | ReviewAction;
+  is_simulated: boolean;
+}
+
+export interface WeeklyHotspot {
+  spot_id: string;
+  spot_name: string;
+  floor: string;
+  total_blocks: number;
+  ebike_blocks: number;
+  avg_duration_min: number;
+  daily_counts: number[]; // length 7 (Mon..Sun)
+  is_simulated: boolean;
+}
+
+export interface PidConfig {
+  kp_x: number;
+  ki_x: number;
+  kd_x: number;
+  kp_y: number;
+  ki_y: number;
+  kd_y: number;
+  deadzone: number;
+  max_output: number;
+  reverse_x: boolean;
+  reverse_y: boolean;
+}
+
+export interface ThresholdConfig {
+  check_interval_sec: number;
+  ebike_conf: number;
+  min_brightness: number;
+  min_sharpness: number;
+  enable_align: boolean;
+}
+
+export interface SentinelState {
+  connection: 'live_hardware' | 'backend_sim' | 'standalone_demo';
+  mode: SystemMode;
+  patrol_running: boolean;
+  active_spot_id: string;
+  state: DetectionState;
+  priority: PriorityLevel;
+  primary_label: string;
+  occupancy_ratio: number;
+  streak: number;
+  fps: number;
+  latency_ms: number;
+  local_alert_active: boolean;
+  sim_scenario: SimScenario;
+  gimbal: GimbalTelemetry;
+  quality: QualityMetrics;
+  detections: DetectionBox[];
+  presets: PresetSpot[];
+  incidents: IncidentRecord[];
+  weekly_hotspots: WeeklyHotspot[];
+  pid: PidConfig;
+  thresholds: ThresholdConfig;
+  negative_bank_count: number;
+  updated_at: string;
+  // V3 Flammable Corridor Patrol Fields
+  v3_state?: PatrolStateV3;
+  patrol_round?: number;
+  next_spot_id?: string;
+  patrol_schedule?: string[];
+  repeat_threshold?: number;
+  recognition_mode?: RecognitionMode;
+  spot_match?: SpotMatchInfo;
+  sound_alert_active?: boolean;
+  cleanup_queue?: CleanupItem[];
+}
+
+export interface SentinelActions {
+  setMode: (mode: SystemMode) => Promise<void>;
+  togglePatrol: (running: boolean) => Promise<void>;
+  gotoPreset: (spotId: string) => Promise<void>;
+  savePresetPose: (spotId: string) => Promise<void>;
+  updateZone: (spotId: string, zone: [number, number, number, number]) => Promise<void>;
+  captureReference: (spotId?: string) => Promise<void>;
+  moveGimbal: (yaw?: number, pitch?: number) => Promise<void>;
+  jogGimbal: (deltaYaw: number, deltaPitch: number) => Promise<void>;
+  centerGimbal: () => Promise<void>;
+  setTorque: (enabled: boolean) => Promise<void>;
+  calibrateGimbal: (
+    axis: 'both' | 'yaw' | 'pitch',
+    confirm: string
+  ) => Promise<{ ok: boolean; message: string }>;
+  updatePid: (patch: Partial<PidConfig>) => Promise<void>;
+  updateThresholds: (patch: Partial<ThresholdConfig>) => Promise<void>;
+  reviewIncident: (id: string, action: ReviewAction) => Promise<void>;
+  setSimScenario: (scenario: SimScenario) => Promise<void>;
+  // V3 Flammable Corridor Patrol Actions
+  advanceRound: () => Promise<void>;
+  reviewCleanupItem: (itemId: string, action: CleanupAction) => Promise<void>;
+  updateRecognitionConfig: (patch: RecognitionConfigPatch) => Promise<void>;
+}
+
+export interface SentinelController {
+  data: SentinelState;
+  overlay: OverlayMode;
+  setOverlay: (m: OverlayMode) => void;
+  streamUrl: string | null;
+  actions: SentinelActions;
+}

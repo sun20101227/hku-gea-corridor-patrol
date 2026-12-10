@@ -1,0 +1,21 @@
+# HKU GEA Corridor Sentinel — Backend Python Dependencies
+# Tested on Raspberry Pi OS (Python 3.10+) and desktop dev environments.
+#
+# NOTE (HKU GEA Raspberry Pi Kit):
+# `scservo_sdk` (package `ftservo-python-sdk`) is pre-installed in the workshop
+# `.venv` (`python -m pip install ftservo-python-sdk pyserial`). Keep it enabled
+# on Raspberry Pi for live ESP32 + 2x STS3215 serial bus control; on laptops
+# without the SDK or serial adapter, Corridor Sentinel falls back cleanly to
+# Simulation Mode automatically.
+# ftservo-python-sdk>=1.0.0
+
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.32.0,<1.0.0
+pydantic>=2.9.0,<3.0.0
+opencv-python-headless>=4.10.0
+numpy>=1.26.0
+ultralytics>=8.3.0,<9.0.0
+pyserial>=3.5,<4.0
+# Optional dev/test dependency for FastAPI TestClient smoke tests:
+# httpx>=0.27.0
+# pytest>=8.0.0

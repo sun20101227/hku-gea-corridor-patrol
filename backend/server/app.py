@@ -1,0 +1,1186 @@
+"""FastAPI application for HKU GEA Corridor Sentinel.
+
+Provides:
+- Complete REST control & telemetry API (Section 3 of architecture contract)
+- Async MJPEG live video streaming (`/api/stream?overlay=hud|diff|raw`)
+- Path-traversal-protected alert snapshot serving (`/api/alerts/{filename}`)
+- 5 Hz + immediate-change WebSocket telemetry broadcast (`/ws/telemetry`)
+- Automatic static SPA mount for `frontend/dist` at `/` when built
+"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import asdict, is_dataclass
+import inspect
+import logging
+import mimetypes
+from pathlib import Path
+from typing import Any, AsyncIterator, Callable
+
+from fastapi import (
+    Body,
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from backend.config import Settings, get_settings
+from backend.server.schemas import (
+    CalibrateRequest,
+    CalibrateResponse,
+    CaptureRefRequest,
+    CleanupActionRequest,
+    GimbalJogRequest,
+    GimbalMoveRequest,
+    ModeRequest,
+    OverlayMode,
+    PatrolToggleRequest,
+    PidUpdateRequest,
+    RecognitionConfigRequest,
+    ReviewIncidentRequest,
+    SimScenarioRequest,
+    ThresholdUpdateRequest,
+    TorqueRequest,
+    ZoneUpdateRequest,
+)
+
+logger = logging.getLogger("sentinel.server")
+
+_ALLOWED_ALERT_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+_STREAM_TARGET_FPS = 18.0
+_WS_HEARTBEAT_SEC = 0.20  # ~5 Hz steady telemetry push
+_WS_MIN_PUSH_INTERVAL_SEC = 0.05  # Cap immediate burst pushes at <=20 Hz
+
+
+# ---------------------------------------------------------------------------
+# Internal Helpers (serialization, DI wiring, defensive method calls)
+# ---------------------------------------------------------------------------
+
+
+def _to_jsonable(value: Any) -> Any:
+    """Recursively convert dataclasses, Pydantic models, Paths, etc. to JSON primitives."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Path):
+        return str(value)
+    if hasattr(value, "model_dump") and callable(value.model_dump):
+        return _to_jsonable(value.model_dump())
+    if is_dataclass(value) and not isinstance(value, type):
+        return _to_jsonable(asdict(value))
+    if isinstance(value, dict):
+        return {str(k): _to_jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_to_jsonable(v) for v in value]
+    return str(value)
+
+
+def _instantiate_with_signature(cls: type[Any], candidates: dict[str, Any]) -> Any:
+    """Instantiate `cls` passing only keyword arguments accepted by its `__init__`."""
+    sig = inspect.signature(cls.__init__)
+    params = sig.parameters
+    accepts_var_kw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+    if accepts_var_kw:
+        # Prefer canonical keys when **kwargs is accepted.
+        accepted = {k: v for k, v in candidates.items() if k in params}
+        if accepted:
+            return cls(**accepted)
+    kwargs: dict[str, Any] = {}
+    for name, param in params.items():
+        if name == "self":
+            continue
+        if name in candidates:
+            kwargs[name] = candidates[name]
+    return cls(**kwargs)
+
+
+def _call_patch_method(fn: Callable[..., Any], patch: dict[str, Any]) -> Any:
+    """Invoke an engine update helper whether it expects `(patch_dict)` or `(**kwargs)`."""
+    sig = inspect.signature(fn)
+    params = [p for p in sig.parameters.values() if p.name != "self"]
+    if not params:
+        return fn()
+
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+    positional = [
+        p
+        for p in params
+        if p.kind
+        in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        )
+    ]
+
+    # Case 1: `def update_pid(self, **kwargs)`
+    if has_var_kw and not positional:
+        return fn(**patch)
+
+    # Case 2: `def update_pid(self, updates: dict)` / `def update_pid(self, kwargs: dict)`
+    if len(positional) == 1 and positional[0].name not in patch:
+        return fn(patch)
+
+    # Case 3: explicit keyword parameters
+    if has_var_kw:
+        return fn(**patch)
+    accepted = {k: v for k, v in patch.items() if k in sig.parameters}
+    return fn(**accepted)
+
+
+def _call_optional_kwargs(
+    fn: Callable[..., Any],
+    required_kwargs: dict[str, Any],
+    optional_kwargs: dict[str, Any],
+) -> Any:
+    """Call `fn` with required kwargs plus any non-None optional kwargs supported by `fn`."""
+    sig = inspect.signature(fn)
+    has_var_kw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+    kwargs = dict(required_kwargs)
+    for key, val in optional_kwargs.items():
+        if val is not None and (has_var_kw or key in sig.parameters):
+            kwargs[key] = val
+    return fn(**kwargs)
+
+
+def _build_engine(settings: Settings) -> Any:
+    """Assemble hardware drivers, CV pipeline, storage, and PatrolEngine."""
+    from backend.core.patrol_engine import PatrolEngine
+    from backend.core.storage import StorageManager
+    from backend.hardware.camera_capture import create_camera
+    from backend.hardware.pid_controller import GimbalPIDController
+    from backend.hardware.sts3215_driver import create_gimbal_driver
+    from backend.vision.baseline_diff import BaselineDiffAnalyzer
+    from backend.vision.yolo_detector import create_detector
+
+    settings.ensure_data_dirs()
+
+    gimbal = create_gimbal_driver(
+        port=settings.serial_port,
+        baudrate=settings.baudrate,
+        force_sim=settings.force_sim,
+    )
+    pid = GimbalPIDController()
+    camera = create_camera(
+        index=settings.camera_index,
+        width=settings.frame_width,
+        height=settings.frame_height,
+        force_sim=settings.force_sim,
+    )
+    analyzer = BaselineDiffAnalyzer(
+        min_brightness=settings.min_brightness,
+        min_sharpness=settings.min_sharpness,
+        min_area_frac=settings.min_area_frac,
+        min_ebike_overlap=settings.min_ebike_overlap,
+        enable_align=settings.enable_align,
+    )
+    detector = _call_optional_kwargs(
+        create_detector,
+        {
+            "ebike_model_path": settings.resolved_ebike_model_path,
+            "people_model_path": settings.resolved_people_model_path,
+            "camera": camera,
+            "force_sim": settings.force_sim,
+        },
+        {
+            "imgsz": settings.yolo_imgsz,
+            "yolo_imgsz": settings.yolo_imgsz,
+        },
+    )
+
+    gimbal_sim = bool(
+        getattr(gimbal, "is_simulated", None)
+        if getattr(gimbal, "is_simulated", None) is not None
+        else getattr(gimbal.get_pose(), "simulated", settings.force_sim)
+    )
+    camera_sim = bool(getattr(camera, "is_simulated", settings.force_sim))
+    is_simulated = bool(settings.force_sim or gimbal_sim or camera_sim)
+
+    storage = _instantiate_with_signature(
+        StorageManager,
+        {
+            "data_dir": settings.data_dir,
+            "base_dir": settings.data_dir,
+            "root_dir": settings.data_dir,
+            "simulated": is_simulated,
+            "is_simulated": is_simulated,
+            "sim_mode": is_simulated,
+            "settings": settings,
+        },
+    )
+
+    engine = _instantiate_with_signature(
+        PatrolEngine,
+        {
+            "gimbal": gimbal,
+            "gimbal_driver": gimbal,
+            "servo_driver": gimbal,
+            "driver": gimbal,
+            "pid": pid,
+            "pid_controller": pid,
+            "camera": camera,
+            "cam": camera,
+            "analyzer": analyzer,
+            "diff_analyzer": analyzer,
+            "baseline_analyzer": analyzer,
+            "vision_analyzer": analyzer,
+            "detector": detector,
+            "yolo_detector": detector,
+            "yolo": detector,
+            "storage": storage,
+            "storage_manager": storage,
+            "store": storage,
+            "settings": settings,
+            "config": settings,
+            "check_interval_sec": settings.check_interval_sec,
+            "ebike_conf": settings.ebike_conf,
+            "enable_align": settings.enable_align,
+            "recognition_mode": settings.recognition_mode,
+            "repeat_threshold": settings.repeat_threshold,
+        },
+    )
+    return engine
+
+
+# ---------------------------------------------------------------------------
+# WebSocket Telemetry Broadcast Hub
+# ---------------------------------------------------------------------------
+
+
+class TelemetryHub:
+    """Manages `/ws/telemetry` connections and pushes snapshots at ~5 Hz + on change."""
+
+    def __init__(self, get_engine: Callable[[], Any | None]) -> None:
+        self._get_engine = get_engine
+        self._clients: set[WebSocket] = set()
+        self._change_event: asyncio.Event | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._running = False
+        self._last_push_time = 0.0
+
+    def start(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._change_event = asyncio.Event()
+        self._running = True
+        self._task = asyncio.create_task(self._broadcast_loop(), name="ws-telemetry-hub")
+
+    async def stop(self) -> None:
+        self._running = False
+        if self._change_event is not None:
+            self._change_event.set()
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+
+        clients = list(self._clients)
+        self._clients.clear()
+        for ws in clients:
+            try:
+                await ws.close(code=1001, reason="Server shutting down")
+            except Exception:
+                pass
+
+    def register(self, ws: WebSocket) -> None:
+        self._clients.add(ws)
+
+    def unregister(self, ws: WebSocket) -> None:
+        self._clients.discard(ws)
+
+    def notify_from_any_thread(self, *_args: Any, **_kwargs: Any) -> None:
+        """Thread-safe trigger suitable for `PatrolEngine.register_listener(cb)`."""
+        loop = self._loop
+        event = self._change_event
+        if loop is None or event is None or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:
+            pass
+
+    def notify_change(self) -> None:
+        """Request an immediate telemetry push from inside the asyncio event loop."""
+        if self._change_event is not None:
+            self._change_event.set()
+
+    async def broadcast_once(self) -> None:
+        if not self._clients:
+            return
+        engine = self._get_engine()
+        if engine is None:
+            return
+
+        try:
+            snapshot = await asyncio.to_thread(engine.get_snapshot_state)
+            payload = _to_jsonable(snapshot)
+        except Exception as exc:
+            logger.debug("Telemetry snapshot failed: %s", exc)
+            return
+
+        stale: list[WebSocket] = []
+        for ws in list(self._clients):
+            try:
+                await asyncio.wait_for(ws.send_json(payload), timeout=1.5)
+            except Exception:
+                stale.append(ws)
+        for ws in stale:
+            self._clients.discard(ws)
+
+    async def _broadcast_loop(self) -> None:
+        assert self._change_event is not None
+        loop = asyncio.get_running_loop()
+        while self._running:
+            try:
+                await asyncio.wait_for(
+                    self._change_event.wait(),
+                    timeout=_WS_HEARTBEAT_SEC,
+                )
+            except asyncio.TimeoutError:
+                pass
+            except asyncio.CancelledError:
+                break
+
+            if not self._running:
+                break
+
+            self._change_event.clear()
+
+            now = loop.time()
+            elapsed = now - self._last_push_time
+            if elapsed < _WS_MIN_PUSH_INTERVAL_SEC:
+                await asyncio.sleep(_WS_MIN_PUSH_INTERVAL_SEC - elapsed)
+
+            if self._clients:
+                await self.broadcast_once()
+                self._last_push_time = loop.time()
+
+
+# ---------------------------------------------------------------------------
+# FastAPI Application Factory
+# ---------------------------------------------------------------------------
+
+
+def create_app(
+    settings: Settings | None = None,
+    engine: Any | None = None,
+) -> FastAPI:
+    """Create and configure the Corridor Sentinel FastAPI application."""
+    cfg = settings if settings is not None else get_settings()
+    injected_engine = engine
+    engine_holder: dict[str, Any] = {"engine": injected_engine}
+
+    def _get_engine() -> Any | None:
+        return engine_holder["engine"]
+
+    def _require_engine() -> Any:
+        eng = engine_holder["engine"]
+        if eng is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Sentinel patrol engine is not initialized yet.",
+            )
+        return eng
+
+    hub = TelemetryHub(_get_engine)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        active_cfg = settings if settings is not None else get_settings()
+        active_cfg.ensure_data_dirs()
+
+        eng = engine_holder["engine"]
+        if eng is None:
+            eng = await asyncio.to_thread(_build_engine, active_cfg)
+            engine_holder["engine"] = eng
+
+        _app.state.settings = active_cfg
+        _app.state.engine = eng
+        _app.state.telemetry_hub = hub
+
+        hub.start()
+        if hasattr(eng, "register_listener") and callable(eng.register_listener):
+            try:
+                eng.register_listener(hub.notify_from_any_thread)
+            except Exception as exc:
+                logger.warning("Could not register engine telemetry listener: %s", exc)
+
+        if hasattr(eng, "start") and callable(eng.start):
+            await asyncio.to_thread(eng.start)
+
+        logger.info("Corridor Sentinel engine started.")
+        try:
+            yield
+        finally:
+            if hasattr(eng, "unregister_listener") and callable(eng.unregister_listener):
+                try:
+                    eng.unregister_listener(hub.notify_from_any_thread)
+                except Exception:
+                    pass
+            await hub.stop()
+            if hasattr(eng, "stop") and callable(eng.stop):
+                try:
+                    await asyncio.to_thread(eng.stop)
+                except Exception as exc:
+                    logger.warning("Error stopping PatrolEngine: %s", exc)
+            if injected_engine is None:
+                engine_holder["engine"] = None
+            logger.info("Corridor Sentinel engine stopped cleanly.")
+
+    fastapi_app = FastAPI(
+        title="HKU GEA Corridor Sentinel API",
+        version="1.0.0",
+        description=(
+            "Autonomous 2-axis STS3215 gimbal vision backend for high-rise "
+            "corridor obstruction & e-bike fire-hazard monitoring."
+        ),
+        lifespan=lifespan,
+    )
+    fastapi_app.state.settings = cfg
+
+    # CORS: allow Vite dev server (localhost:5173) and LAN demo clients
+    fastapi_app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:4173",
+            "http://127.0.0.1:4173",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+        ],
+        allow_origin_regex=(
+            r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$"
+        ),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # -----------------------------------------------------------------------
+    # Status, Health & Live MJPEG Video Stream
+    # -----------------------------------------------------------------------
+
+    @fastapi_app.get("/api/health", tags=["system"])
+    async def get_health() -> dict[str, Any]:
+        eng = _get_engine()
+        return {
+            "ok": eng is not None,
+            "service": "corridor-sentinel",
+            "version": "1.0.0",
+        }
+
+    @fastapi_app.get("/api/status", tags=["telemetry"])
+    async def get_status() -> JSONResponse:
+        eng = _require_engine()
+        snapshot = await asyncio.to_thread(eng.get_snapshot_state)
+        return JSONResponse(content=_to_jsonable(snapshot))
+
+    @fastapi_app.get("/api/stream", tags=["video"])
+    async def stream_mjpeg(
+        request: Request,
+        overlay: OverlayMode = Query(
+            default="hud",
+            description="Video overlay mode: hud | diff | raw",
+        ),
+        max_frames: int | None = Query(
+            default=None,
+            ge=1,
+            description="Optional frame cap (primarily for diagnostics/tests; omit for continuous stream).",
+        ),
+    ) -> StreamingResponse:
+        eng = _require_engine()
+        frame_interval = 1.0 / _STREAM_TARGET_FPS
+
+        async def _mjpeg_generator() -> AsyncIterator[bytes]:
+            loop = asyncio.get_running_loop()
+            sent = 0
+            while True:
+                if await request.is_disconnected():
+                    break
+                tick_start = loop.time()
+                try:
+                    jpeg_bytes: bytes | None = await asyncio.to_thread(
+                        eng.get_jpeg_frame, overlay
+                    )
+                except asyncio.CancelledError:
+                    break
+                except Exception as exc:
+                    logger.debug("MJPEG frame read error: %s", exc)
+                    await asyncio.sleep(0.1)
+                    continue
+
+                if jpeg_bytes:
+                    header = (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        + f"Content-Length: {len(jpeg_bytes)}\r\n\r\n".encode("ascii")
+                    )
+                    yield header + jpeg_bytes + b"\r\n"
+                    sent += 1
+                    if max_frames is not None and sent >= max_frames:
+                        break
+
+                elapsed = loop.time() - tick_start
+                sleep_for = max(0.01, frame_interval - elapsed)
+                try:
+                    await asyncio.sleep(sleep_for)
+                except asyncio.CancelledError:
+                    break
+
+        return StreamingResponse(
+            _mjpeg_generator(),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={
+                "Cache-Control": "no-cache, no-store, must-revalidate",
+                "Pragma": "no-cache",
+                "Expires": "0",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @fastapi_app.get("/api/alerts/{filename}", tags=["alerts"])
+    async def get_alert_snapshot(filename: str) -> FileResponse:
+        # Strict path-traversal validation
+        if (
+            not filename
+            or filename in {".", ".."}
+            or "/" in filename
+            or "\\" in filename
+            or ".." in filename
+            or "\x00" in filename
+            or filename.startswith(".")
+            or Path(filename).name != filename
+        ):
+            raise HTTPException(status_code=400, detail="Invalid snapshot filename.")
+
+        suffix = Path(filename).suffix.lower()
+        if suffix not in _ALLOWED_ALERT_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported alert image file extension.",
+            )
+
+        active_cfg: Settings = getattr(fastapi_app.state, "settings", cfg)
+        alerts_root = active_cfg.alerts_dir.resolve()
+        eng = _get_engine()
+        if eng is not None and hasattr(eng, "storage"):
+            storage_alerts = getattr(eng.storage, "alerts_dir", None)
+            if storage_alerts:
+                alerts_root = Path(storage_alerts).resolve()
+
+        candidate = (alerts_root / filename).resolve()
+        try:
+            is_inside = candidate.is_relative_to(alerts_root)
+        except AttributeError:
+            is_inside = str(candidate).startswith(str(alerts_root))
+
+        if not is_inside or candidate.parent != alerts_root:
+            raise HTTPException(status_code=400, detail="Invalid snapshot path.")
+        if not candidate.is_file():
+            raise HTTPException(status_code=404, detail="Alert snapshot not found.")
+
+        media_type = mimetypes.guess_type(str(candidate))[0] or "image/jpeg"
+        return FileResponse(
+            path=candidate,
+            media_type=media_type,
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    # -----------------------------------------------------------------------
+    # Mode, Patrol & Preset Waypoints
+    # -----------------------------------------------------------------------
+
+    @fastapi_app.post("/api/mode", tags=["control"])
+    async def set_mode(body: ModeRequest) -> JSONResponse:
+        eng = _require_engine()
+        try:
+            res = await asyncio.to_thread(eng.set_mode, body.mode)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if not isinstance(data, dict):
+            data = {"ok": True, "mode": body.mode}
+        data.setdefault("ok", True)
+        data.setdefault("mode", body.mode)
+        return JSONResponse(content=data)
+
+    @fastapi_app.post("/api/patrol/toggle", tags=["control"])
+    async def toggle_patrol(body: PatrolToggleRequest) -> JSONResponse:
+        eng = _require_engine()
+        res = await asyncio.to_thread(eng.set_patrol_running, body.running)
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if not isinstance(data, dict):
+            data = {"ok": True, "patrol_running": body.running}
+        data.setdefault("ok", True)
+        data.setdefault("patrol_running", body.running)
+        return JSONResponse(content=data)
+
+    @fastapi_app.post("/api/patrol/advance-round", tags=["control"])
+    async def advance_patrol_round() -> JSONResponse:
+        eng = _require_engine()
+        if not hasattr(eng, "advance_round") or not callable(eng.advance_round):
+            raise HTTPException(
+                status_code=501,
+                detail="advance_round is not implemented on patrol engine.",
+            )
+        res = await asyncio.to_thread(eng.advance_round)
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if not isinstance(data, dict):
+            data = {"ok": True}
+        data.setdefault("ok", True)
+        if "patrol_round" not in data or "next_spot_id" not in data:
+            snapshot = await asyncio.to_thread(eng.get_snapshot_state)
+            if isinstance(snapshot, dict):
+                data.setdefault("patrol_round", snapshot.get("patrol_round", 1))
+                data.setdefault("active_spot_id", snapshot.get("active_spot_id"))
+                data.setdefault("next_spot_id", snapshot.get("next_spot_id"))
+                data.setdefault("patrol_schedule", snapshot.get("patrol_schedule"))
+                data.setdefault("sound_alert_active", snapshot.get("sound_alert_active", False))
+        return JSONResponse(content=data)
+
+    @fastapi_app.post("/api/presets/{spot_id}/goto", tags=["presets"])
+    async def goto_preset(spot_id: str) -> JSONResponse:
+        eng = _require_engine()
+        try:
+            res = await asyncio.to_thread(eng.goto_preset, spot_id)
+        except (KeyError, LookupError) as exc:
+            raise HTTPException(
+                status_code=404, detail=f"Unknown preset spot: {spot_id}"
+            ) from exc
+        except ValueError as exc:
+            status = 404 if "not found" in str(exc).lower() or "unknown" in str(exc).lower() else 400
+            raise HTTPException(status_code=status, detail=str(exc)) from exc
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if not isinstance(data, dict):
+            data = {"ok": True, "active_spot_id": spot_id}
+        if data.get("ok") is False and "not found" in str(data.get("message", "")).lower():
+            raise HTTPException(status_code=404, detail=data.get("message"))
+        data.setdefault("ok", True)
+        data.setdefault("active_spot_id", spot_id)
+        return JSONResponse(content=data)
+
+    @fastapi_app.post("/api/presets/{spot_id}/save-pose", tags=["presets"])
+    async def save_preset_pose(spot_id: str) -> JSONResponse:
+        eng = _require_engine()
+        try:
+            res = await asyncio.to_thread(eng.save_preset_pose, spot_id)
+        except (KeyError, LookupError) as exc:
+            raise HTTPException(
+                status_code=404, detail=f"Unknown preset spot: {spot_id}"
+            ) from exc
+        except ValueError as exc:
+            status = 404 if "not found" in str(exc).lower() or "unknown" in str(exc).lower() else 400
+            raise HTTPException(status_code=status, detail=str(exc)) from exc
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if not isinstance(data, dict):
+            data = {"ok": True, "spot_id": spot_id}
+        data.setdefault("ok", True)
+        data.setdefault("spot_id", spot_id)
+        return JSONResponse(content=data)
+
+    @fastapi_app.post("/api/presets/{spot_id}/zone", tags=["presets"])
+    async def update_preset_zone(
+        spot_id: str,
+        body: ZoneUpdateRequest,
+    ) -> JSONResponse:
+        eng = _require_engine()
+        zone_list = list(body.zone)
+
+        handler: Callable[..., Any] | None = None
+        for attr in ("update_preset_zone", "set_preset_zone", "update_zone", "set_zone"):
+            candidate = getattr(eng, attr, None)
+            if callable(candidate):
+                handler = candidate
+                break
+
+        if handler is None and hasattr(eng, "storage"):
+            for attr in ("update_preset_zone", "set_preset_zone", "update_zone"):
+                candidate = getattr(eng.storage, attr, None)
+                if callable(candidate):
+                    handler = candidate
+                    break
+
+        if handler is None:
+            raise HTTPException(
+                status_code=501,
+                detail="Zone update handler is not implemented on patrol engine.",
+            )
+
+        try:
+            res = await asyncio.to_thread(handler, spot_id, zone_list)
+        except (KeyError, LookupError) as exc:
+            raise HTTPException(
+                status_code=404, detail=f"Unknown preset spot: {spot_id}"
+            ) from exc
+        except ValueError as exc:
+            status = 404 if "not found" in str(exc).lower() or "unknown" in str(exc).lower() else 400
+            raise HTTPException(status_code=status, detail=str(exc)) from exc
+
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if not isinstance(data, dict):
+            data = {"ok": True, "spot_id": spot_id, "zone": zone_list}
+        data.setdefault("ok", True)
+        data.setdefault("spot_id", spot_id)
+        data.setdefault("zone", zone_list)
+        return JSONResponse(content=data)
+
+    @fastapi_app.post("/api/reference/capture", tags=["vision"])
+    async def capture_reference(
+        body: CaptureRefRequest | None = Body(default=None),
+    ) -> JSONResponse:
+        eng = _require_engine()
+        spot_id = body.spot_id if body is not None else None
+        try:
+            res = await asyncio.to_thread(eng.capture_reference, spot_id)
+        except (KeyError, LookupError) as exc:
+            raise HTTPException(
+                status_code=404, detail=f"Unknown preset spot: {spot_id}"
+            ) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if not isinstance(data, dict):
+            data = {"ok": True, "spot_id": spot_id}
+        data.setdefault("ok", True)
+        return JSONResponse(content=data)
+
+    # -----------------------------------------------------------------------
+    # Gimbal Control & Safe STS3215 EEPROM Midpoint Calibration
+    # -----------------------------------------------------------------------
+
+    @fastapi_app.post("/api/gimbal/move", tags=["gimbal"])
+    async def move_gimbal(body: GimbalMoveRequest) -> JSONResponse:
+        eng = _require_engine()
+        res = await asyncio.to_thread(
+            _call_optional_kwargs,
+            eng.move_gimbal,
+            {"yaw": body.yaw, "pitch": body.pitch},
+            {"speed": body.speed, "acc": body.acc},
+        )
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if isinstance(data, dict) and "ok" in data:
+            return JSONResponse(content=data)
+        return JSONResponse(content={"ok": True, "gimbal": data})
+
+    @fastapi_app.post("/api/gimbal/jog", tags=["gimbal"])
+    async def jog_gimbal(body: GimbalJogRequest) -> JSONResponse:
+        eng = _require_engine()
+        sig = inspect.signature(eng.jog_gimbal)
+        params = list(sig.parameters.keys())
+        if "delta_yaw" in params or "delta_pitch" in params:
+            req_kw = {"delta_yaw": body.delta_yaw, "delta_pitch": body.delta_pitch}
+        elif "dy" in params or "dp" in params:
+            req_kw = {"dy": body.delta_yaw, "dp": body.delta_pitch}
+        else:
+            req_kw = {}
+
+        if req_kw:
+            res = await asyncio.to_thread(
+                _call_optional_kwargs,
+                eng.jog_gimbal,
+                req_kw,
+                {"speed": body.speed, "acc": body.acc},
+            )
+        else:
+            res = await asyncio.to_thread(
+                eng.jog_gimbal, body.delta_yaw, body.delta_pitch
+            )
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if isinstance(data, dict) and "ok" in data:
+            return JSONResponse(content=data)
+        return JSONResponse(content={"ok": True, "gimbal": data})
+
+    @fastapi_app.post("/api/gimbal/center", tags=["gimbal"])
+    async def center_gimbal() -> JSONResponse:
+        eng = _require_engine()
+        res = await asyncio.to_thread(eng.center_gimbal)
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if isinstance(data, dict) and "ok" in data:
+            return JSONResponse(content=data)
+        return JSONResponse(content={"ok": True, "gimbal": data})
+
+    @fastapi_app.post("/api/gimbal/torque", tags=["gimbal"])
+    async def set_gimbal_torque(body: TorqueRequest) -> JSONResponse:
+        eng = _require_engine()
+        if hasattr(eng, "set_torque") and callable(eng.set_torque):
+            res = await asyncio.to_thread(eng.set_torque, body.enabled)
+            data = _to_jsonable(res)
+        elif hasattr(eng, "gimbal") and hasattr(eng.gimbal, "set_torque"):
+            ok = await asyncio.to_thread(eng.gimbal.set_torque, body.enabled)
+            data = {"ok": bool(ok), "torque_enabled": body.enabled}
+        else:
+            raise HTTPException(
+                status_code=501,
+                detail="Torque control is not implemented on patrol engine.",
+            )
+
+        hub.notify_change()
+        if not isinstance(data, dict):
+            data = {"ok": bool(data), "torque_enabled": body.enabled}
+
+        data.setdefault("ok", True)
+        if "gimbal" not in data or not isinstance(data["gimbal"], dict):
+            snapshot = await asyncio.to_thread(eng.get_snapshot_state)
+            if isinstance(snapshot, dict) and isinstance(snapshot.get("gimbal"), dict):
+                data["gimbal"] = _to_jsonable(snapshot["gimbal"])
+        if "torque_enabled" not in data:
+            gimbal_dict = data.get("gimbal") if isinstance(data.get("gimbal"), dict) else {}
+            data["torque_enabled"] = bool(gimbal_dict.get("torque_enabled", body.enabled))
+        return JSONResponse(content=data)
+
+    @fastapi_app.post(
+        "/api/gimbal/calibrate",
+        response_model=CalibrateResponse,
+        tags=["gimbal"],
+    )
+    async def calibrate_gimbal(body: CalibrateRequest) -> CalibrateResponse:
+        eng = _require_engine()
+
+        # Defense-in-depth safety guard: mirror official gimbal_calibration.py YES check
+        if body.confirm != "YES":
+            snapshot = await asyncio.to_thread(eng.get_snapshot_state)
+            gimbal_state = (
+                snapshot.get("gimbal", {}) if isinstance(snapshot, dict) else {}
+            )
+            return CalibrateResponse(
+                ok=False,
+                yaw=int(gimbal_state.get("yaw", 2048)),
+                pitch=int(gimbal_state.get("pitch", 2048)),
+                yaw_offset=0,
+                pitch_offset=0,
+                message=(
+                    'Calibration aborted: confirmation token must be exact "YES" '
+                    "before writing STS3215 EEPROM midpoint."
+                ),
+            )
+
+        res = await asyncio.to_thread(eng.calibrate_gimbal, body.axis, body.confirm)
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if isinstance(data, dict):
+            return CalibrateResponse(
+                ok=bool(data.get("ok", False)),
+                yaw=int(data.get("yaw", 2048)),
+                pitch=int(data.get("pitch", 2048)),
+                yaw_offset=int(data.get("yaw_offset", 0)),
+                pitch_offset=int(data.get("pitch_offset", 0)),
+                message=str(data.get("message", "")),
+            )
+        return CalibrateResponse(ok=True, message="Midpoint calibration completed.")
+
+    # -----------------------------------------------------------------------
+    # PID & Vision Threshold Tuning
+    # -----------------------------------------------------------------------
+
+    @fastapi_app.post("/api/config/pid", tags=["config"])
+    async def update_pid(body: PidUpdateRequest) -> JSONResponse:
+        eng = _require_engine()
+        patch = body.model_dump(exclude_none=True)
+        res = await asyncio.to_thread(_call_patch_method, eng.update_pid, patch)
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if isinstance(data, dict) and "ok" in data:
+            return JSONResponse(content=data)
+        return JSONResponse(content={"ok": True, "pid": data})
+
+    @fastapi_app.post("/api/config/thresholds", tags=["config"])
+    async def update_thresholds(body: ThresholdUpdateRequest) -> JSONResponse:
+        eng = _require_engine()
+        patch = body.model_dump(exclude_none=True)
+        res = await asyncio.to_thread(_call_patch_method, eng.update_thresholds, patch)
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if isinstance(data, dict) and "ok" in data:
+            return JSONResponse(content=data)
+        return JSONResponse(content={"ok": True, "thresholds": data})
+
+    @fastapi_app.post("/api/config/recognition", tags=["config"])
+    async def update_recognition_config(body: RecognitionConfigRequest) -> JSONResponse:
+        eng = _require_engine()
+        merged: dict[str, Any] = {}
+
+        try:
+            if body.mode is not None:
+                if hasattr(eng, "set_recognition_mode") and callable(
+                    eng.set_recognition_mode
+                ):
+                    res_mode = await asyncio.to_thread(
+                        eng.set_recognition_mode, body.mode
+                    )
+                    mode_data = _to_jsonable(res_mode)
+                    if isinstance(mode_data, dict):
+                        merged.update(mode_data)
+                else:
+                    raise HTTPException(
+                        status_code=501,
+                        detail="set_recognition_mode is not implemented on patrol engine.",
+                    )
+
+            if body.repeat_threshold is not None:
+                if hasattr(eng, "set_repeat_threshold") and callable(
+                    eng.set_repeat_threshold
+                ):
+                    res_rep = await asyncio.to_thread(
+                        eng.set_repeat_threshold, body.repeat_threshold
+                    )
+                    rep_data = _to_jsonable(res_rep)
+                    if isinstance(rep_data, dict):
+                        merged.update(rep_data)
+                else:
+                    raise HTTPException(
+                        status_code=501,
+                        detail="set_repeat_threshold is not implemented on patrol engine.",
+                    )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        hub.notify_change()
+        snapshot = await asyncio.to_thread(eng.get_snapshot_state)
+        if isinstance(snapshot, dict):
+            merged.setdefault(
+                "recognition_mode",
+                body.mode or snapshot.get("recognition_mode", "auto"),
+            )
+            merged.setdefault(
+                "repeat_threshold",
+                body.repeat_threshold
+                if body.repeat_threshold is not None
+                else snapshot.get("repeat_threshold", 2),
+            )
+            if "next_spot_id" in snapshot:
+                merged.setdefault("next_spot_id", snapshot.get("next_spot_id"))
+            if "patrol_schedule" in snapshot:
+                merged.setdefault("patrol_schedule", snapshot.get("patrol_schedule"))
+        merged.setdefault("ok", True)
+        return JSONResponse(content=merged)
+
+    # -----------------------------------------------------------------------
+    # Incidents, Operator Review & Weekly Analytics
+    # -----------------------------------------------------------------------
+
+    @fastapi_app.get("/api/incidents", tags=["operations"])
+    async def list_incidents() -> JSONResponse:
+        eng = _require_engine()
+        if hasattr(eng, "get_incidents") and callable(eng.get_incidents):
+            incidents = await asyncio.to_thread(eng.get_incidents)
+        else:
+            snapshot = await asyncio.to_thread(eng.get_snapshot_state)
+            incidents = snapshot.get("incidents", []) if isinstance(snapshot, dict) else []
+        return JSONResponse(content=_to_jsonable(incidents))
+
+    @fastapi_app.post("/api/incidents/{incident_id}/review", tags=["operations"])
+    async def review_incident(
+        incident_id: str,
+        body: ReviewIncidentRequest,
+    ) -> JSONResponse:
+        eng = _require_engine()
+        try:
+            res = await asyncio.to_thread(eng.review_incident, incident_id, body.action)
+        except (KeyError, LookupError) as exc:
+            raise HTTPException(
+                status_code=404, detail=f"Incident not found: {incident_id}"
+            ) from exc
+        except ValueError as exc:
+            status = 404 if "not found" in str(exc).lower() else 400
+            raise HTTPException(status_code=status, detail=str(exc)) from exc
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if not isinstance(data, dict):
+            data = {"ok": True, "incident_id": incident_id, "action": body.action}
+        if data.get("ok") is False and "not found" in str(data.get("message", "")).lower():
+            raise HTTPException(status_code=404, detail=data.get("message"))
+        data.setdefault("ok", True)
+        data.setdefault("incident_id", incident_id)
+        data.setdefault("action", body.action)
+        return JSONResponse(content=data)
+
+    @fastapi_app.post("/api/cleanup/{item_id}/action", tags=["operations"])
+    async def cleanup_item_action(
+        item_id: str,
+        body: CleanupActionRequest,
+    ) -> JSONResponse:
+        eng = _require_engine()
+        handler = getattr(eng, "review_cleanup_item", None)
+        if not callable(handler):
+            raise HTTPException(
+                status_code=501,
+                detail="review_cleanup_item is not implemented on patrol engine.",
+            )
+        try:
+            res = await asyncio.to_thread(handler, item_id, body.action)
+        except (KeyError, LookupError) as exc:
+            raise HTTPException(
+                status_code=404, detail=f"Cleanup item not found: {item_id}"
+            ) from exc
+        except ValueError as exc:
+            status = 404 if "not found" in str(exc).lower() else 400
+            raise HTTPException(status_code=status, detail=str(exc)) from exc
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if not isinstance(data, dict):
+            data = {"ok": True, "item_id": item_id, "action": body.action}
+        if data.get("ok") is False and "not found" in str(data.get("message", "")).lower():
+            raise HTTPException(status_code=404, detail=data.get("message"))
+        data.setdefault("ok", True)
+        data.setdefault("item_id", item_id)
+        data.setdefault("action", body.action)
+        return JSONResponse(content=data)
+
+    @fastapi_app.get("/api/analytics/weekly", tags=["operations"])
+    async def get_weekly_analytics() -> JSONResponse:
+        eng = _require_engine()
+        if hasattr(eng, "get_weekly_hotspots") and callable(eng.get_weekly_hotspots):
+            weekly = await asyncio.to_thread(eng.get_weekly_hotspots)
+        else:
+            snapshot = await asyncio.to_thread(eng.get_snapshot_state)
+            weekly = (
+                snapshot.get("weekly_hotspots", []) if isinstance(snapshot, dict) else []
+            )
+        return JSONResponse(content=_to_jsonable(weekly))
+
+    # -----------------------------------------------------------------------
+    # Simulator Scenario Injection
+    # -----------------------------------------------------------------------
+
+    @fastapi_app.post("/api/sim/scenario", tags=["simulation"])
+    async def set_sim_scenario(body: SimScenarioRequest) -> JSONResponse:
+        eng = _require_engine()
+        try:
+            res = await asyncio.to_thread(eng.set_sim_scenario, body.scenario)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        hub.notify_change()
+        data = _to_jsonable(res)
+        if not isinstance(data, dict):
+            data = {"ok": True, "scenario": body.scenario}
+        data.setdefault("ok", True)
+        data.setdefault("scenario", body.scenario)
+        return JSONResponse(content=data)
+
+    # -----------------------------------------------------------------------
+    # WebSocket Real-Time Telemetry (`/ws/telemetry`)
+    # -----------------------------------------------------------------------
+
+    @fastapi_app.websocket("/ws/telemetry")
+    async def ws_telemetry(websocket: WebSocket) -> None:
+        await websocket.accept()
+        hub.register(websocket)
+        try:
+            eng = _get_engine()
+            if eng is not None:
+                initial = await asyncio.to_thread(eng.get_snapshot_state)
+                await websocket.send_json(_to_jsonable(initial))
+
+            # Keep socket alive and detect clean/abrupt disconnects immediately.
+            while True:
+                message = await websocket.receive_text()
+                if message.strip().lower() == "ping":
+                    await websocket.send_text("pong")
+                elif message.strip().lower() == "refresh":
+                    hub.notify_change()
+        except WebSocketDisconnect:
+            pass
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            logger.debug("WebSocket telemetry client closed: %s", exc)
+        finally:
+            hub.unregister(websocket)
+
+    # -----------------------------------------------------------------------
+    # Single-Command Production SPA Mount (`frontend/dist`)
+    # -----------------------------------------------------------------------
+
+    dist_dir = cfg.frontend_dist_dir.resolve()
+    index_html = dist_dir / "index.html"
+
+    if dist_dir.is_dir() and index_html.is_file():
+        assets_dir = dist_dir / "assets"
+        if assets_dir.is_dir():
+            fastapi_app.mount(
+                "/assets",
+                StaticFiles(directory=str(assets_dir)),
+                name="frontend-assets",
+            )
+
+        @fastapi_app.get("/", include_in_schema=False)
+        async def serve_spa_root() -> FileResponse:
+            return FileResponse(path=index_html, media_type="text/html")
+
+        @fastapi_app.get("/{full_path:path}", include_in_schema=False)
+        async def serve_spa_fallback(full_path: str) -> FileResponse:
+            # Never hijack unknown API or WebSocket routes with HTML
+            if (
+                full_path == "api"
+                or full_path.startswith("api/")
+                or full_path == "ws"
+                or full_path.startswith("ws/")
+            ):
+                raise HTTPException(status_code=404, detail="Not Found")
+
+            candidate = (dist_dir / full_path).resolve()
+            try:
+                is_inside = candidate.is_relative_to(dist_dir)
+            except AttributeError:
+                is_inside = str(candidate).startswith(str(dist_dir))
+
+            if is_inside and candidate.is_file():
+                return FileResponse(path=candidate)
+
+            return FileResponse(path=index_html, media_type="text/html")
+    else:
+
+        @fastapi_app.get("/", include_in_schema=False)
+        async def root_status() -> dict[str, Any]:
+            return {
+                "service": "HKU GEA Corridor Sentinel Backend",
+                "version": "1.0.0",
+                "frontend_bundle": "not_built",
+                "hint": (
+                    "Run `npm run build` in `frontend/` to serve the production UI at `/`, "
+                    "or use the Vite dev server on http://localhost:5173."
+                ),
+                "endpoints": {
+                    "status": "/api/status",
+                    "stream": "/api/stream?overlay=hud",
+                    "telemetry_ws": "/ws/telemetry",
+                    "docs": "/docs",
+                },
+            }
+
+    return fastapi_app
+
+
+# Module-level ASGI app for direct `uvicorn backend.server.app:app` launches.
+# Deferred hardware startup inside `lifespan` ensures importing this module has
+# zero hardware side effects.
+app: FastAPI = create_app()
+
+__all__ = ["TelemetryHub", "app", "create_app"]

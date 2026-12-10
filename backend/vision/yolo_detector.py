@@ -1,0 +1,999 @@
+"""YOLO object detector abstractions and projector-grade HUD/diff renderer.
+
+Implements Section 2.4 of the HKU GEA Corridor Sentinel architecture contract:
+- ``BaseYoloDetector``: unified detector interface returning normalized ``0..1`` boxes.
+- ``UltralyticsYoloDetector``: loads custom ``best.pt`` (e-bike / bicycle) plus
+  optional ``yolo11n.pt`` (person) with thread-safe ``imgsz=640`` inference and
+  IoU deduplication.
+- ``MockYoloDetector``: reads ``camera.get_ground_truth_boxes()`` when running on
+  ``SyntheticCorridorCamera`` with realistic confidence jitter so simulated boxes
+  align pixel-for-pixel with rendered objects.
+- ``create_detector``: automatic hardware/model resolution with graceful fallback.
+- ``render_overlay``: renders ``"raw"``, ``"diff"`` (glowing amber/crimson diff
+  heatmap), and ``"hud"`` (Apple-inspired minimal frosted projector banner,
+  corner-bracket ROI, and color-coded detection pills readable from 10 m away).
+"""
+
+from __future__ import annotations
+
+import logging
+import platform
+import random
+import threading
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Sequence
+
+import cv2
+import numpy as np
+
+from .baseline_diff import AnalysisResult, Detection, bbox_to_pixels, normalize_bbox
+
+if TYPE_CHECKING:
+    from backend.hardware.camera_capture import BaseCamera
+
+logger = logging.getLogger(__name__)
+
+
+def default_yolo_imgsz(machine: str | None = None) -> int:
+    """Return optimal default YOLO ``imgsz``: ``416`` on ARM/Raspberry Pi 5, ``640`` on x86."""
+    arch = (machine if machine is not None else platform.machine()).strip().lower()
+    if any(tok in arch for tok in ("arm", "aarch64")):
+        return 416
+    return 640
+
+
+def resolve_yolo_imgsz(imgsz: int | None = None, machine: str | None = None) -> int:
+    """Resolve explicit ``imgsz`` or fall back to platform-appropriate default."""
+    if imgsz is None or int(imgsz) <= 0:
+        return default_yolo_imgsz(machine)
+    return max(128, min(1280, int(imgsz)))
+
+# Apple HIG inspired semantic palette (OpenCV BGR tuples)
+_COL_GREEN = (89, 199, 52)       # #34C759 — CLEAR
+_COL_ORANGE = (0, 149, 255)      # #FF9500 — CHECKING / P2_OBSTACLE / bicycle
+_COL_RED = (48, 59, 255)         # #FF3B30 — P1_EBIKE / high-priority alert
+_COL_INDIGO = (214, 86, 88)      # #5856D6 — UNREADABLE / MISALIGNED
+_COL_BLUE = (227, 113, 0)        # #0071E3 — NO_REF / brand accent
+_COL_SKY = (255, 132, 10)        # #0A84FF — person bounding box
+_COL_GLASS = (30, 28, 28)        # #1C1C1E — dark frosted charcoal bar
+_COL_TEXT = (247, 245, 245)      # #F5F5F7 — crisp off-white primary text
+_COL_MUTED = (176, 174, 170)     # muted secondary readout
+_COL_HAIRLINE = (78, 76, 74)     # subtle 1px specular border
+
+
+def _classify_label(raw_label: str) -> tuple[str, str]:
+    """Map arbitrary YOLO / simulator class names to canonical ``(category, label)``.
+
+    Supports:
+      - V3 strict 2-class flammable patrol model:
+        ``0`` = ``flammable`` / ``易燃物`` -> ``("flammable", "Flammable")``,
+        ``1`` = ``non_flammable`` / ``不易燃物`` -> ``("non_flammable", "Non-Flammable")``
+      - Official HKU GEA Workshop Part 3 helmet ``best.pt`` classes:
+        ``head`` / ``no_helmet`` -> ``("person", "NO HELMET")``,
+        ``helmet`` -> ``("person", "HELMET DETECTED")``
+      - Legacy corridor classes (``ebike``, ``bicycle``, ``person``).
+    """
+    low = str(raw_label).strip().lower()
+    normalized = low.replace("-", "_").replace(" ", "_")
+
+    # 1. Official HKU workshop Part 3 helmet model classes (check negative-helmet BEFORE helmet!)
+    if normalized in (
+        "head",
+        "no_helmet",
+        "nohelmet",
+        "without_helmet",
+        "unhelmeted",
+        "barehead",
+        "bare_head",
+    ) or any(
+        tok in normalized
+        for tok in (
+            "no_helmet",
+            "nohelmet",
+            "without_helmet",
+            "bare_head",
+            "barehead",
+            "未戴头盔",
+            "无头盔",
+        )
+    ):
+        return ("person", "NO HELMET")
+
+    if any(
+        tok in normalized
+        for tok in (
+            "helmet",
+            "hardhat",
+            "hard_hat",
+            "头盔",
+            "安全帽",
+        )
+    ):
+        return ("person", "HELMET DETECTED")
+
+    # 2. V3 2-class flammable patrol ontology (check non_flammable BEFORE flammable!)
+    if any(
+        tok in normalized
+        for tok in (
+            "non_flammable",
+            "nonflammable",
+            "not_flammable",
+            "non_combustible",
+            "incombustible",
+            "不易燃物",
+            "不易燃",
+            "不燃物",
+            "不可燃",
+            "metal_chair",
+            "metal_cart",
+            "iron_ladder",
+            "wheelchair",
+        )
+    ):
+        return ("non_flammable", "Non-Flammable")
+
+    if any(
+        tok in normalized
+        for tok in (
+            "flammable",
+            "combustible",
+            "易燃物",
+            "易燃",
+            "可燃物",
+            "cardboard_box",
+            "cardboard_boxes",
+            "cardboard",
+            "carton",
+            "trashbag",
+            "trash_bag",
+            "styrofoam",
+            "mattress",
+            "wood_plank",
+        )
+    ):
+        return ("flammable", "Flammable")
+
+    # 3. Legacy corridor / COCO classes
+    if any(
+        tok in normalized
+        for tok in (
+            "ebike",
+            "e_bike",
+            "electric",
+            "scooter",
+            "moped",
+            "motorcycle",
+            "motorbike",
+            "diandongche",
+            "电动车",
+        )
+    ):
+        return ("ebike", "E-bike")
+    if any(tok in normalized for tok in ("bicycle", "bike", "cycle", "自行车")):
+        return ("bicycle", "Bicycle")
+    if any(tok in normalized for tok in ("person", "pedestrian", "human", "people", "人")):
+        return ("person", "Person")
+    return ("unknown", raw_label.strip() or "Unknown")
+
+
+def _box_iou(
+    a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+) -> float:
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    if inter <= 0.0:
+        return 0.0
+    area_a = max(1e-9, (a[2] - a[0]) * (a[3] - a[1]))
+    area_b = max(1e-9, (b[2] - b[0]) * (b[3] - b[1]))
+    return inter / max(1e-9, area_a + area_b - inter)
+
+
+_HELMET_LABELS: frozenset[str] = frozenset({"NO HELMET", "HELMET DETECTED"})
+
+
+def _dedup_group(det: Detection) -> str:
+    """Partition helmet-classifier labels from generic COCO ``Person`` detections.
+
+    Prevents higher-confidence generic ``Person`` boxes from suppressing
+    official HKU workshop ``NO HELMET`` / ``HELMET DETECTED`` outputs on
+    close-up overlap, while still deduplicating contradictory helmet vs
+    no-helmet predictions on the same head.
+    """
+    if det.label.strip().upper() in _HELMET_LABELS:
+        return "helmet_head"
+    return det.category
+
+
+def _deduplicate_detections(
+    detections: list[Detection], iou_thresh: float = 0.60
+) -> list[Detection]:
+    ordered = sorted(detections, key=lambda d: d.confidence, reverse=True)
+    kept: list[Detection] = []
+    for cand in ordered:
+        cand_group = _dedup_group(cand)
+        if any(
+            _dedup_group(k) == cand_group and _box_iou(k.bbox, cand.bbox) >= iou_thresh
+            for k in kept
+        ):
+            continue
+        kept.append(cand)
+    return kept
+
+
+def _resolve_existing_weight(raw_path: str | None) -> Path | None:
+    """Resolve an existing local weight file without triggering offline downloads."""
+    if not raw_path:
+        return None
+    candidate = Path(raw_path).expanduser()
+    if candidate.is_file():
+        return candidate.resolve()
+
+    project_root = Path(__file__).resolve().parents[2]
+    for rel in (project_root / candidate, project_root / "models" / candidate):
+        if rel.is_file():
+            return rel.resolve()
+    return None
+
+
+def _ascii_safe(text: str) -> str:
+    """Strip non-ASCII characters (e.g. bilingual CJK suffix) for cv2 Hershey fonts."""
+    if not text:
+        return ""
+    # Prefer the English half when formatted as "Elevator Lobby / 电梯前室"
+    parts = [p.strip() for p in text.split("/")]
+    ascii_parts = []
+    for part in parts:
+        cleaned = "".join(ch for ch in part if 32 <= ord(ch) < 127).strip()
+        if cleaned:
+            ascii_parts.append(cleaned)
+    return " / ".join(ascii_parts)
+
+
+# =============================================================================
+# Detector Abstractions
+# =============================================================================
+
+
+class BaseYoloDetector(ABC):
+    """Abstract interface for real and simulated YOLO object detectors."""
+
+    @property
+    @abstractmethod
+    def is_simulated(self) -> bool:
+        """Return ``True`` when using simulated ground-truth boxes."""
+
+    @abstractmethod
+    def detect(self, frame_bgr: np.ndarray, conf: float = 0.40) -> list[Detection]:
+        """Run object detection and return ``Detection`` items with normalized ``0..1`` boxes."""
+
+
+class UltralyticsYoloDetector(BaseYoloDetector):
+    """Production Ultralytics YOLO detector for custom e-bike/helmet + COCO person weights."""
+
+    def __init__(
+        self,
+        ebike_model_path: str = "best.pt",
+        people_model_path: str | None = "yolo11n.pt",
+        imgsz: int | None = None,
+        default_conf: float = 0.40,
+        device: str | None = None,
+        yolo_imgsz: int | None = None,
+    ) -> None:
+        try:
+            from ultralytics import YOLO  # type: ignore[import-untyped]
+        except ImportError as exc:
+            raise ImportError(
+                "ultralytics is not installed; falling back to simulated detector."
+            ) from exc
+
+        requested_imgsz = imgsz if imgsz is not None else yolo_imgsz
+        self.imgsz = resolve_yolo_imgsz(requested_imgsz)
+        self.default_conf = float(default_conf)
+        self.device = device
+        self._lock = threading.Lock()
+
+        ebike_file = _resolve_existing_weight(ebike_model_path)
+        people_file = _resolve_existing_weight(people_model_path)
+
+        if ebike_file is None and people_file is None:
+            raise FileNotFoundError(
+                f"Neither e-bike weights ({ebike_model_path!r}) nor people weights "
+                f"({people_model_path!r}) exist locally."
+            )
+
+        self._ebike_model: Any = YOLO(str(ebike_file)) if ebike_file is not None else None
+        self._people_model: Any = YOLO(str(people_file)) if people_file is not None else None
+        for mdl in (self._ebike_model, self._people_model):
+            if mdl is not None:
+                try:
+                    mdl.fuse()
+                except Exception:
+                    pass
+        self._ebike_model_path = str(ebike_file) if ebike_file is not None else None
+        self._people_model_path = str(people_file) if people_file is not None else None
+
+        logger.info(
+            "UltralyticsYoloDetector initialized (ebike=%s, people=%s, imgsz=%d)",
+            self._ebike_model_path,
+            self._people_model_path,
+            self.imgsz,
+        )
+
+    @property
+    def yolo_imgsz(self) -> int:
+        return self.imgsz
+
+    @property
+    def is_simulated(self) -> bool:
+        return False
+
+    def detect(self, frame_bgr: np.ndarray, conf: float = 0.40) -> list[Detection]:
+        if frame_bgr is None or frame_bgr.size == 0:
+            return []
+
+        h, w = frame_bgr.shape[:2]
+        eff_conf = max(0.05, min(0.99, float(conf if conf is not None else self.default_conf)))
+        detections: list[Detection] = []
+
+        predict_kwargs: dict[str, Any] = {
+            "imgsz": self.imgsz,
+            "conf": eff_conf,
+            "verbose": False,
+        }
+        if self.device:
+            predict_kwargs["device"] = self.device
+
+        with self._lock:
+            if self._ebike_model is not None:
+                results = self._ebike_model.predict(frame_bgr, **predict_kwargs)
+                detections.extend(self._extract_results(results, w, h))
+
+            if self._people_model is not None:
+                people_kwargs = dict(predict_kwargs)
+                people_kwargs["conf"] = max(0.35, eff_conf)
+                # Restrict COCO model to person only when dedicated custom e-bike model is loaded
+                people_kwargs["classes"] = [0] if self._ebike_model is not None else [0, 1, 3]
+                results = self._people_model.predict(frame_bgr, **people_kwargs)
+                detections.extend(self._extract_results(results, w, h))
+
+        return _deduplicate_detections(detections)
+
+    @staticmethod
+    def _extract_results(results: Any, width: int, height: int) -> list[Detection]:
+        extracted: list[Detection] = []
+        if not results:
+            return extracted
+
+        for res in results:
+            names = getattr(res, "names", {}) or {}
+            boxes = getattr(res, "boxes", None)
+            if boxes is None or len(boxes) == 0:
+                continue
+
+            xyxy_arr = boxes.xyxy.cpu().numpy()
+            conf_arr = boxes.conf.cpu().numpy()
+            cls_arr = boxes.cls.cpu().numpy().astype(int)
+
+            # Support raw 2-class numeric exports ({0: "0", 1: "1"}) per §2 strict class order
+            raw_vals = (
+                [str(v).strip() for v in names.values()]
+                if isinstance(names, dict)
+                else [str(v).strip() for v in names]
+            )
+            numeric_two_class = len(raw_vals) == 2 and set(raw_vals) == {"0", "1"}
+
+            for xyxy, score, cls_id in zip(xyxy_arr, conf_arr, cls_arr):
+                raw_name = (
+                    names.get(int(cls_id), str(int(cls_id)))
+                    if isinstance(names, dict)
+                    else str(names[int(cls_id)])
+                )
+                if numeric_two_class and int(cls_id) in (0, 1):
+                    category, label = (
+                        ("flammable", "Flammable")
+                        if int(cls_id) == 0
+                        else ("non_flammable", "Non-Flammable")
+                    )
+                else:
+                    category, label = _classify_label(raw_name)
+                nb = normalize_bbox(xyxy.tolist(), width, height)
+                extracted.append(
+                    Detection(
+                        label=label,
+                        confidence=round(float(score), 4),
+                        bbox=nb,
+                        category=category,
+                        in_zone=False,
+                    )
+                )
+        return extracted
+
+
+class MockYoloDetector(BaseYoloDetector):
+    """Ground-truth synchronized simulated detector for SyntheticCorridorCamera."""
+
+    _DEFAULT_BASE_CONF: dict[str, float] = {
+        "flammable": 0.91,
+        "non_flammable": 0.89,
+        "ebike": 0.92,
+        "bicycle": 0.87,
+        "person": 0.94,
+        "unknown": 0.78,
+    }
+    _EMPTY_DETECTION_SCENARIOS: frozenset[str] = frozenset(
+        {"clear", "unknown_item", "occluded", "dim_light", "unknown_spot", "hard_shadow"}
+    )
+
+    def __init__(
+        self,
+        camera: BaseCamera | None = None,
+        seed: int | None = None,
+        imgsz: int | None = None,
+        yolo_imgsz: int | None = None,
+    ) -> None:
+        self._camera = camera
+        self._rng = random.Random(seed)
+        requested_imgsz = imgsz if imgsz is not None else yolo_imgsz
+        self.imgsz = resolve_yolo_imgsz(requested_imgsz)
+
+    @property
+    def yolo_imgsz(self) -> int:
+        return self.imgsz
+
+    @property
+    def is_simulated(self) -> bool:
+        return True
+
+    def set_camera(self, camera: BaseCamera | None) -> None:
+        """Attach or swap the camera providing ground-truth boxes."""
+        self._camera = camera
+
+    def detect(self, frame_bgr: np.ndarray, conf: float = 0.40) -> list[Detection]:
+        if frame_bgr is None or frame_bgr.size == 0 or self._camera is None:
+            return []
+        if not hasattr(self._camera, "get_ground_truth_boxes"):
+            return []
+
+        h, w = frame_bgr.shape[:2]
+        eff_conf = max(0.0, min(1.0, float(conf)))
+
+        # Guarantee Guide 6 unknown_item / clear / occluded / unknown_spot return []
+        # so baseline diff catches unknown_item explicitly as "认不出"
+        get_scenario = getattr(self._camera, "get_sim_scenario", None)
+        if callable(get_scenario):
+            try:
+                active_scenario = str(get_scenario() or "").strip().lower()
+                if active_scenario in self._EMPTY_DETECTION_SCENARIOS:
+                    return []
+            except Exception:
+                pass
+
+        try:
+            gt_boxes = self._camera.get_ground_truth_boxes() or []
+        except Exception as exc:  # pragma: no cover - defensive runtime shield
+            logger.debug("MockYoloDetector ground-truth read failed: %s", exc)
+            return []
+
+        detections: list[Detection] = []
+        for item in gt_boxes:
+            if not isinstance(item, dict):
+                continue
+
+            raw_bbox = item.get("bbox") or item.get("box") or item.get("xyxy")
+            if raw_bbox is None or len(raw_bbox) < 4:
+                continue
+
+            raw_cat = (
+                item.get("category")
+                or item.get("class")
+                or item.get("cls")
+                or item.get("type")
+                or item.get("label")
+                or "unknown"
+            )
+            category, canonical_label = _classify_label(str(raw_cat))
+            raw_label = item.get("label")
+            if raw_label:
+                label_cat, label_canon = _classify_label(str(raw_label))
+                display_label = label_canon if label_cat != "unknown" else str(raw_label)
+                if category == "unknown" and label_cat != "unknown":
+                    category = label_cat
+            else:
+                display_label = canonical_label
+
+            raw_conf = item.get("confidence", item.get("conf", item.get("score")))
+            base_score = (
+                float(raw_conf)
+                if raw_conf is not None
+                else self._DEFAULT_BASE_CONF.get(category, 0.82)
+            )
+            jitter = self._rng.uniform(-0.022, 0.022)
+            score = max(0.50, min(0.99, base_score + jitter))
+
+            if score < eff_conf:
+                continue
+
+            nb = normalize_bbox(raw_bbox, w, h)
+            if (nb[2] - nb[0]) <= 1e-4 or (nb[3] - nb[1]) <= 1e-4:
+                continue
+
+            detections.append(
+                Detection(
+                    label=display_label,
+                    confidence=round(score, 4),
+                    bbox=nb,
+                    category=category,
+                    in_zone=False,
+                )
+            )
+
+        return sorted(detections, key=lambda d: d.confidence, reverse=True)
+
+
+def create_detector(
+    ebike_model_path: str = "best.pt",
+    people_model_path: str = "yolo11n.pt",
+    camera: BaseCamera | None = None,
+    force_sim: bool = False,
+    imgsz: int | None = None,
+    yolo_imgsz: int | None = None,
+) -> BaseYoloDetector:
+    """Create production ``UltralyticsYoloDetector`` or fall back cleanly to ``MockYoloDetector``.
+
+    Automatically selects ``MockYoloDetector`` whenever ``force_sim=True``,
+    when paired with a simulated camera (ensuring 100% coherence with procedural
+    corridor objects), or when ``ultralytics`` / model weights are unavailable.
+    Defaults ``imgsz`` to ``416`` on ARM/Raspberry Pi 5 and ``640`` on x86.
+    """
+    eff_imgsz = resolve_yolo_imgsz(imgsz if imgsz is not None else yolo_imgsz)
+
+    if force_sim or (camera is not None and getattr(camera, "is_simulated", False)):
+        logger.info("Using MockYoloDetector (simulated mode, imgsz=%d).", eff_imgsz)
+        return MockYoloDetector(camera=camera, imgsz=eff_imgsz)
+
+    try:
+        return UltralyticsYoloDetector(
+            ebike_model_path=ebike_model_path,
+            people_model_path=people_model_path,
+            imgsz=eff_imgsz,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Falling back to MockYoloDetector (Ultralytics unavailable: %s).", exc
+        )
+        return MockYoloDetector(camera=camera, imgsz=eff_imgsz)
+
+
+# =============================================================================
+# Projector-Grade HUD & Diff Heatmap Overlay Renderer
+# =============================================================================
+
+
+def _state_palette(result: AnalysisResult | None) -> tuple[tuple[int, int, int], str, str]:
+    """Return ``(accent_bgr, badge_text, headline_text)`` for current result."""
+    if result is None:
+        return (_COL_BLUE, "STANDBY", "INITIALIZING")
+
+    state = result.state.upper()
+    priority = result.priority.upper()
+    primary = _ascii_safe(result.primary_label) or state
+
+    if state == "BLOCKED":
+        if priority == "P1_EBIKE":
+            return (_COL_RED, "P1 E-BIKE", f"BLOCKED - {primary.upper()}")
+        return (_COL_ORANGE, "P2 OBSTACLE", f"BLOCKED - {primary.upper()}")
+    if state == "CHECKING":
+        return (_COL_ORANGE, "CHECKING", f"VERIFYING - {primary.upper()}")
+    if state == "CLEAR":
+        if primary.lower().startswith("person"):
+            return (_COL_GREEN, "CLEAR", "PERSON PASSING")
+        return (_COL_GREEN, "CLEAR", "CORRIDOR CLEAR")
+    if state == "UNREADABLE":
+        return (_COL_INDIGO, "UNREADABLE", primary.upper())
+    if state == "MISALIGNED":
+        return (_COL_INDIGO, "MISALIGNED", "CAMERA SHIFTED")
+    if state == "NO_REF":
+        return (_COL_BLUE, "NO REF", "CAPTURE BASELINE")
+    return (_COL_BLUE, state, primary.upper())
+
+
+def _category_color(category: str) -> tuple[int, int, int]:
+    if category in ("flammable", "ebike"):
+        return _COL_RED
+    if category == "non_flammable":
+        return _COL_BLUE
+    if category == "bicycle":
+        return _COL_ORANGE
+    if category == "person":
+        return _COL_SKY
+    return _COL_INDIGO
+
+
+def _draw_filled_rounded_rect(
+    canvas: np.ndarray,
+    pt1: tuple[int, int],
+    pt2: tuple[int, int],
+    color: tuple[int, int, int],
+    radius: int = 8,
+    alpha: float = 1.0,
+) -> None:
+    x1, y1 = pt1
+    x2, y2 = pt2
+    if x2 <= x1 or y2 <= y1:
+        return
+    r = max(0, min(radius, (x2 - x1) // 2, (y2 - y1) // 2))
+
+    target = canvas if alpha >= 0.999 else canvas.copy()
+    if r == 0:
+        cv2.rectangle(target, (x1, y1), (x2, y2), color, thickness=cv2.FILLED)
+    else:
+        cv2.rectangle(target, (x1 + r, y1), (x2 - r, y2), color, thickness=cv2.FILLED)
+        cv2.rectangle(target, (x1, y1 + r), (x2, y2 - r), color, thickness=cv2.FILLED)
+        for cx, cy in (
+            (x1 + r, y1 + r),
+            (x2 - r, y1 + r),
+            (x1 + r, y2 - r),
+            (x2 - r, y2 - r),
+        ):
+            cv2.circle(target, (cx, cy), r, color, thickness=cv2.FILLED, lineType=cv2.LINE_AA)
+
+    if alpha < 0.999:
+        cv2.addWeighted(target, alpha, canvas, 1.0 - alpha, 0.0, dst=canvas)
+
+
+def _draw_corner_brackets(
+    canvas: np.ndarray,
+    rect: tuple[int, int, int, int],
+    color: tuple[int, int, int],
+    bracket_len: int = 22,
+    thickness: int = 3,
+    tint_alpha: float = 0.06,
+) -> None:
+    x1, y1, x2, y2 = rect
+    if x2 <= x1 + 4 or y2 <= y1 + 4:
+        return
+
+    # Soft translucent zone tint
+    if tint_alpha > 0.0:
+        overlay = canvas.copy()
+        cv2.rectangle(overlay, (x1, y1), (x2, y2), color, thickness=cv2.FILLED)
+        cv2.addWeighted(overlay, tint_alpha, canvas, 1.0 - tint_alpha, 0.0, dst=canvas)
+
+    # Subtle crisp dashed hairline perimeter
+    dash = 10
+    gap = 7
+    hair = tuple(int(c * 0.72) for c in color)
+    for x in range(x1, x2, dash + gap):
+        cv2.line(canvas, (x, y1), (min(x + dash, x2), y1), hair, 1, cv2.LINE_AA)
+        cv2.line(canvas, (x, y2), (min(x + dash, x2), y2), hair, 1, cv2.LINE_AA)
+    for y in range(y1, y2, dash + gap):
+        cv2.line(canvas, (x1, y), (x1, min(y + dash, y2)), hair, 1, cv2.LINE_AA)
+        cv2.line(canvas, (x2, y), (x2, min(y + dash, y2)), hair, 1, cv2.LINE_AA)
+
+    # Bold aerospace/Apple-clean corner brackets
+    bl = min(bracket_len, (x2 - x1) // 3, (y2 - y1) // 3)
+    corners = (
+        ((x1, y1), (x1 + bl, y1), (x1, y1 + bl)),
+        ((x2, y1), (x2 - bl, y1), (x2, y1 + bl)),
+        ((x1, y2), (x1 + bl, y2), (x1, y2 - bl)),
+        ((x2, y2), (x2 - bl, y2), (x2, y2 - bl)),
+    )
+    for origin, horiz, vert in corners:
+        cv2.line(canvas, origin, horiz, color, thickness, cv2.LINE_AA)
+        cv2.line(canvas, origin, vert, color, thickness, cv2.LINE_AA)
+
+
+def _draw_top_banner(
+    canvas: np.ndarray,
+    result: AnalysisResult | None,
+    spot_name: str,
+    mode_tag: str | None = None,
+) -> None:
+    h, w = canvas.shape[:2]
+    accent, badge_text, headline = _state_palette(result)
+    banner_h = max(40, min(58, int(round(h * 0.095))))
+
+    # Dark frosted glass top bar
+    overlay = canvas.copy()
+    cv2.rectangle(overlay, (0, 0), (w, banner_h), _COL_GLASS, thickness=cv2.FILLED)
+    cv2.addWeighted(overlay, 0.84, canvas, 0.16, 0.0, dst=canvas)
+
+    # Left vertical state accent strip + hairline bottom divider
+    cv2.rectangle(canvas, (0, 0), (5, banner_h), accent, thickness=cv2.FILLED)
+    cv2.line(canvas, (0, banner_h), (w, banner_h), _COL_HAIRLINE, 1, cv2.LINE_AA)
+
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale_badge = max(0.48, min(0.70, w / 1180.0))
+    scale_head = max(0.52, min(0.74, w / 1080.0))
+    scale_meta = max(0.42, min(0.58, w / 1380.0))
+
+    # Left solid state pill
+    (bw, bh), _ = cv2.getTextSize(badge_text, font, scale_badge, 2)
+    pill_x1 = 14
+    pill_y1 = max(6, (banner_h - (bh + 12)) // 2)
+    pill_x2 = pill_x1 + bw + 18
+    pill_y2 = pill_y1 + bh + 12
+    _draw_filled_rounded_rect(canvas, (pill_x1, pill_y1), (pill_x2, pill_y2), accent, radius=7)
+    cv2.putText(
+        canvas,
+        badge_text,
+        (pill_x1 + 9, pill_y2 - 6),
+        font,
+        scale_badge,
+        (255, 255, 255),
+        2,
+        cv2.LINE_AA,
+    )
+
+    # Primary headline next to badge
+    head_x = pill_x2 + 12
+    head_y = (banner_h + bh) // 2 + 1
+    cv2.putText(
+        canvas,
+        headline,
+        (head_x, head_y),
+        font,
+        scale_head,
+        _COL_TEXT,
+        2,
+        cv2.LINE_AA,
+    )
+
+    # Right-aligned concise telemetry (spot + mode + occupancy), gracefully compacting if narrow
+    safe_spot = _ascii_safe(spot_name)
+    tail_parts: list[str] = []
+    if mode_tag:
+        tail_parts.append(mode_tag)
+    if result is not None:
+        tail_parts.append(f"OCC {result.occupancy_ratio * 100.0:.1f}%")
+
+    candidates: list[str] = []
+    if safe_spot and tail_parts:
+        candidates.append("  |  ".join([safe_spot, *tail_parts]))
+    if tail_parts:
+        candidates.append("  |  ".join(tail_parts))
+    elif safe_spot:
+        candidates.append(safe_spot)
+
+    (hw, _), _ = cv2.getTextSize(headline, font, scale_head, 2)
+    min_right_x = head_x + hw + 14
+    for right_text in candidates:
+        (rw, rh), _ = cv2.getTextSize(right_text, font, scale_meta, 1)
+        if min_right_x < w - rw - 12:
+            cv2.putText(
+                canvas,
+                right_text,
+                (w - rw - 14, (banner_h + rh) // 2 + 1),
+                font,
+                scale_meta,
+                _COL_MUTED,
+                1,
+                cv2.LINE_AA,
+            )
+            break
+
+
+def _draw_bottom_telemetry(canvas: np.ndarray, result: AnalysisResult | None) -> None:
+    if result is None:
+        return
+    h, w = canvas.shape[:2]
+    q = result.quality
+    align_str = f"{q.alignment_score * 100.0:.0f}%" if q.alignment_ok else "FAIL"
+    info = (
+        f"BRI {q.brightness:.0f}   SHP {q.sharpness:.0f}   "
+        f"ALIGN {align_str}   {result.latency_ms:.1f}ms"
+    )
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = max(0.38, min(0.48, w / 1500.0))
+    (tw, th), _ = cv2.getTextSize(info, font, scale, 1)
+    pad_x, pad_y = 10, 6
+    x1 = 12
+    y2 = h - 10
+    y1 = y2 - th - pad_y * 2
+    x2 = min(w - 12, x1 + tw + pad_x * 2)
+    _draw_filled_rounded_rect(canvas, (x1, y1), (x2, y2), _COL_GLASS, radius=6, alpha=0.72)
+    cv2.putText(
+        canvas,
+        info,
+        (x1 + pad_x, y2 - pad_y),
+        font,
+        scale,
+        _COL_MUTED,
+        1,
+        cv2.LINE_AA,
+    )
+
+
+def _draw_detection_boxes(
+    canvas: np.ndarray, detections: Sequence[Detection], banner_h: int
+) -> None:
+    h, w = canvas.shape[:2]
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = max(0.44, min(0.56, w / 1300.0))
+
+    for det in detections:
+        x1, y1, x2, y2 = bbox_to_pixels(det.bbox, w, h)
+        if x2 <= x1 + 2 or y2 <= y1 + 2:
+            continue
+
+        # Color-code official workshop helmet classes cleanly alongside corridor classes
+        upper_label = _ascii_safe(det.label).upper()
+        if upper_label == "NO HELMET":
+            col = _COL_RED
+        elif upper_label == "HELMET DETECTED":
+            col = _COL_GREEN
+        else:
+            col = _category_color(det.category)
+        if det.in_zone:
+            fill = canvas.copy()
+            cv2.rectangle(fill, (x1, y1), (x2, y2), col, thickness=cv2.FILLED)
+            cv2.addWeighted(fill, 0.12, canvas, 0.88, 0.0, dst=canvas)
+
+        thickness = 2 if det.in_zone else 1
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), col, thickness, cv2.LINE_AA)
+
+        # Crisp reinforced corner ticks
+        tick = min(10, (x2 - x1) // 4, (y2 - y1) // 4)
+        if tick >= 4:
+            for (ox, oy), (hx, hy), (vx, vy) in (
+                ((x1, y1), (x1 + tick, y1), (x1, y1 + tick)),
+                ((x2, y1), (x2 - tick, y1), (x2, y1 + tick)),
+                ((x1, y2), (x1 + tick, y2), (x1, y2 - tick)),
+                ((x2, y2), (x2 - tick, y2), (x2, y2 - tick)),
+            ):
+                cv2.line(canvas, (ox, oy), (hx, hy), col, thickness + 1, cv2.LINE_AA)
+                cv2.line(canvas, (ox, oy), (vx, vy), col, thickness + 1, cv2.LINE_AA)
+
+        # High-contrast label tag
+        label_txt = f"{upper_label or det.category.upper()} {det.confidence * 100.0:.0f}%"
+        if det.category == "person" and det.in_zone and upper_label not in (
+            "NO HELMET",
+            "HELMET DETECTED",
+        ):
+            label_txt += " [MASKED]"
+
+        (tw, th), _ = cv2.getTextSize(label_txt, font, scale, 1)
+        tag_h = th + 10
+        tag_w = tw + 12
+        ty1 = y1 - tag_h - 2
+        if ty1 < banner_h + 4:
+            ty1 = min(h - tag_h - 4, y1 + 4)
+        tx1 = max(2, min(w - tag_w - 2, x1))
+        _draw_filled_rounded_rect(
+            canvas, (tx1, ty1), (tx1 + tag_w, ty1 + tag_h), col, radius=5, alpha=0.92
+        )
+        cv2.putText(
+            canvas,
+            label_txt,
+            (tx1 + 6, ty1 + tag_h - 5),
+            font,
+            scale,
+            (255, 255, 255),
+            1,
+            cv2.LINE_AA,
+        )
+
+
+def render_overlay(
+    frame_bgr: np.ndarray,
+    result: AnalysisResult | None,
+    zone: tuple[float, float, float, float] | Sequence[float],
+    mode: str = "hud",
+    spot_name: str = "",
+    show_banner: bool = False,
+) -> np.ndarray:
+    """Render ``"raw"``, ``"diff"``, or ``"hud"`` visual overlay onto ``frame_bgr``.
+
+    Defaults to ``show_banner=False`` so web UI MJPEG streams render crisp ROI
+    corner brackets and YOLO boxes/pills without duplicating chrome behind the
+    React Dynamic Island or micro-telemetry strip. Pass ``show_banner=True`` for
+    standalone/headless projector display with top status bar and bottom metrics.
+    """
+    if frame_bgr is None or frame_bgr.size == 0:
+        return np.zeros((480, 640, 3), dtype=np.uint8)
+
+    overlay_mode = str(mode or "hud").strip().lower()
+    if overlay_mode == "raw":
+        return frame_bgr.copy()
+
+    h, w = frame_bgr.shape[:2]
+    zone_px = bbox_to_pixels(zone, w, h)
+    accent, _, _ = _state_palette(result)
+    banner_h = max(40, min(58, int(round(h * 0.095)))) if show_banner else 0
+
+    if overlay_mode == "diff":
+        # Darkened backdrop so amber/crimson diff heatmap glows clearly
+        canvas = np.clip(frame_bgr.astype(np.float32) * 0.40, 0, 255).astype(np.uint8)
+
+        if result is not None and result.diff_mask is not None:
+            mask = result.diff_mask
+            if mask.shape[:2] != (h, w):
+                mask = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
+
+            # Soft amber outer glow + vivid crimson/orange core
+            glow = cv2.GaussianBlur(mask, (17, 17), 0).astype(np.float32) / 255.0
+            core = (mask > 0).astype(np.float32)
+
+            heat = np.zeros((h, w, 3), dtype=np.float32)
+            # Amber halo (BGR: 10, 155, 255)
+            heat[:, :, 0] += glow * 15.0
+            heat[:, :, 1] += glow * 155.0
+            heat[:, :, 2] += glow * 255.0
+
+            # Vivid core (crimson for P1_EBIKE, bright amber-coral otherwise)
+            core_col = (52.0, 58.0, 255.0) if result.priority == "P1_EBIKE" else (24.0, 140.0, 255.0)
+            for c_idx in range(3):
+                heat[:, :, c_idx] = heat[:, :, c_idx] * (1.0 - 0.65 * core) + core * core_col[c_idx]
+
+            blend_w = np.clip(np.maximum(glow * 0.65, core * 0.78), 0.0, 0.85)[:, :, None]
+            canvas_f = canvas.astype(np.float32) * (1.0 - blend_w) + heat * blend_w
+            canvas = np.clip(canvas_f, 0, 255).astype(np.uint8)
+
+            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            cv2.drawContours(canvas, contours, -1, (140, 215, 255), 2, cv2.LINE_AA)
+
+        _draw_corner_brackets(canvas, zone_px, accent, bracket_len=20, thickness=2, tint_alpha=0.04)
+        if result is not None and result.detections:
+            _draw_detection_boxes(canvas, result.detections, banner_h)
+        if show_banner:
+            _draw_top_banner(canvas, result, spot_name, mode_tag="DIFF")
+            _draw_bottom_telemetry(canvas, result)
+        return canvas
+
+    # Default: "hud" mode
+    canvas = frame_bgr.copy()
+
+    # Subtle diff contour wash inside ROI when occupied so box obstacles read clearly
+    if (
+        result is not None
+        and result.diff_mask is not None
+        and result.state in ("BLOCKED", "CHECKING")
+    ):
+        mask = result.diff_mask
+        if mask.shape[:2] != (h, w):
+            mask = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
+        roi_mask = np.zeros((h, w), dtype=np.uint8)
+        roi_mask[zone_px[1]:zone_px[3], zone_px[0]:zone_px[2]] = 255
+        roi_diff = cv2.bitwise_and(mask, roi_mask)
+        if np.any(roi_diff):
+            tint = canvas.copy()
+            tint[roi_diff > 0] = accent
+            cv2.addWeighted(tint, 0.22, canvas, 0.78, 0.0, dst=canvas)
+            contours, _ = cv2.findContours(roi_diff, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            cv2.drawContours(canvas, contours, -1, accent, 2, cv2.LINE_AA)
+
+    roi_tint = 0.10 if (result is not None and result.state in ("BLOCKED", "CHECKING")) else 0.04
+    _draw_corner_brackets(canvas, zone_px, accent, bracket_len=24, thickness=3, tint_alpha=roi_tint)
+
+    if show_banner and zone_px[2] - zone_px[0] > 90 and zone_px[3] - zone_px[1] > 40:
+        cv2.putText(
+            canvas,
+            "ROI ZONE",
+            (zone_px[0] + 8, zone_px[3] - 8),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.40,
+            accent,
+            1,
+            cv2.LINE_AA,
+        )
+
+    if result is not None and result.detections:
+        _draw_detection_boxes(canvas, result.detections, banner_h)
+
+    if show_banner:
+        _draw_top_banner(canvas, result, spot_name)
+        _draw_bottom_telemetry(canvas, result)
+    return canvas
+
+
+__all__ = [
+    "BaseYoloDetector",
+    "MockYoloDetector",
+    "UltralyticsYoloDetector",
+    "create_detector",
+    "default_yolo_imgsz",
+    "render_overlay",
+    "resolve_yolo_imgsz",
+]

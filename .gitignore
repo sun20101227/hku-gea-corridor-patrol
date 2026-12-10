@@ -1,0 +1,43 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Frontend dependencies & build outputs
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Runtime edge data, alert snapshots, reference photos, & databases
+data/logs/
+data/alerts/
+data/negatives/
+data/refs/*.jpg
+data/refs/*.jpeg
+data/refs/*.png
+eval_out/
+runs/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Large trained model weights (force-add with `git add -f best.pt` only if intentionally tracked)
+*.pt
+*.onnx
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
