@@ -98,6 +98,13 @@ SPOT_ID_ALIASES: dict[str, str] = {
     "c": "C",
 }
 
+# Patrol spots: at least 1, at most 5 (ids A..E). Location coefficient choices
+# match the photo page: exit / stairwell x3.0, corridor x2.0, corridor end x1.0.
+MIN_PRESETS = 1
+MAX_PRESETS = 5
+PRESET_IDS: tuple[str, ...] = ("A", "B", "C", "D", "E")
+ALLOWED_LOCATION_COEFFS = frozenset({3.0, 2.0, 1.0})
+
 DEFAULT_PRESETS: tuple[dict[str, Any], ...] = (
     {
         "id": "A",
@@ -797,6 +804,76 @@ class StorageManager:
                 "SELECT * FROM presets ORDER BY sort_order ASC, id ASC"
             ).fetchall()
             return [self._row_to_preset(r) for r in rows]
+
+    def add_preset(self, name: str, location_coeff: float, yaw: int, pitch: int) -> PresetSpot:
+        """Add a patrol spot at the given gimbal pose (ids A..E, at most MAX_PRESETS)."""
+        clean_name = str(name or "").strip()[:40]
+        coeff = float(location_coeff)
+        if coeff not in ALLOWED_LOCATION_COEFFS:
+            raise ValueError(f"location_coeff must be one of {sorted(ALLOWED_LOCATION_COEFFS)}")
+        with self._lock:
+            rows = self._conn.execute("SELECT id, sort_order, aruco_id FROM presets").fetchall()
+            if len(rows) >= MAX_PRESETS:
+                raise ValueError(f"At most {MAX_PRESETS} spots.")
+            used = {str(r["id"]) for r in rows}
+            new_id = next(sid for sid in PRESET_IDS if sid not in used)
+            used_aruco = {int(r["aruco_id"]) for r in rows}
+            aruco = next(i for i in range(MAX_PRESETS) if i not in used_aruco)
+            order = max((int(r["sort_order"]) for r in rows), default=-1) + 1
+            self._conn.execute(
+                """
+                INSERT INTO presets
+                    (id, name, floor, yaw, pitch, zone_json, has_reference,
+                     last_state, last_checked, occupancy_ratio, sort_order,
+                     location_coeff, aruco_id, redump_count, repeat_dumping, polygon_json)
+                VALUES (?, ?, ?, ?, ?, ?, 0, 'NO_REF', NULL, 0.0, ?, ?, ?, 0, 0, ?)
+                """,
+                (
+                    new_id,
+                    clean_name or f"Spot {new_id} / 点位 {new_id}",
+                    "3F",
+                    max(0, min(4095, int(yaw))),
+                    max(0, min(4095, int(pitch))),
+                    json.dumps(list(DEFAULT_ZONE)),
+                    order,
+                    coeff,
+                    aruco,
+                    json.dumps([list(pt) for pt in DEFAULT_POLYGON]),
+                ),
+            )
+            self._conn.commit()
+        created = self.get_preset(new_id)
+        assert created is not None
+        return created
+
+    def delete_preset(self, spot_id: str) -> str:
+        """Remove a patrol spot (at least MIN_PRESETS stay).
+
+        Its open cleanup items go with it (the spot is no longer patrolled); the
+        incident log and weekly history are kept. The reference photo is moved to
+        ``refs/deleted/`` rather than erased.
+        """
+        with self._lock:
+            resolved = self.resolve_spot_id(spot_id)
+            count = int(self._conn.execute("SELECT COUNT(*) FROM presets").fetchone()[0])
+            exists = self._conn.execute("SELECT 1 FROM presets WHERE id = ?", (resolved,)).fetchone()
+            if exists is None:
+                raise KeyError(spot_id)
+            if count <= MIN_PRESETS:
+                raise ValueError(f"At least {MIN_PRESETS} spot must remain.")
+            self._conn.execute("DELETE FROM presets WHERE id = ?", (resolved,))
+            self._conn.execute("DELETE FROM cleanup_items WHERE spot_id = ?", (resolved,))
+            self._conn.commit()
+            ref = self._find_reference_file(resolved)
+            if ref is not None:
+                archive = self.refs_dir / "deleted"
+                archive.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                try:
+                    ref.rename(archive / f"{ref.stem}_{stamp}{ref.suffix}")
+                except OSError:
+                    pass
+            return resolved
 
     def get_preset(self, spot_id: str) -> PresetSpot | None:
         with self._lock:

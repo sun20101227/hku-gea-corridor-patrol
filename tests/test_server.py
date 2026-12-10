@@ -1608,3 +1608,38 @@ class TestPlacerSnapshot(unittest.TestCase):
         self.assertIsNone(eng._placer_snapshot("C"))  # nobody seen at C
         eng._person_sightings = deque([(now - 400, "B", frame, [person])])
         self.assertIsNone(eng._placer_snapshot("B"))  # too long ago
+
+
+class TestSpotCount(unittest.TestCase):
+    """Patrol spots can be added and removed: at least 1, at most 5."""
+
+    def test_add_up_to_five_and_delete_down_to_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Settings(data_dir=Path(tmp) / "data", force_sim=True, pitch_sweep_ticks=0)
+            app = create_app(settings=cfg)
+            with TestClient(app) as client:
+                # Writes need the admin login.
+                self.assertEqual(client.post("/api/presets", json={"name": "x"}).status_code, 401)
+                _login_admin(app, client)
+                ids = lambda: [p["id"] for p in client.get("/api/status").json()["presets"]]  # noqa: E731
+                self.assertEqual(ids(), ["A", "B", "C"])
+
+                r = client.post("/api/presets", json={"name": "Lift lobby / 电梯厅", "location_coeff": 2.0})
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertEqual(r.json()["spot"]["id"], "D")
+                self.assertEqual(client.post("/api/presets", json={"location_coeff": 3.0}).status_code, 200)
+                self.assertEqual(ids(), ["A", "B", "C", "D", "E"])
+                over = client.post("/api/presets", json={"location_coeff": 1.0})
+                self.assertEqual(over.status_code, 400)  # a 6th spot is refused
+                self.assertEqual(client.post("/api/presets", json={"location_coeff": 7.0}).status_code, 400)
+
+                for sid in ("B", "C", "D", "E"):
+                    self.assertEqual(client.delete(f"/api/presets/{sid}").status_code, 200)
+                self.assertEqual(ids(), ["A"])
+                self.assertEqual(client.delete("/api/presets/A").status_code, 400)  # last one stays
+                self.assertEqual(client.delete("/api/presets/Z").status_code, 404)
+                status = client.get("/api/status").json()
+                self.assertEqual(status["patrol_schedule"], ["A"])
+                self.assertEqual(status["active_spot_id"], "A")
+                # A freed id is reused.
+                self.assertEqual(client.post("/api/presets", json={"location_coeff": 1.0}).json()["spot"]["id"], "B")

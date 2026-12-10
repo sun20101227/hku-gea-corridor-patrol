@@ -794,6 +794,34 @@ def create_app(
         data.setdefault("active_spot_id", spot_id)
         return JSONResponse(content=data)
 
+    @fastapi_app.post("/api/presets", tags=["presets"])
+    async def add_preset(body: dict[str, Any]) -> JSONResponse:
+        """Add a patrol spot (1..5) at the gimbal's current pose."""
+        eng = _require_engine()
+        try:
+            coeff = float(body.get("location_coeff", 2.0))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="location_coeff must be a number") from exc
+        try:
+            res = await asyncio.to_thread(eng.add_spot, str(body.get("name", "")), coeff)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        hub.notify_change()
+        return JSONResponse(content=_to_jsonable(res))
+
+    @fastapi_app.delete("/api/presets/{spot_id}", tags=["presets"])
+    async def delete_preset(spot_id: str) -> JSONResponse:
+        """Remove a patrol spot (at least one stays)."""
+        eng = _require_engine()
+        try:
+            res = await asyncio.to_thread(eng.delete_spot, spot_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown preset spot: {spot_id}") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        hub.notify_change()
+        return JSONResponse(content=_to_jsonable(res))
+
     @fastapi_app.post("/api/presets/{spot_id}/save-pose", tags=["presets"])
     async def save_preset_pose(spot_id: str) -> JSONResponse:
         eng = _require_engine()

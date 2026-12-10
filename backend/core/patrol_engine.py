@@ -2125,6 +2125,34 @@ class PatrolEngine:
         self._notify_listeners()
         return {"ok": True, "spot_id": updated.id, "yaw": updated.yaw, "pitch": updated.pitch}
 
+    def add_spot(self, name: str, location_coeff: float) -> dict[str, Any]:
+        """Add a patrol spot (1..5) at the gimbal's current pose: aim first, then add."""
+        pose = self.gimbal.get_pose()
+        created = self.storage.add_preset(name, location_coeff, pose.yaw, pose.pitch)
+        with self._lock:
+            self._refresh_storage_caches_locked()
+            self._rebuild_patrol_schedule_locked(reset_cursor=True)
+            self._updated_at = _utc_now_iso()
+        self._notify_listeners()
+        return {"ok": True, "spot": created.to_dict(), "patrol_schedule": list(self._patrol_schedule)}
+
+    def delete_spot(self, spot_id: str) -> dict[str, Any]:
+        """Remove a patrol spot (at least one stays) with its open cleanup items."""
+        removed = self.storage.delete_preset(spot_id)
+        self.tracker.clear_spot(removed)
+        hazards = self.tracker.get_all_hazards()
+        with self._lock:
+            self._ref_cache.pop(removed, None)
+            self._refresh_storage_caches_locked()
+            if self._active_spot_id == removed and self._presets_cache:
+                self._active_spot_id = self._presets_cache[0].id
+            self._rebuild_patrol_schedule_locked(reset_cursor=True)
+            self._rebuild_cleanup_queue_locked(hazards, is_simulated=bool(self.camera.is_simulated))
+            self._updated_at = _utc_now_iso()
+            schedule = list(self._patrol_schedule)
+        self._notify_listeners()
+        return {"ok": True, "removed": removed, "patrol_schedule": schedule}
+
     def update_preset_zone(self, spot_id: str, zone: list[float] | tuple[float, ...]) -> dict[str, Any]:
         updated = self.storage.update_preset_zone(spot_id, zone)
         if updated is None:
