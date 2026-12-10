@@ -11,7 +11,7 @@ import {
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
 const FLIP_ELASTIC_EASING =
-  'linear(0, 0.008, 0.032 2%, 0.132 4.3%, 0.278 6.8%, 0.692 14.2%, 0.875 18.6%, 0.992 23.2%, 1.042 28.4%, 1.048 33.4%, 1.028 41.2%, 1.005 52.4%, 0.997 66.2%, 1)';
+  'linear(0, 0.008, 0.032 2%, 0.132 4.3%, 0.278 6.8%, 0.692 14.2%, 0.875 18.6%, 0.992 23.2%, 1.048 28.4%, 1.058 33.2%, 1.036 40.6%, 1.008 51.4%, 0.995 64.2%, 0.999 79.4%, 1)';
 const FLIP_FALLBACK_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 const FOCUSABLE_SELECTOR = [
@@ -124,9 +124,10 @@ export interface LiquidGlassSheenBindings<T extends HTMLElement = HTMLElement> {
 }
 
 /**
- * Pointer-reactive Liquid Glass specular glare hook paired with `.liquid-glass-interactive`.
- * Updates `--mx`, `--my`, and `--glass-glare-o` via rAF strictly for fine mouse pointers
- * (zero React re-renders; automatic no-op on touch or `prefers-reduced-motion`).
+ * Pointer-reactive Liquid Glass specular glare & machined crystal rim hook paired with
+ * `.liquid-glass-interactive`. Updates `--mx`, `--my`, `--glass-glare-o`, and `--glass-rim-o`
+ * via rAF strictly for fine mouse pointers (zero React re-renders; automatic no-op on touch
+ * or `prefers-reduced-motion`).
  */
 export function useLiquidGlassSheen<
   T extends HTMLElement = HTMLDivElement,
@@ -135,6 +136,13 @@ export function useLiquidGlassSheen<
   const ref = useRef<T | null>(null);
   const rafRef = useRef<number | null>(null);
   const pendingRef = useRef<{ target: HTMLElement; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (reducedMotion && ref.current) {
+      ref.current.style.setProperty('--glass-glare-o', '0');
+      ref.current.style.setProperty('--glass-rim-o', '0');
+    }
+  }, [reducedMotion]);
 
   useEffect(() => {
     return () => {
@@ -168,6 +176,7 @@ export function useLiquidGlassSheen<
           next.target.style.setProperty('--mx', `${Math.round(next.x)}px`);
           next.target.style.setProperty('--my', `${Math.round(next.y)}px`);
           next.target.style.setProperty('--glass-glare-o', '1');
+          next.target.style.setProperty('--glass-rim-o', '1');
         });
       }
     },
@@ -183,6 +192,7 @@ export function useLiquidGlassSheen<
     const target = ref.current ?? event.currentTarget;
     if (target) {
       target.style.setProperty('--glass-glare-o', '0');
+      target.style.setProperty('--glass-rim-o', '0');
     }
   }, []);
 
@@ -192,13 +202,13 @@ export function useLiquidGlassSheen<
 /**
  * Zero-idle-cost, scroll-safe compositor-threaded WAAPI FLIP animation for reordered lists.
  * Records container-scroll-compensated coordinates (`rect - containerRect + scrollTop/scrollLeft`)
- * and adds subtle mid-flight elevation (`scale(1.012)` at 35%) so climbing rows visibly float
- * and overtake into Rank #1. Tag items inside `containerRef` with `data-flip-key={key}`.
+ * and adds juicy mid-flight elastic elevation (`scale(1.016)` at 34%) so climbing rows visibly
+ * float and overtake into Rank #1. Tag items inside `containerRef` with `data-flip-key={key}`.
  */
 export function useFlipList(
   keys: readonly string[],
   containerRef: RefObject<HTMLElement | null>,
-  durationMs = 440
+  durationMs = 480
 ): void {
   const reducedMotion = useReducedMotion();
   const prevPosRef = useRef<Map<string, ScrollRelativePos>>(new Map());
@@ -251,8 +261,8 @@ export function useFlipList(
         const keyframes: Keyframe[] = [
           { transform: `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(1)` },
           {
-            transform: `translate3d(${(dx * 0.35).toFixed(2)}px, ${(dy * 0.35).toFixed(2)}px, 0) scale(1.012)`,
-            offset: 0.35,
+            transform: `translate3d(${(dx * 0.34).toFixed(2)}px, ${(dy * 0.34).toFixed(2)}px, 0) scale(1.016)`,
+            offset: 0.34,
           },
           { transform: 'translate3d(0, 0, 0) scale(1)' },
         ];

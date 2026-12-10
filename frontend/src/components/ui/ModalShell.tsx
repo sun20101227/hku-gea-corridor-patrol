@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { useModalFocusTrap, useReducedMotion } from '../../motion';
+import { useLiquidGlassSheen, useModalFocusTrap, useReducedMotion } from '../../motion';
 
 export interface ModalShellProps {
   open: boolean;
@@ -41,6 +41,15 @@ export function ModalShell({
 }: ModalShellProps) {
   const reducedMotion = useReducedMotion();
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const sheen = useLiquidGlassSheen<HTMLDivElement>();
+
+  const setDialogNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      dialogRef.current = node;
+      sheen.ref.current = node;
+    },
+    [sheen.ref]
+  );
 
   const [mounted, setMounted] = useState(open);
   const [exiting, setExiting] = useState(false);
@@ -101,16 +110,18 @@ export function ModalShell({
         }`}
       />
 
-      {/* Liquid Glass Continuous Squircle Dialog with elastic spring pop-in */}
+      {/* Liquid Glass Continuous Squircle Dialog with 440ms elastic Apple Sheet bloom & pointer-reactive crystal rim */}
       <div
-        ref={dialogRef}
+        ref={setDialogNode}
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabelledBy ? undefined : ariaLabel}
         aria-labelledby={ariaLabelledBy}
         tabIndex={-1}
+        onPointerMove={sheen.onPointerMove}
+        onPointerLeave={sheen.onPointerLeave}
         className={[
-          'glass-elevated squircle-modal relative z-10 flex max-h-[min(92dvh,760px)] w-full flex-col overflow-hidden text-[var(--text-primary)] outline-none',
+          'glass-elevated liquid-glass-interactive squircle-modal relative z-10 flex max-h-[min(92dvh,760px)] w-full flex-col overflow-hidden text-[var(--text-primary)] outline-none',
           maxWidthClass,
           exiting ? 'modal-panel-exit' : 'modal-panel-enter',
           shaking ? 'animate-shake' : '',

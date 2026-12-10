@@ -2,7 +2,14 @@ import { memo, useEffect, useRef } from 'react';
 import { useLocale } from '../i18n';
 import type { OverlayMode, SentinelState, SimScenario } from '../types/sentinel';
 import { drawCorridorArchitecture } from './corridor/architecture';
-import { drawDiffHeatmapOverlay, drawHudOverlay, isDiffAbstained } from './corridor/overlays';
+import {
+  computeDetectionSignature,
+  computeReticleExpand,
+  drawDiffHeatmapOverlay,
+  drawHudOverlay,
+  isDiffAbstained,
+  RETICLE_LOCK_MS,
+} from './corridor/overlays';
 import {
   clamp,
   getActiveTopItem,
@@ -32,6 +39,8 @@ export interface CorridorCanvasProps {
 
 const FLASH_MS = 340;
 const EPS = 1e-3;
+const readIsDarkTheme = () =>
+  typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark';
 const computeDpr = () =>
   Math.min(window.devicePixelRatio || 1, (navigator.hardwareConcurrency || 4) <= 4 ? 1.5 : 2);
 const dampTo = (cur: number, target: number, f: number) => {
@@ -58,9 +67,11 @@ export const CorridorCanvas = memo(function CorridorCanvas({
     editingZone,
     flashStartMs: 0,
     prevFlashCount: captureFlash,
+    lockInStartMs: 0,
+    prevDetSig: '',
   });
 
-  // React 19-safe state & shutter flash sync inside useEffect
+  // React 19-safe state, shutter flash, and 280ms reticle lock-in trigger inside useEffect
   useEffect(() => {
     const s = latestRef.current;
     s.data = data;
@@ -71,6 +82,11 @@ export const CorridorCanvas = memo(function CorridorCanvas({
     if (captureFlash !== s.prevFlashCount) {
       s.prevFlashCount = captureFlash;
       s.flashStartMs = performance.now();
+    }
+    const detSig = computeDetectionSignature(data);
+    if (detSig !== s.prevDetSig) {
+      s.prevDetSig = detSig;
+      s.lockInStartMs = detSig.endsWith('|none') ? 0 : performance.now();
     }
     wakeRef.current();
   }, [data, overlay, locale, zoneOverride, editingZone, captureFlash]);
@@ -101,6 +117,7 @@ export const CorridorCanvas = memo(function CorridorCanvas({
 
     let rafId = 0, resizeRafId = 0, timerId = 0, lastFrameMs = 0;
     let isVisible = !document.hidden, isIntersecting = true;
+    let isDark = readIsDarkTheme();
     const motionMq =
       typeof window.matchMedia === 'function'
         ? window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -143,7 +160,14 @@ export const CorridorCanvas = memo(function CorridorCanvas({
     const renderFrame = (nowMs: number) => {
       rafId = 0;
       if (!isVisible || !isIntersecting) { lastFrameMs = 0; return; }
-      const { data: state, overlay: mode, locale: curLocale, editingZone: curEdit, flashStartMs } = latestRef.current;
+      const {
+        data: state,
+        overlay: mode,
+        locale: curLocale,
+        editingZone: curEdit,
+        flashStartMs,
+        lockInStartMs,
+      } = latestRef.current;
 
       const dt = lastFrameMs > 0 ? clamp((nowMs - lastFrameMs) * 0.001, 0, 0.1) : 1 / 60;
       lastFrameMs = nowMs;
@@ -175,8 +199,8 @@ export const CorridorCanvas = memo(function CorridorCanvas({
         state.spot_match?.method === 'aruco' &&
         Boolean(state.spot_match.recognized_spot_id);
 
-      // 1. Offscreen cached perspective corridor architecture + landmark bounds
-      const nextKey = `${canvas.width}x${canvas.height}|${Math.round(vpX * 2)}|${Math.round(vpY * 2)}|${Math.round(smoothDim * 20)}|${presetKind}|${arucoId}|${arucoHi ? 1 : 0}|${curLocale}`;
+      // 1. Offscreen cached perspective corridor architecture + landmark bounds (keyed on theme)
+      const nextKey = `${canvas.width}x${canvas.height}|${isDark ? 'd' : 'l'}|${Math.round(vpX * 2)}|${Math.round(vpY * 2)}|${Math.round(smoothDim * 20)}|${presetKind}|${arucoId}|${arucoHi ? 1 : 0}|${curLocale}`;
       if (archCtx && nextKey !== archKey) {
         if (archCanvas.width !== canvas.width || archCanvas.height !== canvas.height) {
           archCanvas.width = canvas.width;
@@ -184,7 +208,7 @@ export const CorridorCanvas = memo(function CorridorCanvas({
         }
         archCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
         const layout = drawCorridorArchitecture(
-          archCtx, w, h, vpX, vpY, presetKind, arucoId, arucoHi, smoothDim, curLocale
+          archCtx, w, h, vpX, vpY, presetKind, arucoId, arucoHi, smoothDim, curLocale, isDark
         );
         archFloorFarY = layout.floorFarY;
         archLandmarks = [];
@@ -194,14 +218,14 @@ export const CorridorCanvas = memo(function CorridorCanvas({
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (archCtx && archKey) ctx.drawImage(archCanvas, 0, 0, w, h);
-      else { ctx.fillStyle = '#141416'; ctx.fillRect(0, 0, w, h); }
+      else { ctx.fillStyle = isDark ? '#09090b' : '#141416'; ctx.fillRect(0, 0, w, h); }
 
-      // 2. Guide 6 props + cached degradation & vignette layers
-      const obstacles = renderScenarioProps(ctx, state, w, h, vpX, archFloorFarY, relYaw, relPitch, timeSec, damp, personState);
+      // 2. Guide 6 props + cached degradation & Leica optical corner vignette
+      const obstacles = renderScenarioProps(ctx, state, w, h, vpX, archFloorFarY, relYaw, relPitch, timeSec, damp, personState, isDark);
       if (smoothDim > 0.02) {
         if (!grainTile) grainTile = createIsoGrainTile();
         ctx.save(); ctx.globalAlpha = smoothDim;
-        drawDimLightVeil(ctx, w, h, timeSec, grainTile, !reducedMotion);
+        drawDimLightVeil(ctx, w, h, timeSec, grainTile, !reducedMotion, isDark);
         ctx.restore();
       }
       const sizeKey = `${w}x${h}`;
@@ -212,30 +236,49 @@ export const CorridorCanvas = memo(function CorridorCanvas({
       if (!vignetteCache || vignetteCache.key !== sizeKey) vignetteCache = { key: sizeKey, canvas: createVignetteCanvas(w, h) };
       ctx.drawImage(vignetteCache.canvas, 0, 0, w, h);
 
-      // 3. Optical perimeter reticle + floor-only safety boundary + 2-pass collision-free tags
+      // 3. Spring detection reticle lock-in (280ms +9px -> 0px with bounce, then 0%-CPU idle)
+      let reticleExpand = 0;
+      let lockInActive = false;
+      if (lockInStartMs > 0) {
+        if (reducedMotion || mode !== 'hud') {
+          latestRef.current.lockInStartMs = 0;
+        } else {
+          const lockElapsed = Math.max(0, nowMs - lockInStartMs);
+          if (lockElapsed < RETICLE_LOCK_MS) {
+            reticleExpand = computeReticleExpand(lockElapsed);
+            lockInActive = true;
+          } else {
+            latestRef.current.lockInStartMs = 0;
+          }
+        }
+      }
+
+      // 4. Optical perimeter reticle + floor-only safety boundary + 2-pass collision-free tags
       if (mode === 'diff') {
         drawDiffHeatmapOverlay(ctx, w, h, vpX, archFloorFarY, state, obstacles, topItem, timeSec, curLocale, curEdit, reducedMotion);
       } else if (mode === 'hud') {
-        drawHudOverlay(ctx, w, h, vpX, archFloorFarY, archLandmarks, state, obstacles, topItem, curLocale, curEdit);
+        drawHudOverlay(ctx, w, h, vpX, archFloorFarY, archLandmarks, state, obstacles, topItem, curLocale, curEdit, reticleExpand);
       }
 
       let flashActive = false;
       if (flashStartMs > 0) {
-        const elapsed = nowMs - flashStartMs;
-        if (elapsed >= 0 && elapsed < FLASH_MS) {
+        const elapsed = Math.max(0, nowMs - flashStartMs);
+        if (elapsed < FLASH_MS) {
           const p = elapsed / FLASH_MS;
           ctx.fillStyle = `rgba(255,255,255,${(1 - p) * (1 - p) * 0.45})`;
           ctx.fillRect(0, 0, w, h);
           flashActive = true;
-        } else if (elapsed >= FLASH_MS) latestRef.current.flashStartMs = 0;
+        } else {
+          latestRef.current.flashStartMs = 0;
+        }
       }
 
-      // 4. Demand-driven rAF scheduler (settles to 0 fps / 0% CPU on static scenes)
+      // 5. Demand-driven rAF scheduler (settles to 0 fps / 0% CPU on static scenes)
       const settling =
         Math.abs(smoothYaw - targetYaw) > EPS ||
         Math.abs(smoothPitch - targetPitch) > EPS ||
         Math.abs(smoothDim - targetDim) > EPS;
-      if (settling || flashActive || state.gimbal.moving || scenario === 'person') scheduleFrame(0);
+      if (settling || flashActive || lockInActive || state.gimbal.moving || scenario === 'person') scheduleFrame(0);
       else if (mode === 'diff' && !liveClear && !reducedMotion && !isDiffAbstained(state) && obstacles.some((o) => o.kind !== 'person')) scheduleFrame(42);
       else if ((scenario === 'dim_light' || smoothDim > 0.02) && !reducedMotion) scheduleFrame(84);
       else lastFrameMs = 0;
@@ -261,12 +304,24 @@ export const CorridorCanvas = memo(function CorridorCanvas({
     io?.observe(container);
     const onMotion = (e: MediaQueryListEvent) => { reducedMotion = e.matches; scheduleFrame(0); };
     motionMq?.addEventListener?.('change', onMotion);
+    const themeMo =
+      typeof MutationObserver === 'function'
+        ? new MutationObserver(() => {
+            const nextDark = readIsDarkTheme();
+            if (nextDark !== isDark) {
+              isDark = nextDark;
+              archKey = '';
+              scheduleFrame(0);
+            }
+          })
+        : null;
+    themeMo?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
     return () => {
       wakeRef.current = () => {};
       cancelPending();
       if (resizeRafId) window.cancelAnimationFrame(resizeRafId);
-      ro.disconnect(); io?.disconnect();
+      ro.disconnect(); io?.disconnect(); themeMo?.disconnect();
       document.removeEventListener('visibilitychange', onVis);
       motionMq?.removeEventListener?.('change', onMotion);
       for (const c of [archCanvas, palmCache?.canvas, vignetteCache?.canvas, grainTile]) {
@@ -276,7 +331,7 @@ export const CorridorCanvas = memo(function CorridorCanvas({
   }, []);
 
   return (
-    <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-[#141416]">
+    <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-[#09090b]">
       <canvas
         ref={canvasRef}
         aria-label={t('楼道易燃物巡检实时预览画布', 'Corridor flammable patrol live preview canvas')}

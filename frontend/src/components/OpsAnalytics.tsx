@@ -1,4 +1,5 @@
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -49,6 +50,7 @@ import type {
   SentinelState,
 } from '../types/sentinel';
 import { CleanupItemCard } from './IncidentCard';
+import { DangerLevelBadge } from './DangerLevelBadge';
 import { WeeklyHotspotChart } from './WeeklyHotspotChart';
 import { AnimatedNumber, SegmentedControl, type SegmentedOption } from './ui';
 
@@ -70,12 +72,37 @@ type TabSlideDirection = 'none' | 'left' | 'right';
 
 const INITIAL_VISIBLE_LIMIT = 12;
 const CSV_PREVIEW_LIMIT = 5;
+const CADENCE_FOOTER_MAX_ITEMS = 3;
 
 const TAB_INDEX: Readonly<Record<OpsTab, number>> = {
   queue: 0,
   history: 1,
   formula: 2,
 };
+
+const ESCALATION_LADDER = [
+  {
+    tier: 1,
+    tag: 'R1',
+    mult: '1.0×',
+    zhTip: '第 1 轮 · 轮数系数 1.0×',
+    enTip: 'Round 1 · 1.0× round multiplier',
+  },
+  {
+    tier: 2,
+    tag: 'R2',
+    mult: '1.5×',
+    zhTip: '第 2 轮 · 轮数系数 1.5×',
+    enTip: 'Round 2 · 1.5× round multiplier',
+  },
+  {
+    tier: 3,
+    tag: 'R3+',
+    mult: '2.0×',
+    zhTip: '第 3 轮及以上 · 轮数系数封顶 2.0×',
+    enTip: 'Round 3+ · 2.0× round multiplier cap',
+  },
+] as const;
 
 function formatInt(value: number): string {
   return String(Math.round(value));
@@ -297,12 +324,23 @@ function OpsAnalyticsInner({
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const prevTabIdxRef = useRef<number>(TAB_INDEX.queue);
+  const copyTimerRef = useRef<number | null>(null);
   const glassSheen = useLiquidGlassSheen<HTMLElement>();
 
   // Release initial mount stagger after first entrance (max 5*45ms + 440ms = 665ms) so FLIP reorder runs cleanly
   useEffect(() => {
     const timer = window.setTimeout(() => setStaggerDone(true), 700);
     return () => window.clearTimeout(timer);
+  }, []);
+
+  // Clear pending CSV copy feedback timer on unmount
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
   }, []);
 
   const handleTabChange = useCallback((nextTab: OpsTab) => {
@@ -459,13 +497,28 @@ function OpsAnalyticsInner({
   ]);
 
   const scheduleCountMap = useMemo(() => {
-    if (activeTab !== 'history') return new Map<string, number>();
     const map = new Map<string, number>();
     for (const id of data.patrol_schedule ?? []) {
       map.set(id, (map.get(id) ?? 0) + 1);
     }
     return map;
-  }, [activeTab, data.patrol_schedule]);
+  }, [data.patrol_schedule]);
+
+  const patrolRouteStops = useMemo(() => {
+    const raw =
+      Array.isArray(data.patrol_schedule) && data.patrol_schedule.length > 0
+        ? data.patrol_schedule
+        : data.presets.map((p) => p.id);
+    return raw.length > 0 ? raw : ['A', 'B', 'C'];
+  }, [data.patrol_schedule, data.presets]);
+
+  const presetById = useMemo(() => {
+    const map = new Map<string, SentinelState['presets'][number]>();
+    for (const preset of data.presets) {
+      map.set(preset.id, preset);
+    }
+    return map;
+  }, [data.presets]);
 
   const handleCopyCsv = useCallback(async () => {
     if (!csvContent) return;
@@ -481,7 +534,13 @@ function OpsAnalyticsInner({
       ok = fallbackCopyText(csvContent);
     }
     setCopyState(ok ? 'copied' : 'error');
-    window.setTimeout(() => setCopyState('idle'), 2200);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopyState('idle');
+    }, 2200);
   }, [csvContent]);
 
   const handleDownloadCsv = useCallback(() => {
@@ -506,7 +565,13 @@ function OpsAnalyticsInner({
         title: t('全楼统一清理顺序表', 'Unified Building Cleanup Order'),
         badge:
           counts.active > 0 ? (
-            <span className="num-mono text-[10.5px] font-medium text-[var(--text-muted)]">
+            <span
+              className={
+                activeTab === 'queue'
+                  ? 'num-mono text-[10.5px] font-medium text-current opacity-85'
+                  : 'num-mono text-[10.5px] font-medium text-current'
+              }
+            >
               {counts.active}
             </span>
           ) : undefined,
@@ -522,7 +587,7 @@ function OpsAnalyticsInner({
         title: t('评分公式与实机遥测', 'Hazard Formula & Live Runtime'),
       },
     ],
-    [t, counts.active]
+    [t, counts.active, activeTab]
   );
 
   // Sliding filter pills inside Tab 1 (no provenance badge crammed into row)
@@ -532,7 +597,15 @@ function OpsAnalyticsInner({
         value: 'all',
         label: t('全部', 'All'),
         badge: (
-          <span className="num-mono text-[10px] text-[var(--text-muted)]">{counts.all}</span>
+          <span
+            className={
+              filter === 'all'
+                ? 'num-mono text-[10px] font-medium text-current opacity-85'
+                : 'num-mono text-[10px] font-normal text-current'
+            }
+          >
+            {counts.all}
+          </span>
         ),
       },
       {
@@ -540,7 +613,15 @@ function OpsAnalyticsInner({
         label: t('易燃', 'Flam'),
         title: t('仅看 0 易燃物', 'Filter 0 Flammable items'),
         badge: (
-          <span className="num-mono text-[10px] text-[var(--text-muted)]">{counts.flammable}</span>
+          <span
+            className={
+              filter === 'flammable'
+                ? 'num-mono text-[10px] font-medium text-current opacity-85'
+                : 'num-mono text-[10px] font-normal text-current'
+            }
+          >
+            {counts.flammable}
+          </span>
         ),
       },
       {
@@ -548,7 +629,13 @@ function OpsAnalyticsInner({
         label: t('需人看', 'Human'),
         title: t('仅看认不出 / 需人工复核项', 'Filter Unknown / Needs Human items'),
         badge: (
-          <span className="num-mono text-[10px] text-[var(--text-muted)]">
+          <span
+            className={
+              filter === 'needs_human'
+                ? 'num-mono text-[10px] font-medium text-current opacity-85'
+                : 'num-mono text-[10px] font-normal text-current'
+            }
+          >
             {counts.needsHuman}
           </span>
         ),
@@ -559,7 +646,7 @@ function OpsAnalyticsInner({
         title: t('仅看未清理项', 'Filter uncleaned active items'),
       },
     ],
-    [t, counts.all, counts.flammable, counts.needsHuman]
+    [t, counts.all, counts.flammable, counts.needsHuman, filter]
   );
 
   const csvModeOptions = useMemo<ReadonlyArray<SegmentedOption<CsvMode>>>(
@@ -694,15 +781,23 @@ function OpsAnalyticsInner({
             fullWidth
           />
         </div>
+        {data.danger_level && (
+          <div className="px-3.5 pb-2.5">
+            <DangerLevelBadge danger={data.danger_level} variant="banner" />
+          </div>
+        )}
       </div>
 
       {/* Scrollable De-Boxed Interior */}
-      <div className="apple-scroll-clean flex-1 overflow-y-auto">
+      <div className="apple-scroll-clean flex flex-1 flex-col overflow-y-auto">
         {/* ======================== TAB 1: UNIFIED CLEANUP PRIORITY TABLE ======================== */}
         {activeTab === 'queue' && (
-          <div key="queue" className={['flex flex-col', tabGlideClass].filter(Boolean).join(' ')}>
+          <div
+            key="queue"
+            className={['flex min-h-full flex-1 flex-col', tabGlideClass].filter(Boolean).join(' ')}
+          >
             {/* Full-Bleed Editorial Hairline Metric Band (0 shadows, 0 pastel boxes) */}
-            <div className="grid grid-cols-3 divide-x divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+            <div className="grid shrink-0 grid-cols-3 divide-x divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
               <div className="px-3.5 py-2.5">
                 <div className="type-micro truncate text-[var(--text-muted)]">
                   {t('高危 / 阻塞', 'High / Block')}
@@ -768,7 +863,7 @@ function OpsAnalyticsInner({
             </div>
 
             {/* Sliding Filter Strip */}
-            <div className="border-b border-[var(--border-subtle)] px-3.5 py-2">
+            <div className="shrink-0 border-b border-[var(--border-subtle)] px-3.5 py-2">
               <SegmentedControl<QueueFilter>
                 value={filter}
                 options={filterOptions}
@@ -781,7 +876,7 @@ function OpsAnalyticsInner({
 
             {/* Flush Editorial Hairline Cleanup Queue + Scroll-Safe FLIP */}
             {visibleItems.length === 0 ? (
-              <div className="px-4 py-6">
+              <div className="flex flex-1 flex-col items-center justify-center px-4 py-6">
                 <QueueEmptyState
                   hasAnyItems={sortedCleanupQueue.length > 0}
                   filter={filter}
@@ -843,6 +938,21 @@ function OpsAnalyticsInner({
                   </div>
                 )}
               </div>
+            )}
+
+            {/* Serene Editorial Patrol Cadence & Escalation Block (balances right rail when <= 3 items) */}
+            {visibleItems.length <= CADENCE_FOOTER_MAX_ITEMS && (
+              <PatrolCadenceFooter
+                routeStops={patrolRouteStops}
+                activeSpotId={data.active_spot_id}
+                presetById={presetById}
+                scheduleCountMap={scheduleCountMap}
+                patrolRound={patrolRound}
+                patrolRunning={Boolean(data.patrol_running)}
+                soundAlertActive={soundAlertActive}
+                onGotoSpot={onGotoSpot}
+                onOpenFormula={() => handleTabChange('formula')}
+              />
             )}
           </div>
         )}
@@ -1714,6 +1824,248 @@ function QueueEmptyState({
         )}
       </p>
     </div>
+  );
+}
+
+interface PatrolCadenceFooterProps {
+  routeStops: readonly string[];
+  activeSpotId: string | null | undefined;
+  presetById: ReadonlyMap<string, SentinelState['presets'][number]>;
+  scheduleCountMap: ReadonlyMap<string, number>;
+  patrolRound: number;
+  patrolRunning: boolean;
+  soundAlertActive: boolean;
+  onGotoSpot: (spotId: string) => Promise<unknown> | void;
+  onOpenFormula: () => void;
+}
+
+function PatrolCadenceFooter({
+  routeStops,
+  activeSpotId,
+  presetById,
+  scheduleCountMap,
+  patrolRound,
+  patrolRunning,
+  soundAlertActive,
+  onGotoSpot,
+  onOpenFormula,
+}: PatrolCadenceFooterProps) {
+  const { locale, t, spotLabel } = useLocale();
+  const activeSlotIdx = activeSpotId ? routeStops.indexOf(activeSpotId) : -1;
+  const effectiveRound = Math.max(1, patrolRound);
+  const activeLadderTier = effectiveRound >= 3 ? 3 : effectiveRound;
+  const seenRepeatSpots = new Set<string>();
+
+  return (
+    <aside
+      className="mt-auto shrink-0 border-t border-[var(--border-subtle)] px-4 py-3"
+      aria-label={t('巡检节拍与升级规则', 'Patrol Cadence and Escalation Rules')}
+    >
+      {/* Header Row: Editorial Micro-Title + Live Current Round Pill */}
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="type-micro truncate text-[var(--text-muted)]">
+          {t('巡检节拍与升级规则', 'PATROL CADENCE & ESCALATION')}
+        </h3>
+        <span
+          className="squircle-xs inline-flex shrink-0 items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-2 py-0.5 text-[10.5px] whitespace-nowrap text-[var(--text-secondary)]"
+          title={
+            patrolRunning
+              ? t('自动巡航进行中', 'Auto-patrol active')
+              : t('手动待机中', 'Manual standby')
+          }
+        >
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{
+              backgroundColor: patrolRunning ? 'var(--sem-clear-solid)' : 'var(--text-muted)',
+            }}
+          />
+          {locale === 'zh' ? (
+            <span>
+              第{' '}
+              <span className="num-mono font-semibold text-[var(--text-primary)]">
+                {patrolRound}
+              </span>{' '}
+              轮
+            </span>
+          ) : (
+            <span className="num-mono font-semibold text-[var(--text-primary)]">
+              Round {patrolRound}
+            </span>
+          )}
+        </span>
+      </div>
+
+      {/* Row 1: Compact Live Interleaved Patrol Route (A — B — C / B ×2 — A — B — C) */}
+      <div className="mt-2.5 flex items-center gap-2">
+        <span className="shrink-0 text-[11px] font-medium text-[var(--text-muted)]">
+          {t('路线', 'Route')}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-y-1.5">
+          {routeStops.map((stopId, idx) => {
+            const preset = presetById.get(stopId);
+            const visits = scheduleCountMap.get(stopId) ?? 1;
+            const isRepeat = visits > 1 || Boolean(preset?.repeat_dumping);
+            const showRepeatBadge = isRepeat && !seenRepeatSpots.has(stopId);
+            if (showRepeatBadge) {
+              seenRepeatSpots.add(stopId);
+            }
+            const isActiveSlot = idx === activeSlotIdx;
+            const dotColor = soundAlertActive
+              ? 'var(--sem-danger-solid)'
+              : 'var(--sem-brand-solid)';
+            const spotName = preset ? spotLabel(preset.name) : '';
+            const tooltip = spotName
+              ? t(`跳转点位 ${stopId} · ${spotName}`, `Jump to Spot ${stopId} · ${spotName}`)
+              : t(`跳转点位 ${stopId}`, `Jump to Spot ${stopId}`);
+
+            return (
+              <div key={`${stopId}-${idx}`} className="inline-flex items-center">
+                {idx > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="mx-1.5 h-px w-3 shrink-0 bg-[var(--border-strong)]"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => void onGotoSpot(stopId)}
+                  title={tooltip}
+                  className={[
+                    'apple-press squircle-xs inline-flex shrink-0 cursor-pointer items-center gap-1 border px-2 py-0.5 text-[11px] whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]',
+                    isActiveSlot
+                      ? 'border-[var(--border-strong)] bg-[var(--surface-control)] font-semibold text-[var(--text-primary)]'
+                      : 'border-[var(--border-subtle)] bg-transparent font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]',
+                  ].join(' ')}
+                >
+                  {isActiveSlot && (
+                    <span className="relative flex h-1.5 w-1.5 shrink-0">
+                      {(patrolRunning || soundAlertActive) && (
+                        <span
+                          className="animate-sentinel-beacon absolute inline-flex h-full w-full rounded-full"
+                          style={{ backgroundColor: dotColor }}
+                        />
+                      )}
+                      <span
+                        className="relative inline-flex h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: dotColor }}
+                      />
+                    </span>
+                  )}
+                  <span className={isAsciiPrintable(stopId) ? 'num-mono' : 'font-sans'}>
+                    {stopId}
+                  </span>
+                  {showRepeatBadge && (
+                    <span
+                      className="num-mono text-[10px] font-semibold"
+                      style={{ color: 'var(--sem-warn-text)' }}
+                    >
+                      ×{Math.max(2, visits)}
+                    </span>
+                  )}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Row 2: 3-Step Escalation Ladder (R1 · 1.0× -> R2 · 1.5× -> R3+ · 2.0×) */}
+      <div
+        className="mt-2.5 flex items-center gap-1"
+        aria-label={t('跨轮升级系数阶梯', 'Cross-round escalation multiplier ladder')}
+      >
+        {ESCALATION_LADDER.map((step, idx) => {
+          const isCurrentTier = step.tier === activeLadderTier;
+          return (
+            <Fragment key={step.tag}>
+              {idx > 0 && (
+                <span aria-hidden="true" className="shrink-0 text-[10px] text-[var(--text-dim)]">
+                  →
+                </span>
+              )}
+              <div
+                title={t(step.zhTip, step.enTip)}
+                aria-current={isCurrentTier ? 'step' : undefined}
+                className={[
+                  'squircle-xs flex min-w-0 flex-1 items-center justify-center gap-1.5 border px-1.5 py-1 text-[10.5px] whitespace-nowrap transition-[background-color,border-color,color] duration-200',
+                  isCurrentTier
+                    ? 'border-[var(--border-strong)] bg-[var(--surface-control)] font-semibold text-[var(--text-primary)]'
+                    : 'border-[var(--border-subtle)] bg-transparent font-medium text-[var(--text-muted)]',
+                ].join(' ')}
+              >
+                {isCurrentTier && (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{
+                      backgroundColor:
+                        soundAlertActive && step.tier >= 2
+                          ? 'var(--sem-danger-solid)'
+                          : 'var(--text-primary)',
+                    }}
+                  />
+                )}
+                <span className="num-mono">
+                  {step.tag} · {step.mult}
+                </span>
+              </div>
+            </Fragment>
+          );
+        })}
+      </div>
+
+      {/* Crisp 1-Line Chime Trigger Reminder */}
+      <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+        <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{
+              backgroundColor: soundAlertActive
+                ? 'var(--sem-danger-solid)'
+                : 'var(--text-muted)',
+            }}
+          />
+          <span className="truncate">
+            {locale === 'zh' ? (
+              <>
+                ≥
+                <span className="num-mono font-medium text-[var(--text-primary)]">
+                  {SOUND_ALERT_MIN_ROUNDS}
+                </span>{' '}
+                轮且 &gt;
+                <span className="num-mono font-medium text-[var(--text-primary)]">
+                  {SOUND_ALERT_MIN_SCORE.toFixed(1)}
+                </span>{' '}
+                分响铃
+              </>
+            ) : (
+              <>
+                Chime at ≥
+                <span className="num-mono font-medium text-[var(--text-primary)]">
+                  {SOUND_ALERT_MIN_ROUNDS}
+                </span>{' '}
+                rounds &amp; &gt;
+                <span className="num-mono font-medium text-[var(--text-primary)]">
+                  {SOUND_ALERT_MIN_SCORE.toFixed(1)}
+                </span>{' '}
+                pts
+              </>
+            )}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenFormula}
+          className="apple-press shrink-0 cursor-pointer whitespace-nowrap text-[10.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+        >
+          {t('算分公式 →', 'Formula →')}
+        </button>
+      </div>
+    </aside>
   );
 }
 

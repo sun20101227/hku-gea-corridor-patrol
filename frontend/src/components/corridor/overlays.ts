@@ -129,7 +129,39 @@ function drawFloorSafetyBoundary(
   ctx.restore();
 }
 
-/** Crisp 1px perimeter hairline + 2px 10px optical corner reticles. */
+export const RETICLE_LOCK_MS = 280;
+const RETICLE_SPRING_END = Math.exp(-3.8) * Math.cos(Math.PI * 1.55);
+
+/** Deterministic, jitter-immune detection-set signature for triggering 280ms lock-in once. */
+export function computeDetectionSignature(data: SentinelState): string {
+  const clear = isLiveClear(data);
+  const parts: string[] = [];
+  for (const det of data.detections) {
+    const kind = classifyDet(det);
+    if (clear && kind !== 'person') continue;
+    parts.push(`${kind}:${det.label}`);
+  }
+  parts.sort();
+  if (
+    !clear &&
+    (data.sim_scenario === 'unknown_item' || data.v3_state === 'UNKNOWN_OBJ') &&
+    data.detections.length === 0
+  ) {
+    parts.push('unknown_item');
+  }
+  return `${data.active_spot_id}|${parts.length > 0 ? parts.join(',') : 'none'}`;
+}
+
+/** Analytical damped spring easing from +9px outward to 0px with subtle elastic bounce over 280ms. */
+export function computeReticleExpand(elapsedMs: number): number {
+  if (elapsedMs <= 0) return 9;
+  if (elapsedMs >= RETICLE_LOCK_MS) return 0;
+  const u = elapsedMs / RETICLE_LOCK_MS;
+  const raw = Math.exp(-3.8 * u) * Math.cos(Math.PI * 1.55 * u) - RETICLE_SPRING_END * u;
+  return 9 * raw;
+}
+
+/** Crisp 1px perimeter hairline + 2px 10px optical corner reticles (with spring lock-in expand). */
 function drawOpticalDetectionBox(
   ctx: CanvasRenderingContext2D,
   bx: number,
@@ -138,7 +170,10 @@ function drawOpticalDetectionBox(
   bh: number,
   col: string,
   fillAlpha: number,
-  dashed: boolean
+  dashed: boolean,
+  reticleExpand = 0,
+  canvasW = 10000,
+  canvasH = 10000
 ): void {
   const x1 = Math.round(bx) + 0.5;
   const y1 = Math.round(by) + 0.5;
@@ -147,28 +182,33 @@ function drawOpticalDetectionBox(
   const x2 = x1 + rw;
   const y2 = y1 + rh;
   const tick = Math.min(10, Math.floor(rw * 0.25), Math.floor(rh * 0.25));
+  const lockFrac = clamp(1 - Math.abs(reticleExpand) / 9, 0, 1);
 
   ctx.save();
-  ctx.fillStyle = hexToRgba(col, fillAlpha);
+  ctx.fillStyle = hexToRgba(col, fillAlpha * (0.45 + 0.55 * lockFrac));
   ctx.fillRect(x1, y1, rw, rh);
 
   // 1px perimeter hairline
   if (dashed) ctx.setLineDash([5, 4]);
-  ctx.strokeStyle = hexToRgba(col, 0.78);
+  ctx.strokeStyle = hexToRgba(col, 0.38 + 0.4 * lockFrac);
   ctx.lineWidth = 1;
   ctx.strokeRect(x1, y1, rw, rh);
   ctx.setLineDash([]);
 
-  // 2px 10px optical corner reticles
+  // 2px 10px optical corner reticles (spring-eased outward by reticleExpand on lock-in)
   if (tick >= 4) {
+    const rx1 = clamp(x1 - reticleExpand, 3, canvasW - 3);
+    const ry1 = clamp(y1 - reticleExpand, 3, canvasH - 3);
+    const rx2 = clamp(x2 + reticleExpand, 3, canvasW - 3);
+    const ry2 = clamp(y2 + reticleExpand, 3, canvasH - 3);
     ctx.strokeStyle = col;
     ctx.lineWidth = 2;
     ctx.lineCap = 'square';
     ctx.beginPath();
-    ctx.moveTo(x1, y1 + tick); ctx.lineTo(x1, y1); ctx.lineTo(x1 + tick, y1);
-    ctx.moveTo(x2 - tick, y1); ctx.lineTo(x2, y1); ctx.lineTo(x2, y1 + tick);
-    ctx.moveTo(x1, y2 - tick); ctx.lineTo(x1, y2); ctx.lineTo(x1 + tick, y2);
-    ctx.moveTo(x2 - tick, y2); ctx.lineTo(x2, y2); ctx.lineTo(x2, y2 - tick);
+    ctx.moveTo(rx1, ry1 + tick); ctx.lineTo(rx1, ry1); ctx.lineTo(rx1 + tick, ry1);
+    ctx.moveTo(rx2 - tick, ry1); ctx.lineTo(rx2, ry1); ctx.lineTo(rx2, ry1 + tick);
+    ctx.moveTo(rx1, ry2 - tick); ctx.lineTo(rx1, ry2); ctx.lineTo(rx1 + tick, ry2);
+    ctx.moveTo(rx2 - tick, ry2); ctx.lineTo(rx2, ry2); ctx.lineTo(rx2, ry2 - tick);
     ctx.stroke();
   }
   ctx.restore();
@@ -461,7 +501,8 @@ export function drawHudOverlay(
   obstacles: DrawnObstacle[],
   topItem: CleanupItem | null,
   locale: Locale,
-  editing: boolean
+  editing: boolean,
+  reticleExpand = 0
 ): void {
   const clear = isLiveClear(data);
   const accent = getSemanticColor(data.state, data.priority, data.v3_state, topItem);
@@ -522,7 +563,10 @@ export function drawHudOverlay(
       bh,
       col,
       kind === 'flammable' ? 0.08 : 0.05,
-      kind === 'unknown' || kind === 'person'
+      kind === 'unknown' || kind === 'person',
+      reticleExpand,
+      w,
+      h
     );
 
     const text = formatDetPill(det, kind, locale);
@@ -543,7 +587,7 @@ export function drawHudOverlay(
     const unk = obstacles.find((o) => o.kind === 'unknown_item');
     if (unk) {
       const { x, y, w: bw, h: bh } = unk.rect;
-      drawOpticalDetectionBox(ctx, x, y, bw, bh, SEMANTIC_COLORS.unknown, 0.075, true);
+      drawOpticalDetectionBox(ctx, x, y, bw, bh, SEMANTIC_COLORS.unknown, 0.075, true, reticleExpand, w, h);
       const text =
         locale === 'zh'
           ? '认不出 · 需人看（基准差分 > 5%）'

@@ -51,7 +51,7 @@ export function GimbalCollapsedHeader({
       type="button"
       onClick={onToggle}
       aria-expanded={open}
-      className="apple-press squircle-card flex min-h-[44px] w-full cursor-pointer flex-wrap items-center justify-between gap-2 border px-3.5 py-2 text-left transition-colors duration-150 hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+      className="apple-press squircle-card flex min-h-[44px] w-full cursor-pointer flex-wrap items-center justify-between gap-2 border px-3.5 py-2 text-left hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
       style={{
         backgroundColor: 'var(--surface-sunken)',
         borderColor:
@@ -297,7 +297,7 @@ export function ServoHealthStrip({
               '切换 STS3215 舵机扭矩锁定或自由释放模式',
               'Toggle STS3215 holding torque ON or Freewheel mode'
             )}
-            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-2 whitespace-nowrap border px-2.5 text-[11.5px] font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-55"
+            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-2 whitespace-nowrap border px-2.5 text-[11.5px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-55"
             style={{
               backgroundColor: 'var(--surface-card)',
               borderColor: gimbal.torque_enabled
@@ -342,7 +342,7 @@ export function ServoHealthStrip({
           <button
             type="button"
             onClick={onOpenCalibration}
-            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap border border-[var(--border-strong)] bg-[var(--surface-card)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--sem-brand-border)] hover:text-[var(--sem-brand-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap border border-[var(--border-strong)] bg-[var(--surface-card)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)] hover:border-[var(--sem-brand-border)] hover:text-[var(--sem-brand-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
             <Compass className="h-3.5 w-3.5 shrink-0" />
             <span>{t('校准中位', 'Calibrate Midpoint')}</span>

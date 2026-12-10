@@ -187,6 +187,7 @@ function GimbalHudInner({
                   pitchDeg={gimbal.pitch_deg}
                   moving={gimbal.moving}
                   torqueEnabled={gimbal.torque_enabled}
+                  autoPatrolActive={data.patrol_running}
                   presets={presets}
                   activeSpotId={data.active_spot_id}
                   onMoveGimbal={(y, p) => void onMoveGimbal(y, p)}

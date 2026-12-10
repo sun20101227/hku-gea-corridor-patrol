@@ -2,6 +2,7 @@ import React, { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { Crosshair, Lock } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocale } from '../../i18n';
+import { useReducedMotion } from '../../motion';
 import type { PresetSpot } from '../../types/sentinel';
 import {
   PITCH_SPAN,
@@ -24,6 +25,7 @@ export interface GimbalCompassProps {
   pitchDeg: number;
   moving: boolean;
   torqueEnabled: boolean;
+  autoPatrolActive?: boolean;
   presets: PresetSpot[];
   activeSpotId: string;
   onMoveGimbal: (yaw?: number, pitch?: number) => void;
@@ -59,12 +61,14 @@ export function GimbalCompass({
   pitchDeg,
   moving,
   torqueEnabled,
+  autoPatrolActive = false,
   presets,
   activeSpotId,
   onMoveGimbal,
 }: GimbalCompassProps) {
   const uid = useId().replace(/:/g, '');
   const { t } = useLocale();
+  const reducedMotion = useReducedMotion();
   const { isWriteLocked, openSignIn } = useAuth();
   const dialSvgRef = useRef<SVGSVGElement | null>(null);
   const pitchSvgRef = useRef<SVGSVGElement | null>(null);
@@ -365,6 +369,12 @@ export function GimbalCompass({
     : 'var(--sem-warn-solid)';
   const bezelGradId = `gimbal-bezel-${uid}`;
   const padGradId = `gimbal-pad-${uid}`;
+  const radarGradId = `gimbal-radar-${uid}`;
+  const showRadarSweep = Boolean(autoPatrolActive && torqueEnabled && !reducedMotion);
+  const radarR = R_PAD - 1;
+  const radarTrailRad = (54 * Math.PI) / 180;
+  const radarTrailX = (CX - radarR * Math.sin(radarTrailRad)).toFixed(2);
+  const radarTrailY = (CY - radarR * Math.cos(radarTrailRad)).toFixed(2);
 
   return (
     <div className="flex flex-col items-center gap-2">
@@ -392,6 +402,10 @@ export function GimbalCompass({
                 <stop offset="0%" stopColor="var(--surface-card)" stopOpacity="0.95" />
                 <stop offset="100%" stopColor="var(--surface-sunken)" stopOpacity="0.98" />
               </radialGradient>
+              <linearGradient id={radarGradId} x1="100%" y1="0%" x2="8%" y2="82%">
+                <stop offset="0%" stopColor="var(--sem-brand-solid)" stopOpacity="0.95" />
+                <stop offset="100%" stopColor="var(--sem-brand-solid)" stopOpacity="0" />
+              </linearGradient>
             </defs>
 
             {/* Machined Outer Bezel Disc + Specular Hairline */}
@@ -548,12 +562,13 @@ export function GimbalCompass({
               );
             })}
 
-            {/* Seam-Safe Continuous Azimuth Watch-Hand Pointer (never 356° spins across ±180°) */}
+            {/* Seam-Safe Continuous Azimuth Watch-Hand Pointer (420ms elastic spring micro-overshoot) */}
             <g
               style={{
                 transform: `rotate(${continuousYawDeg.toFixed(2)}deg)`,
                 transformOrigin: `${CX}px ${CY}px`,
-                transition: 'transform 380ms var(--spring-snappy)',
+                transformBox: 'view-box',
+                transition: 'transform 420ms var(--spring-bouncy)',
               }}
             >
               {/* Tapered precision pointer from azimuth ring toward chapter scale */}
@@ -593,6 +608,33 @@ export function GimbalCompass({
               strokeWidth={torqueEnabled ? '1' : '1.5'}
               strokeDasharray={torqueEnabled ? undefined : '4 3'}
             />
+
+            {/* Ultra-Subtle Compositor Radar Sweep (mounted ONLY when auto-patrol is active & !reducedMotion) */}
+            {showRadarSweep && (
+              <g
+                aria-hidden="true"
+                className="radar-sweep-spin pointer-events-none"
+                opacity="0.14"
+                style={{
+                  transformOrigin: `${CX}px ${CY}px`,
+                  transformBox: 'view-box',
+                }}
+              >
+                <path
+                  d={`M ${CX} ${CY} L ${CX} ${CY - radarR} A ${radarR} ${radarR} 0 0 0 ${radarTrailX} ${radarTrailY} Z`}
+                  fill={`url(#${radarGradId})`}
+                />
+                <line
+                  x1={CX}
+                  y1={CY}
+                  x2={CX}
+                  y2={CY - radarR}
+                  stroke="var(--sem-brand-solid)"
+                  strokeWidth="1"
+                  strokeLinecap="round"
+                />
+              </g>
+            )}
 
             {/* Concentric ±45° Guide Ring & Fine Optical Crosshair */}
             <circle
@@ -677,7 +719,7 @@ export function GimbalCompass({
               className="pointer-events-none"
               style={{
                 transform: `translate3d(${livePad.dx.toFixed(2)}px, ${livePad.dy.toFixed(2)}px, 0)`,
-                transition: 'transform 320ms var(--spring-snappy)',
+                transition: 'transform 380ms var(--spring-bouncy)',
               }}
             >
               {moving && torqueEnabled && (
@@ -872,7 +914,7 @@ export function GimbalCompass({
             <g
               style={{
                 transform: `translate3d(0, ${pitchOffsetPx.toFixed(2)}px, 0)`,
-                transition: 'transform 320ms var(--spring-snappy)',
+                transition: 'transform 380ms var(--spring-bouncy)',
               }}
             >
               <rect
@@ -909,7 +951,7 @@ export function GimbalCompass({
           <button
             type="button"
             onClick={promptAuth}
-            className="apple-press squircle-xs inline-flex cursor-pointer items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 py-0.5 font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:text-[var(--text-primary)]"
+            className="apple-press squircle-xs inline-flex cursor-pointer items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 py-0.5 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             <Lock className="h-3 w-3 shrink-0" />
             <span>

@@ -7,6 +7,13 @@
   --font-mono: "SF Mono", ui-monospace, "Cascadia Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+/* Registered numeric custom property so pointer-tracking crystal rim fades smoothly */
+@property --glass-rim-o {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
 /* ============================================================================
    HKU GEA Corridor Flammable Patrol (monster maker)
    Apple Liquid Glass × Elastic Spring Physics × Continuous Squircle Corners
@@ -19,8 +26,8 @@
   /* 1) Monotonic Surface Ladder — Studio Alabaster & Silk Crystal */
   --surface-aperture: #09090b;
   --surface-sunken: #dfe3ec;
-  --surface-canvas: #e5e8f0;
-  --surface-panel: rgba(255, 255, 255, 0.62);
+  --surface-canvas: #e4e8f2;
+  --surface-panel: rgba(255, 255, 255, 0.56);
   --surface-card: #ffffff;
   --surface-elevated: rgba(255, 255, 255, 0.88);
   --surface-chrome: rgba(244, 246, 251, 0.74);
@@ -40,12 +47,16 @@
   --glass-rim-top: rgba(255, 255, 255, 0.96);
   --glass-rim-bottom: rgba(24, 24, 27, 0.06);
   --glass-rim-corner: rgba(148, 174, 224, 0.44);
+  --glass-rim-pointer: rgba(255, 255, 255, 0.98);
   --glass-glare: rgba(255, 255, 255, 0.54);
+  --glass-lens-crescent: rgba(255, 255, 255, 0.86);
+  --toast-sheen-mid: rgba(255, 255, 255, 0.42);
+  --toast-sheen-peak: rgba(255, 255, 255, 0.78);
   --glass-sheen: linear-gradient(
     158deg,
-    rgba(255, 255, 255, 0.68) 0%,
-    rgba(255, 255, 255, 0.52) 48%,
-    rgba(246, 248, 255, 0.64) 100%
+    rgba(255, 255, 255, 0.62) 0%,
+    rgba(255, 255, 255, 0.46) 48%,
+    rgba(248, 250, 255, 0.58) 100%
   );
   --glass-elevated-sheen: linear-gradient(
     158deg,
@@ -67,15 +78,15 @@
     drop-shadow(0 1px 2px rgba(24, 24, 27, 0.12))
     drop-shadow(0 3px 6px rgba(24, 24, 27, 0.08));
 
-  /* 3) Typography Hierarchy (WCAG AA >= 4.8:1 verified on Card & Sunken) */
+  /* 3) Typography Hierarchy (WCAG AA >= 4.9:1 verified on Card, Glass & Sunken) */
   --text-primary: #141416;
   --text-secondary: #4a4a50;
-  --text-muted: #63636a;
+  --text-muted: #5d5d66;
   --text-dim: #76767e;
 
   /* 4) Semantic Domain Palette — {solid, text, tint, border} (WCAG AA >= 5.0:1) */
   --sem-brand-solid: #0071e3;
-  --sem-brand-text: #0066cc;
+  --sem-brand-text: #0052a8;
   --sem-brand-tint: rgba(0, 113, 227, 0.08);
   --sem-brand-border: rgba(0, 113, 227, 0.24);
 
@@ -123,9 +134,9 @@
 
   /* 6) Elevation & Liquid Glass Blur Scale (strictly <= 1 blur / pixel) */
   --blur-sm: 12px;
-  --blur-md: 18px;
-  --blur-lg: 18px;
-  --glass-saturate: 200%;
+  --blur-md: 20px;
+  --blur-lg: 20px;
+  --glass-saturate: 210%;
   --elev-1: 0 1px 2px rgba(24, 24, 27, 0.045);
   --elev-2:
     0 1px 2px rgba(24, 24, 27, 0.04),
@@ -201,10 +212,11 @@
   --ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-precision: var(--ease-settle);
 
-  /* 9) Architectural Studio Silk-Pearl & Glacial-Azure Light Field */
-  --studio-mesh-1: rgba(255, 255, 255, 0.92);
-  --studio-mesh-2: rgba(168, 198, 242, 0.34);
-  --studio-mesh-3: rgba(198, 190, 238, 0.22);
+  /* 9) Architectural Studio Silk-Pearl & Glacial-Azure Light Field (macOS Tahoe) */
+  --studio-mesh-1: rgba(255, 255, 255, 0.96);
+  --studio-mesh-2: rgba(147, 197, 253, 0.34);
+  --studio-mesh-3: rgba(196, 181, 253, 0.24);
+  --studio-mesh-4: rgba(255, 255, 255, 0.54);
 
   /* 10) Backwards-Compatible Legacy Aliases */
   --bg-canvas: var(--surface-canvas);
@@ -243,12 +255,12 @@
   color-scheme: dark;
 
   --surface-aperture: #040406;
-  --surface-canvas: #08090e;
-  --surface-sunken: #0f1016;
-  --surface-panel: rgba(26, 28, 38, 0.62);
-  --surface-card: #161820;
-  --surface-elevated: rgba(30, 32, 44, 0.88);
-  --surface-chrome: rgba(11, 12, 18, 0.74);
+  --surface-canvas: #07080d;
+  --surface-sunken: #0e1017;
+  --surface-panel: rgba(28, 31, 44, 0.56);
+  --surface-card: #161822;
+  --surface-elevated: rgba(30, 33, 46, 0.88);
+  --surface-chrome: rgba(10, 12, 18, 0.74);
   --surface-control: rgba(255, 255, 255, 0.065);
   --surface-control-hover: rgba(255, 255, 255, 0.11);
   --surface-scrim: rgba(0, 0, 0, 0.58);
@@ -260,16 +272,20 @@
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.14);
   --border-specular: rgba(255, 255, 255, 0.1);
-  --glass-rim-top: rgba(255, 255, 255, 0.17);
+  --glass-rim-top: rgba(255, 255, 255, 0.18);
   --glass-rim-bottom: rgba(0, 0, 0, 0.38);
-  --glass-rim-corner: rgba(128, 164, 248, 0.28);
+  --glass-rim-corner: rgba(128, 164, 248, 0.3);
+  --glass-rim-pointer: rgba(196, 224, 255, 0.84);
   --glass-glare: rgba(210, 228, 255, 0.16);
-  --glass-saturate: 195%;
+  --glass-lens-crescent: rgba(255, 255, 255, 0.22);
+  --toast-sheen-mid: rgba(196, 224, 255, 0.16);
+  --toast-sheen-peak: rgba(226, 240, 255, 0.34);
+  --glass-saturate: 210%;
   --glass-sheen: linear-gradient(
     158deg,
-    rgba(32, 35, 48, 0.66) 0%,
-    rgba(20, 22, 30, 0.56) 52%,
-    rgba(26, 29, 40, 0.64) 100%
+    rgba(28, 31, 44, 0.6) 0%,
+    rgba(22, 25, 36, 0.48) 50%,
+    rgba(26, 29, 42, 0.56) 100%
   );
   --glass-elevated-sheen: linear-gradient(
     158deg,
@@ -284,17 +300,17 @@
   );
   --glass-lens-sheen: linear-gradient(
     180deg,
-    rgba(72, 76, 94, 0.94) 0%,
-    rgba(50, 54, 68, 0.9) 100%
+    rgba(56, 60, 76, 0.94) 0%,
+    rgba(42, 46, 60, 0.9) 100%
   );
   --lens-drop-shadow:
     drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45))
     drop-shadow(0 4px 8px rgba(0, 0, 0, 0.32));
 
-  /* Dark Typography (WCAG AA >= 4.5:1 even on --surface-control) */
+  /* Dark Typography (WCAG AA >= 4.7:1 even on --surface-control over Glass) */
   --text-primary: #f4f4f5;
   --text-secondary: #a1a1aa;
-  --text-muted: #94949f;
+  --text-muted: #9696a2;
   --text-dim: #7b7b86;
 
   /* Dark Semantic Palette (Calm 10–11% tints, WCAG AA verified) */
@@ -338,10 +354,11 @@
     0 1px 3px rgba(0, 0, 0, 0.45),
     0 4px 10px -2px rgba(0, 0, 0, 0.35);
 
-  /* Midnight Sapphire-Indigo Studio Light Pools */
-  --studio-mesh-1: rgba(56, 94, 168, 0.26);
-  --studio-mesh-2: rgba(34, 42, 76, 0.36);
-  --studio-mesh-3: rgba(88, 62, 140, 0.16);
+  /* Midnight Sapphire & Titanium-Indigo Optical Studio Light Contours */
+  --studio-mesh-1: rgba(59, 130, 246, 0.22);
+  --studio-mesh-2: rgba(99, 102, 241, 0.16);
+  --studio-mesh-3: rgba(14, 165, 233, 0.12);
+  --studio-mesh-4: rgba(56, 189, 248, 0.08);
 
   --scrollbar-thumb: rgba(255, 255, 255, 0.16);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);
@@ -556,10 +573,42 @@
     z-index: 2;
   }
 
-  /* Pointer-Reactive Liquid Glass Specular Glare (paired with useLiquidGlassSheen) */
+  /* Pointer-Reactive Liquid Glass Specular Glare & Machined Crystal Rim (useLiquidGlassSheen) */
   .liquid-glass-interactive {
     position: relative;
     isolation: isolate;
+    --glass-glare-o: 0;
+    --glass-rim-o: 0;
+  }
+
+  .glass-panel.liquid-glass-interactive,
+  .glass-elevated.liquid-glass-interactive {
+    transition:
+      background-color 200ms var(--ease-settle),
+      border-color 200ms var(--ease-settle),
+      --glass-rim-o 240ms var(--ease-settle);
+  }
+
+  /* VisionOS / macOS Tahoe 1px pointer-tracking sapphire rim layered atop chamfered bevel */
+  .glass-panel.liquid-glass-interactive::before,
+  .glass-elevated.liquid-glass-interactive::before {
+    background:
+      radial-gradient(
+        260px circle at var(--mx, 50%) var(--my, 0%),
+        color-mix(
+          in srgb,
+          var(--glass-rim-pointer) calc(var(--glass-rim-o, 0) * 100%),
+          transparent
+        ) 0%,
+        transparent 65%
+      ),
+      linear-gradient(
+        135deg,
+        var(--glass-rim-top) 0%,
+        transparent 42%,
+        transparent 62%,
+        var(--glass-rim-corner) 100%
+      );
   }
 
   .liquid-glass-interactive::after {
@@ -579,6 +628,10 @@
   }
 
   @media (pointer: coarse) {
+    .liquid-glass-interactive {
+      --glass-rim-o: 0;
+    }
+
     .liquid-glass-interactive::after {
       display: none;
     }
@@ -624,6 +677,21 @@
       inset 0 0 0 0.5px var(--border-subtle),
       inset 0 1px 0.5px var(--glass-rim-top),
       inset 0 -0.5px 0 var(--glass-rim-bottom);
+  }
+
+  /* Crisp top-crescent refractive meniscus inside floating Liquid Glass droplet */
+  .apple-segmented-thumb::after {
+    content: "";
+    position: absolute;
+    inset: 1px 1px auto 1px;
+    height: 46%;
+    border-radius: 9999px 9999px 60% 60%;
+    background: linear-gradient(
+      180deg,
+      var(--glass-lens-crescent) 0%,
+      transparent 100%
+    );
+    pointer-events: none;
   }
 
   /* Translucent overlay scrollbar (hidden until hover) */
@@ -723,14 +791,23 @@
     transform: translate3d(0, -1px, 0);
   }
 
-  /* Studio Luminance Field (refraction canvas for Liquid Glass) */
+  /* Studio Luminance Field (refraction canvas for macOS Tahoe Liquid Glass) */
   .sentinel-ambient-bg {
     position: relative;
     background-color: var(--surface-canvas);
     background-image:
-      radial-gradient(66% 50% at 14% 0%, var(--studio-mesh-1) 0%, transparent 68%),
-      radial-gradient(58% 46% at 88% 6%, var(--studio-mesh-2) 0%, transparent 72%),
-      radial-gradient(68% 54% at 48% 100%, var(--studio-mesh-3) 0%, transparent 74%);
+      radial-gradient(64% 48% at 12% 0%, var(--studio-mesh-1) 0%, transparent 66%),
+      radial-gradient(58% 46% at 88% 4%, var(--studio-mesh-2) 0%, transparent 70%),
+      radial-gradient(66% 52% at 50% 100%, var(--studio-mesh-3) 0%, transparent 72%),
+      radial-gradient(44% 38% at 4% 48%, var(--studio-mesh-4) 0%, transparent 68%);
+  }
+
+  [data-theme="dark"] .sentinel-ambient-bg {
+    background-image:
+      radial-gradient(56% 48% at 12% 4%, var(--studio-mesh-1) 0%, transparent 68%),
+      radial-gradient(52% 48% at 92% 44%, var(--studio-mesh-2) 0%, transparent 72%),
+      radial-gradient(56% 46% at 14% 96%, var(--studio-mesh-3) 0%, transparent 70%),
+      radial-gradient(46% 36% at 54% 12%, var(--studio-mesh-4) 0%, transparent 66%);
   }
 
   /* Retired dirty halo smudge — safe zero-cost no-op */
@@ -787,7 +864,7 @@
   }
 
   .modal-panel-enter {
-    animation: modal-panel-in 420ms var(--spring-bouncy) both;
+    animation: modal-panel-in 440ms var(--spring-bouncy) both;
   }
 
   .modal-panel-exit {
@@ -890,6 +967,70 @@
     animation: scan-sweep 1.4s ease-in-out infinite;
   }
 
+  /* One-shot 420ms Leica / iPhone LiDAR horizontal autofocus scan across aperture */
+  .focus-sweep-line {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .focus-sweep-line::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      180deg,
+      transparent calc(50% - 18px),
+      rgba(125, 211, 252, 0.16) calc(50% - 2px),
+      rgba(255, 255, 255, 0.88) 50%,
+      rgba(125, 211, 252, 0.24) calc(50% + 2px),
+      transparent calc(50% + 18px)
+    );
+    animation: focus-sweep 420ms var(--ease-settle) 1 both;
+  }
+
+  /* One-shot diagonal specular crystal glint across Dynamic Island toast on mount */
+  .toast-sheen {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .toast-sheen::after {
+    content: "";
+    position: absolute;
+    inset: -20% -30%;
+    background: linear-gradient(
+      112deg,
+      transparent 38%,
+      var(--toast-sheen-mid) 49%,
+      var(--toast-sheen-peak) 51%,
+      transparent 62%
+    );
+    pointer-events: none;
+    animation: toast-sheen-sweep 700ms var(--ease-settle) 90ms 1 both;
+  }
+
+  /* Apple Pay-style SVG checkmark draw (works on Lucide <Check /> SVG or <path>) */
+  .check-stroke-draw,
+  .check-stroke-draw path,
+  .check-stroke-draw polyline {
+    stroke-dasharray: 24;
+    stroke-dashoffset: 24;
+    animation: check-draw 280ms var(--ease-settle) both;
+  }
+
+  /* Optical camera shutter iris breath on Capture Reference */
+  .shutter-iris-breath {
+    animation: shutter-iris 360ms var(--spring-bouncy) both;
+  }
+
+  /* Slow 5s compositor-only compass sweep while auto-patrol is active */
+  .radar-sweep-spin {
+    transform-origin: 50% 50%;
+    animation: radar-sweep 5s linear infinite;
+  }
+
   /* Opt-in gentle opacity cue retained under reduced-motion */
   .motion-safe-opacity {
     transition: opacity 120ms ease;
@@ -907,6 +1048,26 @@
   .glass-panel,
   .glass-elevated {
     corner-shape: squircle;
+  }
+
+  .glass-panel::before,
+  .glass-elevated::before,
+  .liquid-glass-interactive::after {
+    corner-shape: inherit;
+  }
+}
+
+/* Exact Apple Continuous Corner Superellipse Override (superellipse(1.65)) */
+@supports (corner-shape: superellipse(1.65)) {
+  .squircle-panel,
+  .squircle-modal,
+  .squircle-stage,
+  .squircle-card,
+  .squircle-control,
+  .squircle-xs,
+  .glass-panel,
+  .glass-elevated {
+    corner-shape: superellipse(1.65);
   }
 
   .glass-panel::before,
@@ -1085,6 +1246,73 @@
   }
 }
 
+@keyframes focus-sweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -52%, 0);
+  }
+  18% {
+    opacity: 0.95;
+  }
+  82% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 52%, 0);
+  }
+}
+
+@keyframes toast-sheen-sweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(-115%, 0, 0);
+  }
+  18% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(115%, 0, 0);
+  }
+}
+
+@keyframes check-draw {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes shutter-iris {
+  0% {
+    transform: scale(1);
+  }
+  28% {
+    transform: scale(0.988);
+  }
+  66% {
+    transform: scale(1.005);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes radar-sweep {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @keyframes sentinel-toast-spring {
   0% {
     opacity: 0;
@@ -1128,7 +1356,7 @@
 @keyframes modal-panel-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 18px, 0) scale(0.93);
+    transform: translate3d(0, 20px, 0) scale(0.925);
   }
   to {
     opacity: 1;
@@ -1266,7 +1494,20 @@
     transition-duration: 120ms !important;
   }
 
+  .liquid-glass-interactive {
+    --glass-rim-o: 0;
+  }
+
+  .check-stroke-draw,
+  .check-stroke-draw path,
+  .check-stroke-draw polyline {
+    stroke-dashoffset: 0;
+  }
+
   .scan-hairline,
+  .focus-sweep-line,
+  .radar-sweep-spin,
+  .toast-sheen::after,
   .liquid-glass-interactive::after {
     display: none;
   }

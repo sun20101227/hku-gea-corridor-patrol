@@ -3,6 +3,7 @@ import { ArrowRight, BellRing, RefreshCw } from 'lucide-react';
 import { formatHazardScore, formatOccupancyPct, useLocale } from '../../i18n';
 import type { CleanupItem, PresetSpot, SentinelState } from '../../types/sentinel';
 import { AnimatedNumber } from '../ui';
+import { DangerLevelBadge, spotDanger } from '../DangerLevelBadge';
 import {
   getToneTokens,
   presetStateDotToken,
@@ -209,6 +210,12 @@ export const ViewportHeaderRail = memo(function ViewportHeaderRail({
             </span>
           </span>
         </div>
+
+        {/* Danger level of the active spot (same rules as the building summary) */}
+        {(() => {
+          const danger = spotDanger(data.danger_level, data.active_spot_id);
+          return danger && danger.level > 0 ? <DangerLevelBadge danger={danger} /> : null;
+        })()}
 
         {/* Token 2: Sculptural Right-Aligned 22px Display Hazard Score (zero pink pill box) */}
         <div

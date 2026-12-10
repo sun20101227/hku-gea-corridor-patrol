@@ -2,7 +2,6 @@ import { memo, useMemo } from 'react';
 import {
   AlertCircle,
   Camera,
-  Check,
   Eye,
   FastForward,
   Flame,
@@ -127,12 +126,12 @@ export const ViewportControlBar = memo(function ViewportControlBar({
             </button>
           )}
 
-          {/* Primary Machined Obsidian Ink CTA (`Capture Ref R`) with spring Camera->Check morph */}
+          {/* Primary Machined Obsidian Ink CTA (`Capture Ref R`) with Apple Pay-style SVG check-draw */}
           <button
             type="button"
             disabled={capturingRef}
             onClick={onCaptureRefClick}
-            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap px-3 text-[12px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-65"
+            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap px-3 text-[12px] font-semibold hover:opacity-92 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-65"
             style={
               capturedFeedback
                 ? {
@@ -149,7 +148,18 @@ export const ViewportControlBar = memo(function ViewportControlBar({
               {capturingRef ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : capturedFeedback ? (
-                <Check className="rank-escalation-pop h-3.5 w-3.5" strokeWidth={2.6} />
+                <svg
+                  viewBox="0 0 24 24"
+                  className="h-3.5 w-3.5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2.6}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path className="check-stroke-draw" d="M20 6 9 17l-5-5" />
+                </svg>
               ) : isWriteLocked ? (
                 <Lock className="h-3.5 w-3.5" />
               ) : (

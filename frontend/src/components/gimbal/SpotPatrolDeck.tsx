@@ -316,7 +316,7 @@ function SpotCheckpointCard({
         <button
           type="button"
           onClick={onGoto}
-          className="apple-press squircle-control inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap px-3 text-[12px] font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+          className="apple-press squircle-control inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap px-3 text-[12px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           style={
             isActive
               ? {
@@ -349,7 +349,7 @@ function SpotCheckpointCard({
               `保存当前云台位姿到点位 ${preset.id}`,
               `Save current gimbal pose to spot ${preset.id}`
             )}
-            className="apple-press squircle-control inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-sunken)] transition-colors duration-150 hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            className="apple-press squircle-control inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-sunken)] hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
             style={{
               color: justSaved
                 ? 'var(--sem-clear-text)'
@@ -357,7 +357,7 @@ function SpotCheckpointCard({
             }}
           >
             {justSaved ? (
-              <Check className="h-3.5 w-3.5" strokeWidth={2.4} />
+              <Check className="check-stroke-draw h-3.5 w-3.5" strokeWidth={2.4} />
             ) : (
               <BookmarkPlus className="h-3.5 w-3.5" strokeWidth={1.9} />
             )}
@@ -698,7 +698,7 @@ export function SpotPatrolDeck({
                       </span>
                     )}
                     <span
-                      className={`num-mono rounded px-1 py-0.25 ${
+                      className={`num-mono squircle-xs px-1 py-0.25 ${
                         isUpcomingStep
                           ? 'bg-[var(--sem-brand-tint)] font-bold text-[var(--sem-brand-text)]'
                           : 'font-medium text-[var(--text-secondary)]'
@@ -716,7 +716,7 @@ export function SpotPatrolDeck({
             type="button"
             onClick={handleTogglePatrolClick}
             aria-pressed={data.patrol_running}
-            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap px-3 text-[12px] font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap px-3 text-[12px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
             style={
               data.patrol_running
                 ? {
@@ -811,7 +811,7 @@ export function SpotPatrolDeck({
             type="button"
             onClick={() => setPolicyOpen((prev) => !prev)}
             aria-expanded={policyOpen}
-            className="apple-press squircle-control flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3 py-1.5 text-left transition-colors duration-150 hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            className="apple-press squircle-control flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3 py-1.5 text-left hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
             <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
               <Settings2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
@@ -841,7 +841,7 @@ export function SpotPatrolDeck({
             type="button"
             onClick={() => setThresholdsOpen((prev) => !prev)}
             aria-expanded={thresholdsOpen}
-            className="apple-press squircle-control flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3 py-1.5 text-left transition-colors duration-150 hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            className="apple-press squircle-control flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3 py-1.5 text-left hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
             <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
               <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />

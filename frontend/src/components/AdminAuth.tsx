@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { localizeBackendError, useLocale } from '../i18n';
-import { useReducedMotion } from '../motion';
+import { useLiquidGlassSheen, useReducedMotion } from '../motion';
 import type { ActionError } from '../types/sentinel';
 import { ModalShell } from './ui';
 
@@ -73,7 +73,8 @@ export const AdminAuthButton = memo(function AdminAuthButton({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const popoverSheen = useLiquidGlassSheen<HTMLDivElement>();
+  const popoverRef = popoverSheen.ref;
 
   // Reset transient form state when modal closes
   useEffect(() => {
@@ -351,7 +352,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
               '已以管理员身份登录 · 点击管理会话',
               'Signed in as admin · Click to manage session'
             )}
-            className="apple-press inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:px-3"
+            className="apple-press squircle-control inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:px-3"
           >
             <span
               className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -376,7 +377,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
               '只读模式：登录后才能控制云台、巡查与基准图',
               'Read-only: sign in to control gimbal, patrol & baselines'
             )}
-            className="apple-press inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:px-3"
+            className="apple-press squircle-control inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:px-3"
           >
             <span
               className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -401,10 +402,12 @@ export const AdminAuthButton = memo(function AdminAuthButton({
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            ref={popoverRef}
+            ref={popoverSheen.ref}
+            onPointerMove={popoverSheen.onPointerMove}
+            onPointerLeave={popoverSheen.onPointerLeave}
             role="dialog"
             aria-label={t('管理员会话确认', 'Admin session menu')}
-            className={`glass-elevated squircle-card fixed z-[65] w-[252px] origin-top-right p-3.5 text-left ${
+            className={`glass-elevated liquid-glass-interactive squircle-card fixed z-[65] w-[252px] origin-top-right p-3.5 text-left ${
               logoutMenuExiting ? 'popover-spring-exit' : 'popover-spring-enter'
             }`}
             style={{

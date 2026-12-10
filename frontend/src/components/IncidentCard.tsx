@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState, type ComponentType, type CSSProperties } from 'react';
 import {
   AlertOctagon, Archive, Camera, Check, CheckCircle2, ChevronRight, Clock, Eye,
   Flame, HelpCircle, Info, Loader2, Lock, RefreshCw, Repeat, Volume2, X,
@@ -34,16 +34,49 @@ const CATEGORY_META: Record<
 const FOCUS_RING =
   'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]';
 
+type IconComponent = ComponentType<{ className?: string; strokeWidth?: number }>;
+
+function CheckDrawIcon({ className = 'h-3 w-3 shrink-0' }: { className?: string; strokeWidth?: number }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M3.2 8.4 6.5 11.7 12.8 4.8"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="check-stroke-draw"
+      />
+    </svg>
+  );
+}
+
+function CircleCheckDrawIcon({ className = 'h-3 w-3 shrink-0' }: { className?: string; strokeWidth?: number }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={className}>
+      <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.6" />
+      <path
+        d="M5.2 8.2 7.2 10.2 11 6.1"
+        stroke="currentColor"
+        strokeWidth="1.85"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="check-stroke-draw"
+      />
+    </svg>
+  );
+}
+
 interface FlagDescriptor {
   key: string;
   tone: SemanticTone;
-  Icon: typeof Flame;
+  Icon: IconComponent;
   label: string;
   title?: string;
 }
 
 function StatusPill({ tone, icon: Icon, label, title }: {
-  tone: SemanticTone; icon: typeof Flame; label: string; title?: string;
+  tone: SemanticTone; icon: IconComponent; label: string; title?: string;
 }) {
   return (
     <span
@@ -58,7 +91,7 @@ function StatusPill({ tone, icon: Icon, label, title }: {
 }
 
 function InlineFlagNote({ tone, icon: Icon, label, title }: {
-  tone: SemanticTone; icon: typeof Flame; label: string; title?: string;
+  tone: SemanticTone; icon: IconComponent; label: string; title?: string;
 }) {
   return (
     <span
@@ -206,7 +239,7 @@ export const CleanupItemCard = memo(function CleanupItemCard({
     flagDescriptors.push({ key: 'human', tone: 'warn', Icon: Eye, label: t('需人看', 'Needs Human') });
   }
   if (isConfirmed) {
-    flagDescriptors.push({ key: 'verified', tone: 'clear', Icon: Check, label: t('已核实', 'Verified') });
+    flagDescriptors.push({ key: 'verified', tone: 'clear', Icon: CheckDrawIcon, label: t('已核实', 'Verified') });
   }
 
   const remainingPillSlots = Math.max(0, 2 - (useCategoryPill ? 1 : 0));
@@ -542,6 +575,8 @@ export const CleanupItemCard = memo(function CleanupItemCard({
             >
               {submittingAction === 'confirm_correct' ? (
                 <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+              ) : isConfirmed ? (
+                <CheckDrawIcon className="h-3 w-3 shrink-0" />
               ) : (
                 <Check className="h-3 w-3 shrink-0" strokeWidth={2.3} />
               )}
@@ -625,52 +660,52 @@ export const CleanupItemCard = memo(function CleanupItemCard({
             </span>
           </div>
 
-          {/* Side-by-Side Evidence Pair (aspect-[4/3] object-cover, zero letterboxing) */}
+          {/* Side-by-Side Evidence Pair (aspect-[4/3] object-cover, optical zoom + top-corner glass caption pills) */}
           {evidenceCount > 0 && (
             <div className="mt-2">
               <div className="grid grid-cols-2 gap-2">
                 {hasSnapshot && (
-                  <figure className="m-0 overflow-hidden">
-                    <div className="overflow-hidden squircle-xs border border-[var(--border-subtle)] bg-[var(--surface-aperture)]">
+                  <figure className="group/photo m-0 overflow-hidden">
+                    <div className="relative overflow-hidden squircle-xs border border-[var(--border-subtle)] bg-[var(--surface-aperture)]">
                       <img
                         src={item.snapshot_url ?? undefined}
                         alt={t(`${localizedSpot} 现场抓拍`, `${localizedSpot} scene snapshot`)}
                         loading="lazy"
                         onError={() => setFailedSnapUrl(item.snapshot_url)}
-                        className="aspect-[4/3] w-full object-cover"
+                        className="aspect-[4/3] w-full object-cover transition-transform duration-[260ms] [transition-timing-function:var(--spring-snappy)] group-hover/photo:scale-[1.03]"
                       />
+                      <figcaption className="pointer-events-none absolute top-1.5 left-1.5 inline-flex max-w-[calc(100%-12px)] items-center gap-1.5 truncate rounded-full bg-[var(--surface-aperture)]/80 px-2 py-[2px] text-[10.5px] font-medium leading-tight text-white ring-1 ring-inset ring-white/15">
+                        <span className="truncate">{t('现场抓拍', 'Scene')}</span>
+                        <span className="num-mono shrink-0 opacity-80">{shortClock}</span>
+                      </figcaption>
                     </div>
-                    <figcaption className="mt-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                      <span>{t('现场抓拍', 'Scene')}</span>
-                      <span className="num-mono text-[var(--text-muted)]">{shortClock}</span>
-                    </figcaption>
                   </figure>
                 )}
 
                 {hasPlacerPhoto && (
-                  <figure className="m-0 overflow-hidden">
-                    <div className="overflow-hidden squircle-xs border border-[var(--border-subtle)] bg-[var(--surface-aperture)]">
+                  <figure className="group/photo m-0 overflow-hidden">
+                    <div className="relative overflow-hidden squircle-xs border border-[var(--border-subtle)] bg-[var(--surface-aperture)]">
                       <img
                         src={item.person_snapshot_url ?? undefined}
                         alt={t('疑似放置者抓拍', 'Possible placer snapshot')}
                         loading="lazy"
                         onError={() => setFailedPlacerUrl(item.person_snapshot_url ?? null)}
-                        className="aspect-[4/3] w-full object-cover"
+                        className="aspect-[4/3] w-full object-cover transition-transform duration-[260ms] [transition-timing-function:var(--spring-snappy)] group-hover/photo:scale-[1.03]"
                       />
+                      <figcaption className="pointer-events-none absolute top-1.5 left-1.5 inline-flex max-w-[calc(100%-12px)] items-center gap-1.5 truncate rounded-full bg-[var(--surface-aperture)]/80 px-2 py-[2px] text-[10.5px] font-medium leading-tight text-white ring-1 ring-inset ring-white/15">
+                        <span className="truncate">{t('疑似放置者', 'Placer')}</span>
+                        <span className="shrink-0 opacity-80">
+                          <span className="num-mono">{t('≤3min', '≤3m')}</span>
+                          {t('前', ' ago')}
+                        </span>
+                      </figcaption>
                     </div>
-                    <figcaption className="mt-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                      <span>{t('疑似放置者', 'Placer')}</span>
-                      <span className="text-[var(--text-muted)]">
-                        <span className="num-mono">{t('≤3min', '≤3m')}</span>
-                        {t('前', ' ago')}
-                      </span>
-                    </figcaption>
                   </figure>
                 )}
               </div>
 
               {hasPlacerPhoto && (
-                <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--text-dim)]">
+                <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--text-muted)]">
                   {t('仅供参考 · 不做身份识别', 'Reference only · No face ID')}
                 </p>
               )}
@@ -690,7 +725,7 @@ function CleanupResolvedStamp({ status }: { status: CleanupItem['review_status']
   if (status === 'new_facility') {
     return <InlineFlagNote tone="brand" icon={RefreshCw} label={t('已确认为新设施 · 基准已更新', 'Facility · Baseline Refreshed')} />;
   }
-  return <InlineFlagNote tone="clear" icon={CheckCircle2} label={t('已清理 · 恢复畅通', 'Cleared · Corridor Clear')} />;
+  return <InlineFlagNote tone="clear" icon={CircleCheckDrawIcon} label={t('已清理 · 恢复畅通', 'Cleared · Corridor Clear')} />;
 }
 
 export interface IncidentCardProps {

@@ -244,7 +244,7 @@ export function CapsuleSwitch({
       aria-busy={busy}
       disabled={disabled || busy}
       onClick={handleClick}
-      className="apple-press squircle-card flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-3 border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3.5 py-2.5 text-left transition-colors duration-150 hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-55"
+      className="apple-press squircle-card flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-3 border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3.5 py-2.5 text-left hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-55"
     >
       <div className="min-w-0">
         <div className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]">
@@ -455,7 +455,7 @@ export function ServoJogPad({
   };
 
   const keyClass =
-    'apple-press squircle-control flex h-[38px] w-[38px] cursor-pointer items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-primary)] shadow-[var(--elev-1)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-40';
+    'apple-press squircle-control flex h-[38px] w-[38px] cursor-pointer items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-primary)] shadow-[var(--elev-1)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-40';
 
   return (
     <div className="squircle-card flex items-center justify-between gap-4 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3.5 py-3">
@@ -491,7 +491,7 @@ export function ServoJogPad({
           onClick={() => guardMove(onCenter)}
           title={t('双轴回中至 2048', 'Center both axes to 2048')}
           aria-label={t('云台回中至 2048', 'Center gimbal to 2048')}
-          className="apple-press squircle-control num-mono flex h-[38px] w-[38px] cursor-pointer items-center justify-center bg-[var(--action-primary-bg)] text-[11px] font-semibold text-[var(--action-primary-fg)] transition-opacity duration-150 hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-40"
+          className="apple-press squircle-control num-mono flex h-[38px] w-[38px] cursor-pointer items-center justify-center bg-[var(--action-primary-bg)] text-[11px] font-semibold text-[var(--action-primary-fg)] hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-40"
         >
           2048
         </button>

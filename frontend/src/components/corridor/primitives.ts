@@ -209,7 +209,8 @@ export function drawArucoPlaque(
   y: number,
   size: number,
   arucoId: number,
-  highlighted: boolean
+  highlighted: boolean,
+  isDark = false
 ): Rect {
   const pattern = ARUCO_4X4[arucoId] ?? ARUCO_4X4[0];
   const cell = Math.max(3, Math.floor(size / 6));
@@ -222,13 +223,17 @@ export function drawArucoPlaque(
   ctx.save();
   // Subtle recessed wall AO behind printed plaque
   roundedRectPath(ctx, px + 1, py + 1.5, outer, outer, 3);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.2)';
+  ctx.fillStyle = isDark ? 'rgba(4, 6, 12, 0.44)' : 'rgba(15, 23, 42, 0.2)';
   ctx.fill();
 
   roundedRectPath(ctx, px, py, outer, outer, 3);
-  ctx.fillStyle = '#f4f6f9';
+  ctx.fillStyle = isDark ? '#dce2ec' : '#f4f6f9';
   ctx.fill();
-  ctx.strokeStyle = highlighted ? SEMANTIC_COLORS.clear : 'rgba(15, 23, 42, 0.28)';
+  ctx.strokeStyle = highlighted
+    ? SEMANTIC_COLORS.clear
+    : isDark
+      ? 'rgba(255, 255, 255, 0.18)'
+      : 'rgba(15, 23, 42, 0.28)';
   ctx.lineWidth = highlighted ? 2 : 1;
   ctx.stroke();
 
@@ -236,7 +241,7 @@ export function drawArucoPlaque(
   const gy = py + pad;
   ctx.fillStyle = '#09090b';
   ctx.fillRect(gx, gy, grid, grid);
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = isDark ? '#e8edf5' : '#ffffff';
   for (let r = 0; r < 4; r++) {
     for (let c = 0; c < 4; c++) {
       if (pattern[r][c] === 1) ctx.fillRect(gx + (c + 1) * cell, gy + (r + 1) * cell, cell, cell);
@@ -257,20 +262,21 @@ export function drawWallSign(
   bgTop: string,
   bgBottom: string,
   textColor: string,
-  opts: { borderColor?: string; haloColor?: string; radius?: number } = {}
+  opts: { borderColor?: string; haloColor?: string; radius?: number; isDark?: boolean } = {}
 ): Rect {
   const ix = Math.round(cx - w * 0.5);
   const iy = Math.round(y);
   const iw = Math.round(w);
   const ih = Math.round(h);
   const r = opts.radius ?? 3;
+  const isDark = Boolean(opts.isDark);
 
   ctx.save();
   if (opts.haloColor) {
-    const rad = iw * 0.95;
+    const rad = iw * (isDark ? 1.15 : 0.95);
     const halo = ctx.createRadialGradient(cx, iy + ih * 0.5, ih * 0.25, cx, iy + ih * 0.5, rad);
-    halo.addColorStop(0, hexToRgba(opts.haloColor, 0.16));
-    halo.addColorStop(0.55, hexToRgba(opts.haloColor, 0.04));
+    halo.addColorStop(0, hexToRgba(opts.haloColor, isDark ? 0.24 : 0.16));
+    halo.addColorStop(0.55, hexToRgba(opts.haloColor, isDark ? 0.08 : 0.04));
     halo.addColorStop(1, hexToRgba(opts.haloColor, 0));
     ctx.fillStyle = halo;
     ctx.beginPath();
@@ -280,7 +286,7 @@ export function drawWallSign(
 
   // Soft wall-contact AO beneath plaque
   roundedRectPath(ctx, ix - 0.5, iy + 2, iw + 1, ih + 1, r + 1);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.26)';
+  ctx.fillStyle = isDark ? 'rgba(4, 6, 12, 0.48)' : 'rgba(15, 23, 42, 0.26)';
   ctx.fill();
 
   // Brushed anodized body gradient

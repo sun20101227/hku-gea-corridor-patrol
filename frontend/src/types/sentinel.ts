@@ -281,8 +281,24 @@ export interface PhotoAnalysisResult {
     needs_human: boolean;
     obstruction_threshold_pct: number;
     level: 'high' | 'medium' | 'low' | 'clear';
+    danger?: DangerLevel;
   };
   items: PhotoAnalysisItem[];
+}
+
+/** 危险等级: 0 安全 / 1 Ⅳ低 / 2 Ⅲ一般 / 3 Ⅱ较大 / 4 Ⅰ重大. */
+export interface DangerLevel {
+  level: 0 | 1 | 2 | 3 | 4;
+  key: 'clear' | 'low' | 'medium' | 'high' | 'critical';
+  grade: '-' | 'IV' | 'III' | 'II' | 'I';
+  zh: string;
+  en: string;
+  action_zh: string;
+  action_en: string;
+  reason_zh: string;
+  reason_en: string;
+  /** Per-spot level (only on the live patrol summary). */
+  spots?: Record<string, number>;
 }
 
 export interface SentinelState {
@@ -321,6 +337,8 @@ export interface SentinelState {
   spot_match?: SpotMatchInfo;
   sound_alert_active?: boolean;
   cleanup_queue?: CleanupItem[];
+  /** Overall danger level from the open cleanup items (backend/vision/danger_level.py). */
+  danger_level?: DangerLevel | null;
 }
 
 export interface SentinelActions {

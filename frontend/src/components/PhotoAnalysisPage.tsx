@@ -3,6 +3,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -64,6 +65,85 @@ const LOCATION_COEFF: Record<LocationKey, number> = {
 
 const ACCEPT = 'image/jpeg,image/png,image/webp,image/bmp';
 const MAX_BYTES = 15 * 1024 * 1024;
+
+const SPRING_BOUNCY_LINEAR =
+  'linear(0, 0.008, 0.032 2%, 0.132 4.3%, 0.278 6.8%, 0.692 14.2%, 0.875 18.6%, 0.992 23.2%, 1.048 28.4%, 1.058 33.2%, 1.036 40.6%, 1.008 51.4%, 0.995 64.2%, 0.999 79.4%, 1)';
+const SPRING_BOUNCY_FALLBACK = 'cubic-bezier(0.34, 1.56, 0.64, 1)';
+
+function getSpringBouncyEasing(): string {
+  if (
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('animation-timing-function', 'linear(0, 1)')
+  ) {
+    return SPRING_BOUNCY_LINEAR;
+  }
+  return SPRING_BOUNCY_FALLBACK;
+}
+
+const RETICLE_CORNERS: ReadonlyArray<{
+  key: string;
+  dx: number;
+  dy: number;
+  className: string;
+}> = [
+  {
+    key: 'tl',
+    dx: -8,
+    dy: -8,
+    className: 'top-0 left-0 rounded-tl-[3px] border-t-[2.5px] border-l-[2.5px]',
+  },
+  {
+    key: 'tr',
+    dx: 8,
+    dy: -8,
+    className: 'top-0 right-0 rounded-tr-[3px] border-t-[2.5px] border-r-[2.5px]',
+  },
+  {
+    key: 'bl',
+    dx: -8,
+    dy: 8,
+    className: 'bottom-0 left-0 rounded-bl-[3px] border-b-[2.5px] border-l-[2.5px]',
+  },
+  {
+    key: 'br',
+    dx: 8,
+    dy: 8,
+    className: 'right-0 bottom-0 rounded-br-[3px] border-r-[2.5px] border-b-[2.5px]',
+  },
+];
+
+const DROPZONE_BRACKETS: ReadonlyArray<{
+  key: string;
+  dx: number;
+  dy: number;
+  className: string;
+}> = [
+  {
+    key: 'tl',
+    dx: -5,
+    dy: -5,
+    className: 'top-3 left-3 rounded-tl-[4px] border-t-[1.5px] border-l-[1.5px]',
+  },
+  {
+    key: 'tr',
+    dx: 5,
+    dy: -5,
+    className: 'top-3 right-3 rounded-tr-[4px] border-t-[1.5px] border-r-[1.5px]',
+  },
+  {
+    key: 'bl',
+    dx: -5,
+    dy: 5,
+    className: 'bottom-3 left-3 rounded-bl-[4px] border-b-[1.5px] border-l-[1.5px]',
+  },
+  {
+    key: 'br',
+    dx: 5,
+    dy: 5,
+    className: 'right-3 bottom-3 rounded-br-[4px] border-r-[1.5px] border-b-[1.5px]',
+  },
+];
 
 const TONES: Record<'danger' | 'info' | 'warn' | 'clear' | 'review', SemanticTone> = {
   danger: {
@@ -227,6 +307,129 @@ function buildSpotlightClipPath(bbox: [number, number, number, number]): string 
   return `polygon(evenodd, 0% 0%, 100% 0%, 100% 100%, 0% 100%, 0% 0%, ${x1} ${y1}, ${x1} ${y2}, ${x2} ${y2}, ${x2} ${y1}, ${x1} ${y1})`;
 }
 
+/**
+ * Optical lock-on spotlight with 4 spring-snapping corner reticles contained
+ * strictly inside the `overflow-hidden` photo stage (compositor-only WAAPI).
+ */
+function SpotlightLockOverlay({
+  item,
+  index,
+  reducedMotion,
+}: {
+  item: PhotoAnalysisItem;
+  index: number;
+  reducedMotion: boolean;
+}) {
+  const cornerRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const badgeRef = useRef<HTMLSpanElement | null>(null);
+  const [x1, y1, x2, y2] = item.bbox;
+  const tone = CATEGORY_TONE[item.category];
+  const flipInside = y1 < 0.09;
+
+  useLayoutEffect(() => {
+    if (reducedMotion) return;
+    const easing = getSpringBouncyEasing();
+    const anims: Animation[] = [];
+
+    RETICLE_CORNERS.forEach((corner, idx) => {
+      const el = cornerRefs.current[idx];
+      if (!el || typeof el.animate !== 'function') return;
+      try {
+        const anim = el.animate(
+          [
+            {
+              transform: `translate3d(${corner.dx}px, ${corner.dy}px, 0) scale(1.14)`,
+              opacity: 0.35,
+            },
+            {
+              transform: 'translate3d(0px, 0px, 0) scale(1)',
+              opacity: 1,
+            },
+          ],
+          { duration: 360, easing }
+        );
+        anims.push(anim);
+      } catch {
+        // WAAPI fallback: stay at final settled position
+      }
+    });
+
+    const badge = badgeRef.current;
+    if (badge && typeof badge.animate === 'function') {
+      try {
+        anims.push(
+          badge.animate(
+            [
+              {
+                transform: `translate3d(0, ${flipInside ? '4px' : '-4px'}, 0) scale(0.92)`,
+                opacity: 0.4,
+              },
+              {
+                transform: 'translate3d(0, 0, 0) scale(1)',
+                opacity: 1,
+              },
+            ],
+            { duration: 300, easing }
+          )
+        );
+      } catch {
+        // WAAPI fallback
+      }
+    }
+
+    return () => {
+      anims.forEach((anim) => anim.cancel());
+    };
+  }, [index, x1, y1, x2, y2, flipInside, reducedMotion]);
+
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 transition-opacity duration-150"
+        style={{
+          backgroundColor: 'rgba(9, 9, 11, 0.52)',
+          clipPath: buildSpotlightClipPath(item.bbox),
+        }}
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute rounded-[4px] border"
+        style={{
+          left: `${x1 * 100}%`,
+          top: `${y1 * 100}%`,
+          width: `${(x2 - x1) * 100}%`,
+          height: `${(y2 - y1) * 100}%`,
+          borderColor: tone.border,
+        }}
+      >
+        {RETICLE_CORNERS.map((corner, idx) => (
+          <span
+            key={corner.key}
+            ref={(el) => {
+              cornerRefs.current[idx] = el;
+            }}
+            className={`pointer-events-none absolute h-3.5 w-3.5 max-h-[45%] max-w-[45%] ${corner.className}`}
+            style={{
+              borderColor: tone.solid,
+              filter: 'drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45))',
+            }}
+          />
+        ))}
+        <span
+          ref={badgeRef}
+          className={`num-mono squircle-xs absolute inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-sm ${
+            flipInside ? 'top-1.5 left-1.5' : '-top-6 left-0'
+          }`}
+          style={{ backgroundColor: tone.solid }}
+        >
+          #{String(index + 1).padStart(2, '0')} · {formatHazardScore(item.hazard_score)}
+        </span>
+      </div>
+    </>
+  );
+}
+
 export function PhotoAnalysisPage() {
   const { locale, setLocale, t } = useLocale();
   const reducedMotion = useReducedMotion();
@@ -260,7 +463,7 @@ export function PhotoAnalysisPage() {
     root.classList.toggle('dark', theme === 'dark');
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (meta) {
-      meta.content = theme === 'dark' ? '#08090e' : '#e5e8f0';
+      meta.content = theme === 'dark' ? '#07080d' : '#e4e8f2';
     }
     try {
       window.localStorage.setItem('sentinel-theme', theme);
@@ -485,7 +688,10 @@ export function PhotoAnalysisPage() {
 
   const summary = result?.summary ?? null;
   const levelTone = summary ? LEVEL_TONE[summary.level] : null;
-  const levelText = summary
+  // Prefer the shared danger grade (Ⅰ–Ⅳ + action) when the backend sends it.
+  const levelText = summary?.danger
+    ? `${t('危险等级', 'Danger level')} ${t(summary.danger.zh, summary.danger.en)} · ${t(summary.danger.action_zh, summary.danger.action_en)}`
+    : summary
     ? summary.level === 'high'
       ? t('高风险', 'High Risk')
       : summary.level === 'medium'
@@ -561,25 +767,25 @@ export function PhotoAnalysisPage() {
                   ? t('切换浅色外观', 'Switch to Light Mode')
                   : t('切换深色外观', 'Switch to Dark Mode')
               }
-              className="apple-press relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+              className="apple-press squircle-control relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
             >
-              <span className="relative flex h-3.5 w-3.5 items-center justify-center" aria-hidden="true">
+              <span className="relative flex h-4 w-4 items-center justify-center" aria-hidden="true">
                 <Sun
-                  className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-200 ${
+                  className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-[360ms] ${
                     theme === 'dark'
                       ? 'rotate-0 scale-100 opacity-100'
-                      : '-rotate-90 scale-50 opacity-0'
+                      : '-rotate-90 scale-0 opacity-0'
                   }`}
-                  style={{ transitionTimingFunction: 'var(--spring-snappy)' }}
+                  style={{ transitionTimingFunction: 'var(--spring-bouncy)' }}
                   strokeWidth={2}
                 />
                 <Moon
-                  className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-200 ${
+                  className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-[360ms] ${
                     theme === 'light'
                       ? 'rotate-0 scale-100 opacity-100'
-                      : 'rotate-90 scale-50 opacity-0'
+                      : 'rotate-90 scale-0 opacity-0'
                   }`}
-                  style={{ transitionTimingFunction: 'var(--spring-snappy)' }}
+                  style={{ transitionTimingFunction: 'var(--spring-bouncy)' }}
                   strokeWidth={2}
                 />
               </span>
@@ -725,39 +931,13 @@ export function PhotoAnalysisPage() {
                     className="block max-h-[68vh] max-w-full select-none object-contain"
                   />
 
-                  {/* Clipped single-layer compositor spotlight strictly inside overflow-hidden frame */}
-                  {activeItem && !busy && (
-                    <>
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 transition-opacity duration-150"
-                        style={{
-                          backgroundColor: 'rgba(9, 9, 11, 0.52)',
-                          clipPath: buildSpotlightClipPath(activeItem.bbox),
-                        }}
-                      />
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute rounded-[4px] border-2"
-                        style={{
-                          left: `${activeItem.bbox[0] * 100}%`,
-                          top: `${activeItem.bbox[1] * 100}%`,
-                          width: `${(activeItem.bbox[2] - activeItem.bbox[0]) * 100}%`,
-                          height: `${(activeItem.bbox[3] - activeItem.bbox[1]) * 100}%`,
-                          borderColor: CATEGORY_TONE[activeItem.category].solid,
-                        }}
-                      >
-                        <span
-                          className={`num-mono absolute inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[10px] font-semibold text-white ${
-                            activeItem.bbox[1] < 0.07 ? 'top-1.5 left-1.5' : '-top-5 left-0'
-                          }`}
-                          style={{ backgroundColor: CATEGORY_TONE[activeItem.category].solid }}
-                        >
-                          #{String((activeIdx ?? 0) + 1).padStart(2, '0')} ·{' '}
-                          {formatHazardScore(activeItem.hazard_score)}
-                        </span>
-                      </div>
-                    </>
+                  {/* Clipped single-layer compositor spotlight + 4 spring lock-on corner reticles */}
+                  {activeItem && activeIdx !== null && !busy && (
+                    <SpotlightLockOverlay
+                      item={activeItem}
+                      index={activeIdx}
+                      reducedMotion={reducedMotion}
+                    />
                   )}
 
                   {/* Optical scan hairline while analyzing (accessible static text under reduced motion) */}
@@ -779,35 +959,43 @@ export function PhotoAnalysisPage() {
                   type="button"
                   onClick={() => inputRef.current?.click()}
                   disabled={busy}
-                  className="squircle-stage group relative flex h-full min-h-[330px] w-full max-w-[560px] cursor-pointer flex-col items-center justify-center gap-3 border border-dashed px-6 py-12 text-center transition-transform duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                  className="squircle-stage group relative flex h-full min-h-[330px] w-full max-w-[560px] cursor-pointer flex-col items-center justify-center gap-3 border border-dashed px-6 py-12 text-center transition-[transform,border-color,background-color] duration-[360ms] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                   style={{
-                    borderColor: dragging ? 'var(--focus-ring)' : 'var(--border-strong)',
+                    borderColor: dragging ? 'var(--sem-brand-solid)' : 'var(--border-strong)',
                     backgroundColor: dragging ? 'var(--surface-card)' : 'transparent',
+                    boxShadow: dragging
+                      ? 'inset 0 0 0 1px var(--sem-brand-border), var(--elev-2)'
+                      : 'none',
                     transform: dragging && !reducedMotion ? 'scale(0.985)' : 'scale(1)',
+                    transitionTimingFunction: 'var(--spring-bouncy)',
                   }}
                 >
-                  {/* Subtle optical viewfinder corner brackets */}
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-3 left-3 h-3 w-3 border-t-[1.5px] border-l-[1.5px] border-[var(--border-strong)]"
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-3 right-3 h-3 w-3 border-t-[1.5px] border-r-[1.5px] border-[var(--border-strong)]"
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute bottom-3 left-3 h-3 w-3 border-b-[1.5px] border-l-[1.5px] border-[var(--border-strong)]"
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute right-3 bottom-3 h-3 w-3 border-r-[1.5px] border-b-[1.5px] border-[var(--border-strong)]"
-                  />
+                  {/* Magnetic elastic viewfinder corner brackets (+5px outward on drag-over) */}
+                  {DROPZONE_BRACKETS.map((bracket) => (
+                    <span
+                      key={bracket.key}
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute h-3.5 w-3.5 transition-[transform,border-color] duration-[380ms] ${bracket.className}`}
+                      style={{
+                        borderColor: dragging ? 'var(--sem-brand-solid)' : 'var(--border-strong)',
+                        transform:
+                          dragging && !reducedMotion
+                            ? `translate3d(${bracket.dx}px, ${bracket.dy}px, 0)`
+                            : 'translate3d(0px, 0px, 0)',
+                        transitionTimingFunction: 'var(--spring-bouncy)',
+                      }}
+                    />
+                  ))}
 
                   <span
-                    className="squircle-control flex h-12 w-12 items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-primary)] transition-transform duration-200"
+                    className="squircle-control flex h-12 w-12 items-center justify-center border bg-[var(--surface-card)] text-[var(--text-primary)] transition-[transform,border-color] duration-[360ms]"
                     style={{
-                      transform: dragging && !reducedMotion ? 'translate3d(0, -3px, 0)' : 'none',
+                      borderColor: dragging ? 'var(--sem-brand-border)' : 'var(--border-subtle)',
+                      transform:
+                        dragging && !reducedMotion
+                          ? 'translate3d(0, -4px, 0) scale(1.06)'
+                          : 'translate3d(0, 0, 0) scale(1)',
+                      transitionTimingFunction: 'var(--spring-bouncy)',
                       boxShadow: 'var(--elev-1)',
                     }}
                   >
@@ -1037,9 +1225,10 @@ export function PhotoAnalysisPage() {
                     </div>
                     <div className="relative mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[var(--surface-sunken)]">
                       <div
-                        className="h-full w-full origin-left rounded-full transition-transform duration-300"
+                        className="h-full w-full origin-left rounded-full transition-transform duration-[380ms]"
                         style={{
                           transform: `scaleX(${Math.max(0, Math.min(1, summary.occupied_pct / 100))})`,
+                          transitionTimingFunction: 'var(--spring-gentle)',
                           backgroundColor: summary.obstruction
                             ? TONES.danger.solid
                             : 'var(--action-primary-bg)',
@@ -1296,12 +1485,15 @@ export function PhotoAnalysisPage() {
                               setExpandedFormula((cur) => (cur === i ? null : i));
                             }}
                             aria-expanded={isExpanded}
-                            className="inline-flex cursor-pointer items-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                            className="squircle-xs inline-flex cursor-pointer items-center gap-0.5 px-1 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                           >
                             <span>{t('公式', 'Formula')}</span>
                             <ChevronDown
-                              className="h-3 w-3 transition-transform duration-200"
-                              style={{ transform: isExpanded ? 'rotate(180deg)' : 'rotate(0deg)' }}
+                              className="h-3 w-3 transition-transform duration-[280ms]"
+                              style={{
+                                transform: isExpanded ? 'rotate(180deg)' : 'rotate(0deg)',
+                                transitionTimingFunction: 'var(--spring-snappy)',
+                              }}
                               aria-hidden="true"
                             />
                           </button>

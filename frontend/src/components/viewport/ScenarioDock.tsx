@@ -54,27 +54,18 @@ export const ScenarioDock = memo(function ScenarioDock({
               aria-pressed={isActive}
               title={t(item.zhTag, item.enTag)}
               onClick={() => onSelectScenario(item.id)}
-              style={
-                isActive
-                  ? {
-                      backgroundColor: 'var(--action-primary-bg)',
-                      color: 'var(--action-primary-fg)',
-                      borderColor: 'transparent',
-                    }
-                  : {
-                      backgroundColor: 'var(--surface-control)',
-                      color: 'var(--text-primary)',
-                      borderColor: 'var(--border-subtle)',
-                    }
-              }
               className={`apple-press squircle-control flex h-7 w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 border px-2 text-[11px] font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] ${
-                isActive ? '' : 'hover:bg-[var(--surface-control-hover)]'
+                isActive
+                  ? 'border-transparent bg-[var(--action-primary-bg)] text-[var(--action-primary-fg)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-control-hover)]'
               }`}
             >
               <span className="flex min-w-0 items-center gap-1.5">
                 <span
                   aria-hidden="true"
-                  className="num-mono shrink-0 text-[10.5px] font-semibold opacity-60"
+                  className={`num-mono shrink-0 text-[10.5px] font-semibold transition-opacity duration-150 ${
+                    isActive ? 'opacity-85' : 'opacity-55'
+                  }`}
                 >
                   {item.hotkey}
                 </span>
@@ -83,8 +74,9 @@ export const ScenarioDock = memo(function ScenarioDock({
 
               {isActive && (
                 <span
+                  key={`led-${item.id}`}
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  className="rank-escalation-pop h-1.5 w-1.5 shrink-0 rounded-full"
                   style={{ backgroundColor: ACTIVE_LED_TOKEN[item.tone] }}
                 />
               )}

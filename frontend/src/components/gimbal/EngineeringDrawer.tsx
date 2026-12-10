@@ -174,7 +174,7 @@ export function PidEngineeringDrawer({
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className="apple-press squircle-control inline-flex min-h-[34px] cursor-pointer items-center gap-2 px-2 py-1 text-left text-[12px] font-semibold text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+          className="apple-press squircle-control inline-flex min-h-[34px] cursor-pointer items-center gap-2 px-2 py-1 text-left text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
         >
           <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
           <span>{t('PID 追踪增益', 'PID Tracking Gains')}</span>
@@ -227,7 +227,7 @@ export function PidEngineeringDrawer({
             <button
               type="button"
               onClick={handleReset}
-              className="apple-press squircle-control inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
+              className="apple-press squircle-control inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
             >
               <RotateCcw className="h-3 w-3" />
               <span>{t('恢复默认', 'Reset Defaults')}</span>

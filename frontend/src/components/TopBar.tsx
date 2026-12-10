@@ -1,6 +1,7 @@
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { ImageUp, Moon, Presentation, Radio, Sun, Volume2, VolumeX } from 'lucide-react';
 import { formatFps, formatLatencyMs, useLocale, type Locale } from '../i18n';
+import { useReducedMotion } from '../motion';
 import type { ConnectionMode, SentinelState } from '../types/sentinel';
 import { AdminAuthButton } from './AdminAuth';
 import { SegmentedControl, type SegmentedOption } from './ui';
@@ -114,6 +115,36 @@ export const TopBar = memo(function TopBar({
   onToggleSoundMuted,
 }: TopBarProps) {
   const { locale, setLocale, t } = useLocale();
+  const reducedMotion = useReducedMotion();
+  const stageIconRef = useRef<HTMLSpanElement | null>(null);
+  const prevProjectorRef = useRef(projectorMode);
+
+  // Elastic micro-pop on the Stage icon whenever Stage Mode (P) toggles
+  useEffect(() => {
+    if (prevProjectorRef.current === projectorMode) return;
+    prevProjectorRef.current = projectorMode;
+    const icon = stageIconRef.current;
+    if (reducedMotion || !icon || typeof icon.animate !== 'function') return;
+
+    const frames: Keyframe[] = [
+      { transform: 'scale(1)' },
+      { transform: 'scale(1.24)', offset: 0.36 },
+      { transform: 'scale(0.94)', offset: 0.72 },
+      { transform: 'scale(1)' },
+    ];
+    let anim: Animation | undefined;
+    try {
+      anim = icon.animate(frames, {
+        duration: 340,
+        easing: 'cubic-bezier(0.22, 1.28, 0.36, 1)',
+      });
+    } catch {
+      // Ignore WAAPI errors in restricted environments
+    }
+    return () => {
+      anim?.cancel();
+    };
+  }, [projectorMode, reducedMotion]);
 
   const conn = CONNECTION_META[data.connection] ?? CONNECTION_META.standalone_demo;
   const connLabel = t(conn.zh, conn.en);
@@ -235,7 +266,7 @@ export const TopBar = memo(function TopBar({
         <div className="flex shrink-0 items-center gap-1.5">
           {/* Neutral Hairline Connection Provenance Chip (6px status dot only) */}
           <div
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] lg:px-2.5"
+            className="squircle-control inline-flex h-8 shrink-0 items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] lg:px-2.5"
             title={t(conn.zhTip, conn.enTip)}
           >
             <span className="relative flex h-1.5 w-1.5 shrink-0 items-center justify-center">
@@ -255,7 +286,7 @@ export const TopBar = memo(function TopBar({
 
           {/* Single-Source Live FPS & Latency Readout (.num-mono strictly on ASCII leaves) */}
           <div
-            className="hidden h-8 shrink-0 items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[11.5px] text-[var(--text-secondary)] lg:inline-flex"
+            className="squircle-control hidden h-8 shrink-0 items-center gap-2 border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[11.5px] text-[var(--text-secondary)] lg:inline-flex"
             title={t(
               '实时采集帧率与视觉推理延迟',
               'Live capture frame rate & vision inference latency'
@@ -314,7 +345,7 @@ export const TopBar = memo(function TopBar({
                         'Alert chime ready (rings at ≥2 rounds & score > 6 · M to mute)'
                       )
               }
-              className={`apple-press inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full text-[12px] font-medium focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] xl:w-auto xl:px-2.5 ${
+              className={`apple-press squircle-control inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap text-[12px] font-medium focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] xl:w-auto xl:px-2.5 ${
                 chimeActive
                   ? 'animate-sentinel-chime'
                   : `border border-[var(--border-subtle)] bg-[var(--surface-control)] hover:bg-[var(--surface-control-hover)] ${
@@ -349,20 +380,22 @@ export const TopBar = memo(function TopBar({
                 : t('开启演讲大屏模式 (P)', 'Enable Stage Mode (P)')
             }
             title={t('切换演讲大屏模式 (P)', 'Toggle Stage Mode (P)')}
-            className={`apple-press inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full text-[12px] font-medium focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:w-auto sm:px-2.5 ${
+            className={`apple-press squircle-control inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap text-[12px] font-medium focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:w-auto sm:px-2.5 ${
               projectorMode
                 ? 'hover:opacity-92'
                 : 'border border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)]'
             }`}
             style={stageStyle}
           >
-            <Presentation className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+            <span ref={stageIconRef} className="inline-flex shrink-0 items-center justify-center">
+              <Presentation className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+            </span>
             <span className="hidden sm:inline">
               {projectorMode ? t('大屏已开', 'Stage On') : t('演讲大屏', 'Stage')}
             </span>
           </button>
 
-          {/* Theme Toggle with Spring Sun <-> Moon Spin-Morph */}
+          {/* Theme Toggle — iOS Control Center Dual-Icon Spring Cross-Morph */}
           <button
             type="button"
             onClick={onToggleTheme}
@@ -376,25 +409,25 @@ export const TopBar = memo(function TopBar({
                 ? t('切换浅色外观', 'Switch to Light Mode')
                 : t('切换深色外观', 'Switch to Dark Mode')
             }
-            className="apple-press relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            className="apple-press squircle-control relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
-            <span className="relative flex h-3.5 w-3.5 items-center justify-center" aria-hidden="true">
+            <span className="relative flex h-4 w-4 items-center justify-center" aria-hidden="true">
               <Sun
-                className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-200 ${
+                className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-[360ms] ${
                   theme === 'dark'
                     ? 'rotate-0 scale-100 opacity-100'
-                    : '-rotate-90 scale-50 opacity-0'
+                    : '-rotate-90 scale-0 opacity-0'
                 }`}
-                style={{ transitionTimingFunction: 'var(--spring-snappy)' }}
+                style={{ transitionTimingFunction: 'var(--spring-bouncy)' }}
                 strokeWidth={2}
               />
               <Moon
-                className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-200 ${
+                className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-[360ms] ${
                   theme === 'light'
                     ? 'rotate-0 scale-100 opacity-100'
-                    : 'rotate-90 scale-50 opacity-0'
+                    : 'rotate-90 scale-0 opacity-0'
                 }`}
-                style={{ transitionTimingFunction: 'var(--spring-snappy)' }}
+                style={{ transitionTimingFunction: 'var(--spring-bouncy)' }}
                 strokeWidth={2}
               />
             </span>

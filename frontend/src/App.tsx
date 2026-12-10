@@ -393,7 +393,7 @@ export function App() {
     }
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', theme === 'dark' ? '#08090e' : '#e5e8f0');
+      meta.setAttribute('content', theme === 'dark' ? '#07080d' : '#e4e8f2');
     }
   }, [theme]);
 
@@ -1348,7 +1348,7 @@ export function App() {
                 aria-live={isError ? 'assertive' : 'polite'}
                 onMouseEnter={() => pauseToast(toast.id)}
                 onMouseLeave={() => resumeToast(toast.id, toast.tone)}
-                className={`glass-elevated squircle-control pointer-events-auto flex max-w-full items-center gap-2.5 py-2 pl-3 pr-2 text-[12.5px] font-medium text-[var(--text-primary)] ${
+                className={`glass-elevated squircle-control toast-sheen pointer-events-auto relative flex max-w-full items-center gap-2.5 overflow-hidden py-2 pl-3 pr-2 text-[12.5px] font-medium text-[var(--text-primary)] ${
                   toast.exiting ? 'animate-sentinel-toast-exit' : 'animate-sentinel-toast'
                 }`}
               >

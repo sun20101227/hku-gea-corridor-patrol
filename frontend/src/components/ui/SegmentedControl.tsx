@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -34,18 +35,19 @@ export interface SegmentedControlProps<T extends string> {
 interface LensInsets {
   left: number;
   right: number;
+  centerX: number;
   visible: boolean;
   animate: boolean;
 }
 
 /**
  * Apple iOS 26 Liquid Glass SegmentedControl with compositor-only horizontal `clip-path`
- * Lens and gelatinous surface-tension droplet pulse on value transitions.
+ * Lens, pointer-down anticipation squish, and directional liquid surface-tension bounce.
  * - `measure` is stable (`[]`) so `ResizeObserver` mounts once and NEVER cancels an active
- *   spring transition when `value` changes (fixing P1 #1).
+ *   spring transition when `value` changes.
  * - Lens wrapper sits at `inset-y-[3px] inset-x-0` with adaptive `drop-shadow` while the
  *   inner `.apple-segmented-thumb` clips horizontally only (`inset(0px R 0px L round 9999px)`),
- *   keeping top/bottom specular meniscus rims and outer glass depth 100% intact (fixing P1 #2).
+ *   preserving top/bottom specular meniscus rims, top-crescent refractive sheen, and depth.
  */
 export function SegmentedControl<T extends string>({
   value,
@@ -67,15 +69,24 @@ export function SegmentedControl<T extends string>({
   const valueRef = useRef<T>(value);
   const reducedMotionRef = useRef<boolean>(reducedMotion);
   const prevValueRef = useRef<T>(value);
+  const prevCenterXRef = useRef<number | null>(null);
   valueRef.current = value;
   reducedMotionRef.current = reducedMotion;
 
+  const [pressed, setPressed] = useState(false);
   const [lens, setLens] = useState<LensInsets>({
     left: 3,
     right: 3,
+    centerX: 24,
     visible: false,
     animate: false,
   });
+
+  useEffect(() => {
+    return () => {
+      dropletAnimRef.current?.cancel();
+    };
+  }, []);
 
   // Stable measure callback: reads latest value/reducedMotion via refs so ResizeObserver
   // never tears down or overwrites `animate: true` when geometry is unchanged.
@@ -96,41 +107,72 @@ export function SegmentedControl<T extends string>({
 
     const nextLeft = Math.max(3, btnLeft);
     const nextRight = Math.max(3, trackWidth - (btnLeft + btnWidth));
+    const nextCenterX = btnLeft + btnWidth * 0.5;
+    prevCenterXRef.current = nextCenterX;
 
     setLens((prev) => {
-      if (prev.visible && prev.left === nextLeft && prev.right === nextRight) {
+      if (
+        prev.visible &&
+        prev.left === nextLeft &&
+        prev.right === nextRight &&
+        prev.centerX === nextCenterX
+      ) {
         return prev;
       }
       return {
         left: nextLeft,
         right: nextRight,
+        centerX: nextCenterX,
         visible: true,
         animate: allowAnimate && prev.visible && !reducedMotionRef.current,
       };
     });
   }, []);
 
-  // Value-change effect: slides glass lens & triggers gelatinous surface-tension pulse
+  // Value-change effect: slides glass lens & triggers directional liquid stretch-bounce
   useLayoutEffect(() => {
     const valueChanged = prevValueRef.current !== value;
+    const prevCenterX = prevCenterXRef.current;
     prevValueRef.current = value;
     measure(valueChanged);
 
     if (valueChanged && !reducedMotionRef.current) {
+      setPressed(false);
       const wrap = lensWrapRef.current;
+      const activeBtn = buttonRefs.current.get(value);
+      const nextCenterX = activeBtn
+        ? activeBtn.offsetLeft + activeBtn.offsetWidth * 0.5
+        : prevCenterXRef.current;
+
       if (wrap && typeof wrap.animate === 'function') {
+        if (nextCenterX !== null) {
+          wrap.style.transformOrigin = `${nextCenterX.toFixed(1)}px 50%`;
+        }
+        const deltaX =
+          prevCenterX !== null && nextCenterX !== null ? nextCenterX - prevCenterX : 0;
+        const dir = deltaX === 0 ? 0 : Math.sign(deltaX);
+        const leadPx = Math.min(2.2, Math.abs(deltaX) * 0.025);
+        const reboundPx = leadPx * 0.32;
+
         if (dropletAnimRef.current) {
           dropletAnimRef.current.cancel();
         }
         try {
           dropletAnimRef.current = wrap.animate(
             [
-              { transform: 'scale(1, 1)' },
-              { transform: 'scale(1.012, 1.06)', offset: 0.42 },
-              { transform: 'scale(1, 1)' },
+              { transform: 'translate3d(0, 0, 0) scale(1, 1)' },
+              {
+                transform: `translate3d(${(dir * leadPx).toFixed(2)}px, 0, 0) scale(1.06, 0.955)`,
+                offset: 0.36,
+              },
+              {
+                transform: `translate3d(${(-dir * reboundPx).toFixed(2)}px, 0, 0) scale(0.992, 1.02)`,
+                offset: 0.72,
+              },
+              { transform: 'translate3d(0, 0, 0) scale(1, 1)' },
             ],
             {
-              duration: 260,
+              duration: 320,
               easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
             }
           );
@@ -231,7 +273,16 @@ export function SegmentedControl<T extends string>({
           ref={lensWrapRef}
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-[3px] inset-x-0"
-          style={{ filter: 'var(--lens-drop-shadow)' }}
+          style={{
+            filter: 'var(--lens-drop-shadow)',
+            transformOrigin: `${lens.centerX.toFixed(1)}px 50%`,
+            transform: pressed && !reducedMotion ? 'scale(0.988, 0.94)' : undefined,
+            transition: reducedMotion
+              ? 'none'
+              : pressed
+                ? 'transform 90ms var(--ease-exit)'
+                : 'transform 320ms var(--spring-bouncy)',
+          }}
         >
           <span
             className="apple-segmented-thumb pointer-events-none absolute inset-0 rounded-full"
@@ -260,7 +311,17 @@ export function SegmentedControl<T extends string>({
             tabIndex={active ? 0 : -1}
             disabled={opt.disabled}
             title={opt.title}
+            onPointerDown={() => {
+              if (!opt.disabled && !reducedMotionRef.current) {
+                setPressed(true);
+              }
+            }}
+            onPointerUp={() => setPressed(false)}
+            onPointerLeave={() => setPressed(false)}
+            onPointerCancel={() => setPressed(false)}
+            onBlur={() => setPressed(false)}
             onClick={() => {
+              setPressed(false);
               if (!opt.disabled && opt.value !== value) {
                 onChange(opt.value);
               }
@@ -272,7 +333,7 @@ export function SegmentedControl<T extends string>({
               sizeClasses,
               active
                 ? 'font-semibold text-[var(--text-primary)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                : 'text-[var(--text-secondary)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)]',
             ]
               .filter(Boolean)
               .join(' ')}

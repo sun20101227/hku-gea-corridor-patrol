@@ -143,6 +143,7 @@ function WeeklyHotspotChartInner({
 }: WeeklyHotspotChartProps) {
   const { locale, t, spotLabel } = useLocale();
   const [scrubDay, setScrubDay] = useState<ScrubTarget | null>(null);
+  const [hoveredAxisSpot, setHoveredAxisSpot] = useState<string | null>(null);
   const [focusedAxisSpot, setFocusedAxisSpot] = useState<string | null>(null);
 
   const safeRepeatThreshold = Math.max(
@@ -470,11 +471,13 @@ function WeeklyHotspotChartInner({
                       onClick={() => onSelectSpot?.(spotId)}
                       disabled={!onSelectSpot}
                       className={[
-                        'apple-press inline-flex h-7 min-w-[28px] items-center justify-center rounded-full border px-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                        onSelectSpot ? 'cursor-pointer' : 'cursor-default',
+                        'apple-press inline-flex h-7 min-w-[28px] items-center justify-center rounded-full border px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                        onSelectSpot
+                          ? 'cursor-pointer hover:scale-[1.06] hover:shadow-[var(--elev-1)]'
+                          : 'cursor-default',
                         isLiveNext
                           ? 'border-[var(--sem-brand-solid)] bg-[var(--surface-card)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--sem-brand-solid)]'
-                          : 'border-[var(--border-strong)] bg-transparent text-[var(--text-secondary)] hover:border-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                          : 'border-[var(--border-strong)] bg-transparent text-[var(--text-secondary)] hover:border-[var(--text-primary)] hover:bg-[var(--surface-card)] hover:text-[var(--text-primary)]',
                       ].join(' ')}
                       title={t(
                         `${spotId} ${localized}${isFirst ? ' · 本轮首检' : ''}${isLiveNext ? ' · 当前下一站' : ''}${isRepeat ? ' · 反复堆放间隔双检' : ''}`,
@@ -559,6 +562,7 @@ function WeeklyHotspotChartInner({
               viewBox={`0 0 ${axisSvgW} ${axisSvgH}`}
               className="block h-auto w-full overflow-visible select-none"
               role="img"
+              onMouseLeave={() => setHoveredAxisSpot(null)}
               aria-label={t(
                 `各点位清了又堆对比图，门槛 ${safeRepeatThreshold} 次，横轴刻度 0 至 ${summary.maxRedumpScale} 次`,
                 `Clear-and-redump comparison chart across spots, threshold ${safeRepeatThreshold}, axis 0 to ${summary.maxRedumpScale}`
@@ -619,6 +623,9 @@ function WeeklyHotspotChartInner({
                 const shortName = fitSvgSpotLabel(localizedName);
                 const isSelected = activeSpotId === row.spotId;
                 const isAxisFocused = focusedAxisSpot === row.spotId;
+                const activeAxisHover = hoveredAxisSpot ?? focusedAxisSpot;
+                const isAxisEmphasized = activeAxisHover === row.spotId;
+                const isAxisDimmed = activeAxisHover !== null && !isAxisEmphasized;
 
                 const barW =
                   row.redumpCount > 0
@@ -639,6 +646,10 @@ function WeeklyHotspotChartInner({
                   <g
                     key={`axis-row-${row.spotId}`}
                     onClick={onSelectSpot ? () => onSelectSpot(row.spotId) : undefined}
+                    onMouseEnter={() => setHoveredAxisSpot(row.spotId)}
+                    onMouseLeave={() =>
+                      setHoveredAxisSpot((prev) => (prev === row.spotId ? null : prev))
+                    }
                     onFocus={onSelectSpot ? () => setFocusedAxisSpot(row.spotId) : undefined}
                     onBlur={
                       onSelectSpot
@@ -660,8 +671,16 @@ function WeeklyHotspotChartInner({
                     role={onSelectSpot ? 'button' : undefined}
                     tabIndex={onSelectSpot ? 0 : undefined}
                     className={
-                      onSelectSpot ? 'group cursor-pointer focus-visible:outline-none' : undefined
+                      onSelectSpot
+                        ? 'group apple-press cursor-pointer focus-visible:outline-none'
+                        : 'group'
                     }
+                    style={{
+                      transformBox: 'fill-box',
+                      transformOrigin: 'center center',
+                      opacity: isAxisDimmed ? 0.56 : 1,
+                      ...(onSelectSpot ? {} : { transition: 'opacity 180ms var(--ease-settle)' }),
+                    }}
                     aria-label={t(
                       `点位 ${row.spotId} ${localizedName}：清了又堆 ${row.redumpCount} 次，门槛 ${safeRepeatThreshold} 次`,
                       `Spot ${row.spotId} ${localizedName}: ${row.redumpCount} of ${safeRepeatThreshold} redumps`
@@ -681,14 +700,12 @@ function WeeklyHotspotChartInner({
                       width={axisSvgW}
                       height={axisRowH - 2}
                       rx={6}
-                      className={
-                        onSelectSpot && !isSelected
-                          ? 'fill-transparent transition-colors duration-150 group-hover:fill-[var(--surface-control)]'
-                          : undefined
+                      fill={
+                        isSelected || isAxisEmphasized ? 'var(--surface-control)' : 'transparent'
                       }
-                      fill={isSelected ? 'var(--surface-control)' : undefined}
                       stroke={isAxisFocused ? 'var(--focus-ring)' : 'none'}
                       strokeWidth={isAxisFocused ? '1.25' : '0'}
+                      style={{ transition: 'fill 150ms var(--ease-settle)' }}
                     />
 
                     {/* Clean Typographic Spot ID + Name (no boxed SVG chips) */}
@@ -698,7 +715,11 @@ function WeeklyHotspotChartInner({
                       textAnchor="start"
                       fontSize="11"
                       fontWeight="700"
-                      fill={isSelected ? 'var(--sem-brand-text)' : 'var(--text-primary)'}
+                      fill={
+                        isSelected || isAxisEmphasized
+                          ? 'var(--sem-brand-text)'
+                          : 'var(--text-primary)'
+                      }
                       style={{ fontFamily: 'var(--font-mono)' }}
                     >
                       {row.spotId}
@@ -708,8 +729,12 @@ function WeeklyHotspotChartInner({
                       y={centerY + 3.5}
                       textAnchor="start"
                       fontSize="11"
-                      fontWeight={isSelected ? '600' : '400'}
-                      fill={isSelected ? 'var(--text-primary)' : 'var(--text-secondary)'}
+                      fontWeight={isSelected || isAxisEmphasized ? '600' : '400'}
+                      fill={
+                        isSelected || isAxisEmphasized
+                          ? 'var(--text-primary)'
+                          : 'var(--text-secondary)'
+                      }
                       style={{ fontFamily: 'var(--font-sans)' }}
                     >
                       {shortName}
@@ -721,18 +746,27 @@ function WeeklyHotspotChartInner({
                       fill="var(--surface-control)"
                     />
 
-                    {/* Flat Architectural Value Bar (0 stays cleanly empty on the track) */}
+                    {/* Flat Architectural Value Bar (0 stays cleanly empty; outer <g> owns hover spring emphasis) */}
                     {barW > 0 && (
-                      <path
-                        d={rightRoundedBarPath(plotLeft, barY, barW, axisBarH, 2)}
-                        fill={barFill}
-                        className="svg-bar-grow-x"
+                      <g
                         style={{
                           transformBox: 'fill-box',
                           transformOrigin: 'left center',
-                          animationDelay: `${idx * 45}ms`,
+                          transform: isAxisEmphasized ? 'scaleY(1.22)' : 'scaleY(1)',
+                          transition: 'transform 240ms var(--spring-bouncy)',
                         }}
-                      />
+                      >
+                        <path
+                          d={rightRoundedBarPath(plotLeft, barY, barW, axisBarH, 2)}
+                          fill={barFill}
+                          className="svg-bar-grow-x"
+                          style={{
+                            transformBox: 'fill-box',
+                            transformOrigin: 'left center',
+                            animationDelay: `${idx * 45}ms`,
+                          }}
+                        />
+                      </g>
                     )}
 
                     {/* Right-Aligned Value Readout */}
@@ -873,9 +907,12 @@ function WeeklyHotspotChartInner({
                       )}
 
                       {/* Fixed-height single line: swaps seamlessly between weekly summary and active day scrub */}
-                      <div className="mt-1 flex h-[18px] items-center truncate text-[11.5px] leading-[18px]">
+                      <div className="mt-1 flex h-[20px] items-center text-[11.5px] leading-[20px]">
                         {activeDayIdx !== null ? (
-                          <span className="inline-flex items-center text-[var(--text-primary)]">
+                          <span
+                            key={`scrub-${row.spotId}-${activeDayIdx}`}
+                            className="score-climb-breath inline-flex origin-left items-center whitespace-nowrap text-[var(--text-primary)]"
+                          >
                             <span className="font-medium">{weekdays[activeDayIdx]}</span>
                             <span className="mx-1.5 text-[var(--text-dim)]">·</span>
                             {locale === 'zh' ? (
@@ -975,6 +1012,8 @@ function WeeklyHotspotChartInner({
                               ? Math.max(3, Math.round((count / scaleDenom) * maxBarH))
                               : 0;
                           const isActive = activeDayIdx === idx;
+                          const hasRowScrub = activeDayIdx !== null;
+                          const isSiblingDimmed = hasRowScrub && !isActive;
                           const isGlobalPeak =
                             count > 0 && summary.globalMaxDay > 0 && count === summary.globalMaxDay;
 
@@ -1053,20 +1092,31 @@ function WeeklyHotspotChartInner({
                                 />
                               )}
 
-                              {/* Top-Rounded 8px Bar Seated Flush on Baseline (0 stays cleanly empty; scrub anchor dot on active 0) */}
+                              {/* Top-Rounded 8px Bar Seated Flush on Baseline (outer <g> owns Apple Health scrub lift + sibling dim) */}
                               {barH > 0 ? (
-                                <path
-                                  d={topRoundedBarPath(barX, 32, 8, barH, 2)}
-                                  fill={barFill}
-                                  fillOpacity={barOpacity}
-                                  className="svg-bar-grow-y"
+                                <g
                                   style={{
                                     transformBox: 'fill-box',
                                     transformOrigin: 'center bottom',
-                                    animationDelay: `${Math.min(rowIdx, 3) * 30 + idx * 25}ms`,
-                                    transition: 'fill 140ms ease, fill-opacity 140ms ease',
+                                    transform: isActive ? 'scaleY(1.08)' : 'scaleY(1)',
+                                    opacity: isSiblingDimmed ? 0.38 : 1,
+                                    transition:
+                                      'transform 240ms var(--spring-bouncy), opacity 180ms var(--ease-settle)',
                                   }}
-                                />
+                                >
+                                  <path
+                                    d={topRoundedBarPath(barX, 32, 8, barH, 2)}
+                                    fill={barFill}
+                                    fillOpacity={barOpacity}
+                                    className="svg-bar-grow-y"
+                                    style={{
+                                      transformBox: 'fill-box',
+                                      transformOrigin: 'center bottom',
+                                      animationDelay: `${Math.min(rowIdx, 3) * 30 + idx * 25}ms`,
+                                      transition: 'fill 140ms ease, fill-opacity 140ms ease',
+                                    }}
+                                  />
+                                </g>
                               ) : isActive ? (
                                 <circle
                                   cx={cx}
@@ -1088,6 +1138,8 @@ function WeeklyHotspotChartInner({
                                 style={{
                                   fontFamily:
                                     locale === 'zh' ? 'var(--font-sans)' : 'var(--font-mono)',
+                                  opacity: isSiblingDimmed ? 0.45 : 1,
+                                  transition: 'opacity 180ms var(--ease-settle)',
                                 }}
                               >
                                 {weekdaysShort[idx]}
