@@ -48,3 +48,6 @@ runs/
 Thumbs.db
 desktop.ini
 *.log
+
+# Colab dataset package (190 MB, rebuilt from C:/yolo-work)
+colab/*.zip
