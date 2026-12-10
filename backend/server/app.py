@@ -170,7 +170,8 @@ def _call_optional_kwargs(
 # Live-model choice (web UI)
 # ---------------------------------------------------------------------- #
 MODEL_LABELS: dict[str, tuple[str, str]] = {
-    "yolo_world_x_416": ("YOLO-World-X（开放词汇预训练，最强，较慢）", "YOLO-World-X (open-vocabulary, strongest, slow)"),
+    "yolo_world_x_416_v2": ("YOLO-World-X 词表 v2（开放词汇预训练，最强；塑料桶/泡沫箱等）", "YOLO-World-X vocabulary v2 (open-vocabulary, strongest)"),
+    "yolo_world_x_416": ("YOLO-World-X 词表 v1（开放词汇预训练）", "YOLO-World-X vocabulary v1 (open-vocabulary)"),
     "open_vocab": ("YOLO-World-S（开放词汇预训练，快）", "YOLO-World-S (open-vocabulary, fast)"),
     "blockage": ("第 0 代 blockage（组员自训，只认「杂物」，分不出易燃）", "Gen 0 blockage (team, clutter only)"),
     "monster_fireguard_g1_416": ("第 1 代（团队自训）", "Gen 1 (team-trained)"),
