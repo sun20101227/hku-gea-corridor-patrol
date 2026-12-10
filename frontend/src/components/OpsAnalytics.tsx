@@ -123,6 +123,88 @@ function isUrgentItem(item: CleanupItem): boolean {
   return item.hazard_score > SOUND_ALERT_MIN_SCORE || hasExitObstruction(item);
 }
 
+/**
+ * Removal order (what to clear first):
+ *  1. still open before resolved
+ *  2. blocks an exit / stairwell (escape route first)
+ *  3. higher danger level (I > II > III > IV)
+ *  4. higher hazard score (flammable x size x location x rounds)
+ *  5. flammable before non-flammable / unknown
+ *  6. older first (has been there longest)
+ */
+export function compareRemovalOrder(a: CleanupItem, b: CleanupItem): number {
+  const activeA = isActiveCleanupItem(a) ? 0 : 1;
+  const activeB = isActiveCleanupItem(b) ? 0 : 1;
+  if (activeA !== activeB) return activeA - activeB;
+  const obsA = hasExitObstruction(a) ? 0 : 1;
+  const obsB = hasExitObstruction(b) ? 0 : 1;
+  if (obsA !== obsB) return obsA - obsB;
+  const lvA = a.danger_level ?? 0;
+  const lvB = b.danger_level ?? 0;
+  if (lvA !== lvB) return lvB - lvA;
+  if (b.hazard_score !== a.hazard_score) return b.hazard_score - a.hazard_score;
+  const flA = a.category === 'flammable' ? 0 : 1;
+  const flB = b.category === 'flammable' ? 0 : 1;
+  if (flA !== flB) return flA - flB;
+  return a.first_seen.localeCompare(b.first_seen);
+}
+
+function removalReason(item: CleanupItem, t: (zh: string, en: string) => string): string {
+  if (hasExitObstruction(item)) return t('挡住出口 / 楼梯，影响逃生', 'Blocks an exit / stairwell');
+  if (item.sound_alert) return t('已触发声音报警', 'Sound alert raised');
+  if ((item.danger_level ?? 0) >= 3) return t('危险等级高', 'High danger level');
+  if (item.category === 'flammable' && item.occupancy_pct >= 20) return t('大量易燃物', 'Large flammable pile');
+  if (item.category === 'flammable') return t('易燃物', 'Flammable');
+  if (item.category === 'unknown') return t('认不出，需人工确认', 'Unrecognised, check by hand');
+  return t('不易燃，占用通道', 'Non-flammable, takes up space');
+}
+
+function RemovalOrderPanel({ items }: { items: CleanupItem[] }) {
+  const { t, spotLabel } = useLocale();
+  const open = items.filter(isActiveCleanupItem).slice(0, 5);
+  if (open.length < 2) return null;
+  return (
+    <div className="border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+      <div className="mb-1.5 flex items-baseline justify-between gap-2">
+        <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+          {t('建议清理顺序', 'Suggested removal order')}
+        </span>
+        <span
+          className="text-[10.5px] text-[var(--text-tertiary)]"
+          title={t(
+            '先清挡出口的 → 危险等级高的 → 隐患分高的 → 易燃物优先 → 放得久的优先',
+            'Exit blockers first, then danger level, hazard score, flammables, then the oldest'
+          )}
+        >
+          {t('出口 > 等级 > 分数 > 易燃 > 时长', 'exit > level > score > flammable > age')}
+        </span>
+      </div>
+      <ol className="space-y-1">
+        {open.map((item, i) => (
+          <li key={item.id} className="flex items-center gap-2 text-[12px]">
+            <span
+              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums ${
+                i === 0 ? 'bg-[#FF3B30] text-white' : 'bg-[var(--surface-2,#E5E5EA)] text-[var(--text-secondary)]'
+              }`}
+            >
+              {i + 1}
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
+              {spotLabel(item.spot_name)} · {item.category === 'flammable'
+                ? t('易燃物', 'Flammable')
+                : item.category === 'non_flammable'
+                  ? t('不易燃物', 'Non-flammable')
+                  : t('认不出', 'Unknown')}{' '}
+              <span className="tabular-nums text-[var(--text-tertiary)]">{item.occupancy_pct.toFixed(0)}%</span>
+            </span>
+            <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">{removalReason(item, t)}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 function escapeCsvCell(value: string | number | boolean): string {
   const raw = String(value ?? '');
   if (raw.includes(',') || raw.includes('"') || raw.includes('\n')) {
@@ -362,17 +444,7 @@ function OpsAnalyticsInner({
       ? data.cleanup_queue
       : data.incidents.map((inc, idx) => adaptIncidentToCleanupItem(inc, idx + 1));
 
-    return [...rawItems].sort((a, b) => {
-      const activeA = isActiveCleanupItem(a) ? 0 : 1;
-      const activeB = isActiveCleanupItem(b) ? 0 : 1;
-      if (activeA !== activeB) return activeA - activeB;
-      if (b.hazard_score !== a.hazard_score) return b.hazard_score - a.hazard_score;
-      const obsA = hasExitObstruction(a) ? 0 : 1;
-      const obsB = hasExitObstruction(b) ? 0 : 1;
-      if (obsA !== obsB) return obsA - obsB;
-      if (b.rounds_present !== a.rounds_present) return b.rounds_present - a.rounds_present;
-      return b.first_seen.localeCompare(a.first_seen);
-    });
+    return [...rawItems].sort(compareRemovalOrder);
   }, [data.cleanup_queue, data.incidents]);
 
   // Preserve global rank across filter pills
@@ -886,6 +958,7 @@ function OpsAnalyticsInner({
               </div>
             ) : (
               <div ref={listRef} className="divide-y divide-[var(--border-subtle)]">
+                {filter === 'all' && <RemovalOrderPanel items={sortedCleanupQueue} />}
                 {displayedItems.map((item, idx) => (
                   <div
                     key={item.id}

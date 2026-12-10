@@ -31,11 +31,24 @@ import numpy as np
 MAX_BODY = 8 * 1024 * 1024
 
 
+def model_key(name: str) -> str:
+    """Same rule as backend.vision.yolo_detector.npu_model_key."""
+    stem = Path(name).name
+    for suffix in (".onnx", ".rknn"):
+        if stem.lower().endswith(suffix):
+            stem = stem[: -len(suffix)]
+    for tag in ("_int8", "_fp16", "_fp32"):
+        if stem.lower().endswith(tag):
+            stem = stem[: -len(tag)]
+    return stem
+
+
 class NpuModel:
     def __init__(self, path: Path, imgsz: int, cores: str) -> None:
         from rknnlite.api import RKNNLite  # type: ignore
 
         self.path = path
+        self.key = model_key(path.name)
         self.imgsz = imgsz
         self._rknn = RKNNLite()
         if self._rknn.load_rknn(str(path)) != 0:
@@ -100,7 +113,7 @@ def make_handler(model: NpuModel):
 
         def do_GET(self) -> None:  # noqa: N802
             if urlparse(self.path).path == "/health":
-                self._send(200, {"ok": True, "model": model.path.name, "imgsz": model.imgsz})
+                self._send(200, {"ok": True, "model": model.path.name, "key": model.key, "imgsz": model.imgsz})
             else:
                 self._send(404, {"ok": False})
 
@@ -108,6 +121,11 @@ def make_handler(model: NpuModel):
             url = urlparse(self.path)
             if url.path != "/detect":
                 self._send(404, {"ok": False})
+                return
+            want = (self.headers.get("X-Model") or "").strip()
+            if want and want != model.key:
+                # The Pi switched models: refuse rather than answer with the wrong class list.
+                self._send(409, {"ok": False, "detail": f"serving {model.key}, not {want}"})
                 return
             n = int(self.headers.get("Content-Length") or 0)
             if n <= 0 or n > MAX_BODY:

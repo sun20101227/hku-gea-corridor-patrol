@@ -1643,3 +1643,65 @@ class TestSpotCount(unittest.TestCase):
                 self.assertEqual(status["active_spot_id"], "A")
                 # A freed id is reused.
                 self.assertEqual(client.post("/api/presets", json={"location_coeff": 1.0}).json()["spot"]["id"], "B")
+
+
+import time  # noqa: E402
+
+
+class TestAreaScan(unittest.TestCase):
+    """360° scan: hot directions become spots; existing directions are not duplicated."""
+
+    def test_scan_adds_hotspots_only_where_flammables_pile_up(self) -> None:
+        from backend.vision.baseline_diff import Detection
+
+        class _HotEastDetector:
+            """Big flammable pile when the gimbal faces yaw ~ +90° (tick ~3072)."""
+
+            is_simulated = False
+
+            def __init__(self, engine_ref: list) -> None:
+                self.engine_ref = engine_ref
+
+            def detect(self, frame, conf=0.4):
+                yaw = self.engine_ref[0].gimbal.get_pose().yaw
+                if abs(yaw - 3072) < 200:
+                    return [Detection(label="flammable", confidence=0.9, bbox=[0.1, 0.1, 0.6, 0.7],
+                                      category="flammable", in_zone=False)]
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Settings(data_dir=Path(tmp) / "data", force_sim=True, pitch_sweep_ticks=0)
+            app = create_app(settings=cfg)
+            with TestClient(app) as client:
+                _login_admin(app, client)
+                eng = app.state.engine
+                ref: list = [eng]
+                eng.detector = _HotEastDetector(ref)
+                before = {p.id for p in eng.storage.list_presets()}
+                res = client.post("/api/scan/start", json={"yaw_step_deg": 90})
+                self.assertEqual(res.status_code, 200, res.text)
+                self.assertEqual(client.post("/api/scan/start", json={}).status_code, 409)  # already running
+                deadline = time.time() + 60
+                while time.time() < deadline and eng.get_snapshot_state()["area_scan"]["running"]:
+                    time.sleep(0.2)
+                scan = eng.get_snapshot_state()["area_scan"]
+                self.assertFalse(scan["running"])
+                self.assertEqual(scan["done"], scan["total"])
+                self.assertEqual(len(scan["added"]), 1, scan)
+                hot = scan["added"][0]
+                self.assertAlmostEqual(hot["yaw_deg"], 90.0, delta=1.0)
+                after = {p.id for p in eng.storage.list_presets()}
+                self.assertEqual(after - before, {hot["id"]})
+                # A second scan finds the same pile but does not add the same place twice.
+                self.assertEqual(client.post("/api/scan/start", json={"yaw_step_deg": 90}).status_code, 200)
+                deadline = time.time() + 60
+                while time.time() < deadline and eng.get_snapshot_state()["area_scan"]["running"]:
+                    time.sleep(0.2)
+                self.assertEqual(eng.get_snapshot_state()["area_scan"]["added"], [])
+
+    def test_scan_requires_admin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Settings(data_dir=Path(tmp) / "data", force_sim=True, pitch_sweep_ticks=0)
+            app = create_app(settings=cfg)
+            with TestClient(app) as client:
+                self.assertEqual(client.post("/api/scan/start", json={}).status_code, 401)

@@ -308,10 +308,35 @@ export interface DangerLevel {
   spots?: Record<string, number>;
 }
 
+export interface AreaScanStop {
+  yaw: number;
+  pitch: number;
+  yaw_deg: number;
+  pitch_deg: number;
+  flammable: number;
+  non_flammable: number;
+  flammable_pct: number;
+  non_flammable_pct: number;
+  score: number;
+}
+
+export interface AreaScanStatus {
+  running: boolean;
+  done: number;
+  total: number;
+  stops: AreaScanStop[];
+  added: { id: string; name: string; yaw_deg: number; pitch_deg: number; score: number; flammable_pct: number }[];
+  skipped_full: number;
+  message: string | null;
+  finished_at: string | null;
+}
+
 export interface SentinelState {
   connection: ConnectionMode;
   detector?: DetectorStatus;
   live_detection?: LiveDetectionStatus;
+  /** 360° area scan progress / result. */
+  area_scan?: AreaScanStatus;
   mode: SystemMode;
   patrol_running: boolean;
   active_spot_id: string;

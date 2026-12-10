@@ -166,6 +166,50 @@ def _call_optional_kwargs(
     return fn(**kwargs)
 
 
+# ---------------------------------------------------------------------- #
+# Live-model choice (web UI)
+# ---------------------------------------------------------------------- #
+MODEL_LABELS: dict[str, tuple[str, str]] = {
+    "yolo_world_x_416": ("YOLO-World-X（开放词汇预训练，最强，较慢）", "YOLO-World-X (open-vocabulary, strongest, slow)"),
+    "open_vocab": ("YOLO-World-S（开放词汇预训练，快）", "YOLO-World-S (open-vocabulary, fast)"),
+    "monster_fireguard_g1_416": ("第 1 代（团队自训）", "Gen 1 (team-trained)"),
+    "monster_fireguard_g2_416": ("第 2 代（团队自训 + 公开数据）", "Gen 2 (team + public data)"),
+    "monster_fireguard_g3_416": ("第 3 代（X 蒸馏，团队训练）", "Gen 3 (distilled from X, team-trained)"),
+}
+
+
+def _model_dir(settings: Any) -> Path:
+    return Path(settings.resolved_ebike_model_path).resolve().parent
+
+
+def _chosen_model_file(settings: Any) -> Path:
+    return Path(settings.data_dir) / "active_model.txt"
+
+
+def _read_chosen_model(settings: Any) -> Path | None:
+    try:
+        name = _chosen_model_file(settings).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    path = _model_dir(settings) / Path(name).name
+    return path if name and path.is_file() else None
+
+
+def _list_live_models(settings: Any) -> list[dict[str, Any]]:
+    from backend.vision.yolo_detector import npu_model_key
+
+    out = []
+    for f in sorted(_model_dir(settings).glob("*.onnx")):
+        low = f.name.lower()
+        if low.startswith("people") or low.endswith("_pre.onnx"):
+            continue
+        key = npu_model_key(f.name)
+        zh, en = MODEL_LABELS.get(key, (f.stem, f.stem))
+        out.append({"file": f.name, "key": key, "label_zh": zh, "label_en": en,
+                    "size_mb": round(f.stat().st_size / 1e6, 1)})
+    return out
+
+
 def _build_engine(settings: Settings) -> Any:
     """Assemble hardware drivers, CV pipeline, storage, and PatrolEngine."""
     from backend.core.patrol_engine import PatrolEngine
@@ -198,10 +242,16 @@ def _build_engine(settings: Settings) -> Any:
         min_ebike_overlap=settings.min_ebike_overlap,
         enable_align=settings.enable_align,
     )
+    # A live model picked in the web UI (/api/models/select) wins over the CLI/env default.
+    ebike_model_path = settings.resolved_ebike_model_path
+    chosen = _read_chosen_model(settings)
+    if chosen is not None:
+        logger.info("Using the live model chosen in the web UI: %s", chosen)
+        ebike_model_path = str(chosen)
     detector = _call_optional_kwargs(
         create_detector,
         {
-            "ebike_model_path": settings.resolved_ebike_model_path,
+            "ebike_model_path": ebike_model_path,
             "people_model_path": settings.resolved_people_model_path,
             "camera": camera,
             "force_sim": settings.force_sim,
@@ -860,6 +910,73 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         hub.notify_change()
         return JSONResponse(content=_to_jsonable(res))
+
+    # ---- 360° area scan ------------------------------------------------- #
+    @fastapi_app.post("/api/scan/start", tags=["presets"])
+    async def start_scan(body: dict[str, Any] | None = Body(default=None)) -> JSONResponse:
+        """Sweep the gimbal 360° and add spots where flammables pile up (admin)."""
+        eng = _require_engine()
+        body = body or {}
+        try:
+            step = float(body.get("yaw_step_deg", 30.0))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="yaw_step_deg must be a number") from exc
+        try:
+            res = await asyncio.to_thread(eng.start_area_scan, step, (-12.0, 0.0, 12.0), bool(body.get("add_spots", True)))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        hub.notify_change()
+        return JSONResponse(content=_to_jsonable(res))
+
+    @fastapi_app.post("/api/scan/stop", tags=["presets"])
+    async def stop_scan() -> JSONResponse:
+        eng = _require_engine()
+        res = await asyncio.to_thread(eng.stop_area_scan)
+        hub.notify_change()
+        return JSONResponse(content=res)
+
+    # ---- live model choice -------------------------------------------- #
+    _model_swap_lock = threading.Lock()
+
+    @fastapi_app.get("/api/models", tags=["vision"])
+    async def list_models() -> JSONResponse:
+        eng = _require_engine()
+        active = os.path.basename(str(getattr(getattr(eng, "detector", None), "_ebike_model_path", "") or ""))
+        models = await asyncio.to_thread(_list_live_models, cfg)
+        return JSONResponse(content={"active": active, "models": models,
+                                     "npu_url": os.environ.get("SENTINEL_NPU_URL") or None})
+
+    @fastapi_app.post("/api/models/select", tags=["vision"])
+    async def select_model(body: dict[str, Any]) -> JSONResponse:
+        """Hot-swap the live detector (admin). The choice survives a restart."""
+        eng = _require_engine()
+        if getattr(getattr(eng, "camera", None), "is_simulated", False):
+            raise HTTPException(status_code=409, detail="Simulation mode uses the mock detector.")
+        name = Path(str(body.get("file", ""))).name
+        path = _model_dir(cfg) / name
+        if not name.lower().endswith(".onnx") or not path.is_file():
+            raise HTTPException(status_code=404, detail=f"Unknown model: {name}")
+
+        def _swap() -> Any:
+            from backend.vision.yolo_detector import create_detector
+
+            with _model_swap_lock:
+                det = create_detector(
+                    ebike_model_path=str(path),
+                    people_model_path=str(cfg.resolved_people_model_path),
+                    strict=True,
+                )
+                eng.detector = det
+                _chosen_model_file(cfg).write_text(name, encoding="utf-8")
+                return det
+
+        try:
+            det = await asyncio.to_thread(_swap)
+        except Exception as exc:  # noqa: BLE001 - report the load error to the UI
+            raise HTTPException(status_code=422, detail=f"Model failed to load: {exc}") from exc
+        logger.info("Live model switched to %s from the web UI", name)
+        hub.notify_change()
+        return JSONResponse(content={"ok": True, "active": name, "detector": _to_jsonable(det.status())})
 
     @fastapi_app.delete("/api/presets/{spot_id}", tags=["presets"])
     async def delete_preset(spot_id: str) -> JSONResponse:

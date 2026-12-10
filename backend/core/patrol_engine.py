@@ -102,6 +102,13 @@ VALID_DETECTION_CATEGORIES: frozenset[str] = frozenset(
 
 RUN_SPEED, RUN_ACC = 2400, 150
 PATROL_SPEED, PATROL_ACC = 1200, 100
+
+# 360° area scan: the gimbal visits a yaw x pitch grid, runs the detector at each
+# stop and turns the most flammable directions into new patrol spots.
+SCAN_TICKS_PER_DEG = 4096.0 / 360.0
+SCAN_MIN_FLAMMABLE_PCT = float(os.environ.get("SENTINEL_SCAN_MIN_FLAMMABLE_PCT", "8"))
+SCAN_MIN_SCORE = float(os.environ.get("SENTINEL_SCAN_MIN_SCORE", "1.5"))
+SCAN_SAME_PLACE_DEG = (25.0, 30.0)  # this close (yaw, pitch) = same place (camera sees ~40° vertically)
 JOG_SPEED, JOG_ACC = 500, 50
 
 _CACHED_HOST_PLATFORM: str | None = None
@@ -333,6 +340,22 @@ def _fallback_render_overlay(
     return out
 
 
+def _bbox_area_pct(b: Any) -> float:
+    x1, y1, x2, y2 = (float(v) for v in b)
+    return max(0.0, x2 - x1) * max(0.0, y2 - y1) * 100.0
+
+
+def _union_pct(boxes: list[Any], grid: int = 100) -> float:
+    """Share of the frame covered by the union of normalised boxes, in %."""
+    if not boxes:
+        return 0.0
+    cells = np.zeros((grid, grid), dtype=bool)
+    for x1, y1, x2, y2 in boxes:
+        cells[int(max(0.0, y1) * grid):int(np.ceil(min(1.0, y2) * grid)),
+              int(max(0.0, x1) * grid):int(np.ceil(min(1.0, x2) * grid))] = True
+    return float(cells.mean() * 100.0)
+
+
 class PatrolEngine:
     """Thread-safe V3 Flammable Corridor Patrol, Spot Recognition & Gimbal Engine."""
 
@@ -445,6 +468,9 @@ class PatrolEngine:
         self._motion_lock = threading.RLock()
         self._sim_capture_lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._scan_abort = threading.Event()
+        self._scan_thread: threading.Thread | None = None
+        self._scan_state: dict[str, Any] = {"running": False, "stops": [], "added": [], "message": None}
         self._analysis_wakeup = threading.Event()
         self._capture_thread: threading.Thread | None = None
         self._analysis_thread: threading.Thread | None = None
@@ -789,7 +815,6 @@ class PatrolEngine:
 
     def _live_detect_loop(self) -> None:
         """Run the patrol model on the newest frame, back to back, for the live overlay."""
-        detect = getattr(self.detector, "detect_fast", None) or self.detector.detect
         min_period = 1.0 / self.LIVE_DETECTION_MAX_HZ
         last_seq = -1
         while not self._stop_event.is_set():
@@ -804,6 +829,8 @@ class PatrolEngine:
             last_seq = seq
             try:
                 t0 = time.perf_counter()
+                det = self.detector  # re-read: the web UI can hot-swap the live model
+                detect = getattr(det, "detect_fast", None) or det.detect
                 dets = detect(frame, conf=conf)
                 infer_ms = (time.perf_counter() - t0) * 1000.0
             except Exception as exc:
@@ -1816,6 +1843,7 @@ class PatrolEngine:
                 "camera_exposure": (getattr(self.camera, "exposure", None).status() if getattr(self.camera, "exposure", None) is not None else None),
                 "latency_ms": round(max(0.0, float(self._latency_ms)), 2),
                 "live_detection": self._live_status_locked(),
+                "area_scan": self._scan_status_locked(),
                 "local_alert_active": bool(self._local_alert_active),
                 "sim_scenario": sim_scenario,
                 "gimbal": self._serialize_pose(pose),
@@ -2155,6 +2183,160 @@ class PatrolEngine:
             schedule = list(self._patrol_schedule)
         self._notify_listeners()
         return {"ok": True, "removed": removed, "patrol_schedule": schedule}
+
+    # ------------------------------------------------------------------ #
+    # 360° area scan -> auto-added patrol spots
+    # ------------------------------------------------------------------ #
+    def _scan_status_locked(self) -> dict[str, Any]:
+        st = self._scan_state
+        return {
+            "running": bool(st.get("running")),
+            "done": int(st.get("done", 0)),
+            "total": int(st.get("total", 0)),
+            "stops": list(st.get("stops", [])),
+            "added": list(st.get("added", [])),
+            "skipped_full": int(st.get("skipped_full", 0)),
+            "message": st.get("message"),
+            "finished_at": st.get("finished_at"),
+        }
+
+    def start_area_scan(self, yaw_step_deg: float = 30.0, pitch_offsets_deg: tuple[float, ...] = (-12.0, 0.0, 12.0),
+                        add_spots: bool = True) -> dict[str, Any]:
+        """Sweep the gimbal over its whole range and add spots where flammables pile up."""
+        if self._scan_thread is not None and self._scan_thread.is_alive():
+            raise RuntimeError("A scan is already running.")
+        if not self._is_torque_enabled():
+            raise RuntimeError("Gimbal torque is off (freewheel): enable torque before scanning.")
+        if self.detector is None:
+            raise RuntimeError("No detector loaded.")
+        y_lo, y_hi = getattr(self.gimbal, "yaw_limits", (0, 4095))
+        p_lo, p_hi = getattr(self.gimbal, "pitch_limits", (0, 4095))
+        step = max(10.0, float(yaw_step_deg)) * SCAN_TICKS_PER_DEG
+        full_turn = (y_hi - y_lo) >= 4096 - step
+        yaws, y = [], float(y_lo)
+        while y <= y_hi + 0.5 and len(yaws) < 64:
+            yaws.append(int(round(y)))
+            y += step
+        if full_turn and len(yaws) > 1 and (yaws[-1] - yaws[0]) >= 4096 - step / 2:
+            yaws.pop()  # 0° and 360° are the same direction
+        presets = self.storage.list_presets()
+        centre = int(np.median([pp.pitch for pp in presets])) if presets else 2048
+        pitches = sorted({int(min(p_hi, max(p_lo, centre + d * SCAN_TICKS_PER_DEG))) for d in pitch_offsets_deg})
+        grid = [(yy, pp) for i, yy in enumerate(yaws) for pp in (pitches if i % 2 == 0 else pitches[::-1])]
+        with self._lock:
+            self._patrol_running = False
+            self._sweeping = False
+            self._sweep_plan = None
+            self._scan_state = {"running": True, "done": 0, "total": len(grid), "stops": [], "added": [],
+                                "skipped_full": 0, "message": None, "finished_at": None}
+        self._scan_abort.clear()
+        self._scan_thread = threading.Thread(target=self._area_scan_worker, args=(grid, bool(add_spots)),
+                                             name="sentinel-area-scan", daemon=True)
+        self._scan_thread.start()
+        self._notify_listeners()
+        return {"ok": True, "total": len(grid), "yaw_stops": len(yaws), "pitch_rows": len(pitches)}
+
+    def stop_area_scan(self) -> dict[str, Any]:
+        self._scan_abort.set()
+        return {"ok": True}
+
+    def _wait_gimbal_settled(self, timeout: float = 5.0) -> Any:
+        deadline = time.monotonic() + timeout
+        pose = self.gimbal.get_pose()
+        while time.monotonic() < deadline and not self._scan_abort.is_set():
+            pose = self.gimbal.get_pose(force=True) if "force" in self.gimbal.get_pose.__code__.co_varnames else self.gimbal.get_pose()
+            if not pose.moving:
+                break
+            time.sleep(0.1)
+        return pose
+
+    def _area_scan_worker(self, grid: list[tuple[int, int]], add_spots: bool) -> None:
+        stops: list[dict[str, Any]] = []
+        message = None
+        try:
+            for yaw, pitch in grid:
+                if self._scan_abort.is_set() or self._stop_event.is_set():
+                    message = "stopped"
+                    break
+                with self._motion_lock:
+                    pose = self.gimbal.move_to(yaw=yaw, pitch=pitch, speed=PATROL_SPEED, acc=PATROL_ACC)
+                self._note_pose(pose)
+                self._sync_camera_pose(yaw, pitch)
+                pose = self._wait_gimbal_settled()
+                time.sleep(max(0.4, float(getattr(self, "_settle_sec", 0.6))))  # let the auto-exposure catch up
+                ok, frame = self._read_camera_frame()
+                if not ok or frame is None:
+                    with self._lock:
+                        frame = self._latest_frame.copy() if self._latest_frame is not None else None
+                if frame is None:
+                    continue
+                dets = [d for d in self.detector.detect(frame, conf=self._ebike_conf) if d.category in ("flammable", "non_flammable")]
+                flam = [d.bbox for d in dets if d.category == "flammable"]
+                non = [d.bbox for d in dets if d.category == "non_flammable"]
+                flam_pct = _union_pct(flam)
+                non_pct = _union_pct(non)
+                score = sum((2.0 if d.category == "flammable" else 0.2) * _bbox_area_pct(d.bbox) / 10.0 for d in dets)
+                stop = {"yaw": int(yaw), "pitch": int(pitch),
+                        "yaw_deg": round((yaw - 2048) / SCAN_TICKS_PER_DEG, 1),
+                        "pitch_deg": round((pitch - 2048) / SCAN_TICKS_PER_DEG, 1),
+                        "flammable": len(flam), "non_flammable": len(non),
+                        "flammable_pct": round(flam_pct, 1), "non_flammable_pct": round(non_pct, 1),
+                        "score": round(score, 2)}
+                stops.append(stop)
+                with self._lock:
+                    self._scan_state["stops"] = list(stops)
+                    self._scan_state["done"] = len(stops)
+                    self._updated_at = _utc_now_iso()
+                self._notify_listeners()
+            added, skipped_full = (self._add_scan_hotspots(stops) if add_spots and message != "stopped" else ([], 0))
+            with self._lock:
+                self._scan_state.update({"added": added, "skipped_full": skipped_full})
+        except Exception as exc:  # noqa: BLE001 - report, never kill the engine
+            logger.exception("Area scan failed")
+            message = f"error: {exc}"
+        finally:
+            # Go back to the active spot; patrol stays paused until the operator restarts it.
+            try:
+                preset = self.storage.get_preset(self._active_spot_id)
+                if preset is not None:
+                    with self._motion_lock:
+                        pose = self.gimbal.move_to(yaw=preset.yaw, pitch=preset.pitch, speed=PATROL_SPEED, acc=PATROL_ACC)
+                    self._note_pose(pose)
+                    self._sync_camera_pose(preset.yaw, preset.pitch)
+            except Exception:  # noqa: BLE001
+                logger.exception("Could not return the gimbal after the scan")
+            with self._lock:
+                self._scan_state.update({"running": False, "message": message, "finished_at": _utc_now_iso()})
+                self._settle_until = time.monotonic() + self._settle_sec
+                self._updated_at = _utc_now_iso()
+            self._notify_listeners()
+
+    def _add_scan_hotspots(self, stops: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        from backend.core.storage import MAX_PRESETS
+
+        hot = [s for s in stops if s["flammable_pct"] >= SCAN_MIN_FLAMMABLE_PCT or s["score"] >= SCAN_MIN_SCORE]
+        mid = float(np.median([s["pitch"] for s in stops])) if stops else 2048.0
+        # Highest score first; on a tie prefer the middle pitch row (the pile is centred there).
+        hot.sort(key=lambda s: (-s["score"], abs(s["pitch"] - mid)))
+        taken = [(pp.yaw, pp.pitch) for pp in self.storage.list_presets()]
+        dy, dp = (SCAN_SAME_PLACE_DEG[0] * SCAN_TICKS_PER_DEG, SCAN_SAME_PLACE_DEG[1] * SCAN_TICKS_PER_DEG)
+        added: list[dict[str, Any]] = []
+        skipped_full = 0
+        for s in hot:
+            if any(abs(s["yaw"] - y) < dy and abs(s["pitch"] - p) < dp for y, p in taken):
+                continue
+            if len(taken) >= MAX_PRESETS:
+                skipped_full += 1
+                continue
+            name = f"扫描热点 {s['yaw_deg']:+.0f}° / Scan hotspot {s['yaw_deg']:+.0f}°"
+            created = self.storage.add_preset(name, 2.0, int(s["yaw"]), int(s["pitch"]))
+            taken.append((created.yaw, created.pitch))
+            added.append({"id": created.id, "name": created.name, **{k: s[k] for k in ("yaw_deg", "pitch_deg", "score", "flammable_pct")}})
+        if added:
+            with self._lock:
+                self._refresh_storage_caches_locked()
+                self._rebuild_patrol_schedule_locked(reset_cursor=True)
+        return added, skipped_full
 
     def update_preset_zone(self, spot_id: str, zone: list[float] | tuple[float, ...]) -> dict[str, Any]:
         updated = self.storage.update_preset_zone(spot_id, zone)

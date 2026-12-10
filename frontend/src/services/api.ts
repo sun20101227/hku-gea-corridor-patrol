@@ -406,6 +406,33 @@ export function postAddPreset(name: string, locationCoeff: number): Promise<{ ok
   return requestJson('/api/presets', { method: 'POST', body: { name, location_coeff: locationCoeff } });
 }
 
+export interface LiveModelInfo {
+  file: string;
+  key: string;
+  label_zh: string;
+  label_en: string;
+  size_mb: number;
+}
+
+/** Detection models on the device; `active` is the live one. */
+export function getModels(): Promise<{ active: string; models: LiveModelInfo[]; npu_url: string | null }> {
+  return requestJson('/api/models');
+}
+
+/** Hot-swap the live detection model (admin). Loading a big model takes a while. */
+export function postSelectModel(file: string): Promise<{ ok: boolean; active: string }> {
+  return requestJson('/api/models/select', { method: 'POST', body: { file }, timeoutMs: 90_000 });
+}
+
+/** 360° scan: sweep the gimbal and auto-add spots where flammables pile up (admin). */
+export function postStartScan(yawStepDeg = 30): Promise<{ ok: boolean; total: number }> {
+  return requestJson('/api/scan/start', { method: 'POST', body: { yaw_step_deg: yawStepDeg, add_spots: true } });
+}
+
+export function postStopScan(): Promise<{ ok: boolean }> {
+  return requestJson('/api/scan/stop', { method: 'POST' });
+}
+
 /** Remove a patrol spot (at least one stays). */
 export function deletePreset(spotId: string): Promise<{ ok: boolean }> {
   return requestJson(`/api/presets/${encodeURIComponent(spotId)}`, { method: 'DELETE' });
@@ -827,6 +854,10 @@ export const sentinelApi = {
   postSavePresetPose,
   postAddPreset,
   deletePreset,
+  getModels,
+  postSelectModel,
+  postStartScan,
+  postStopScan,
   postUpdateZone,
   postCaptureReference,
   postGimbalMove,

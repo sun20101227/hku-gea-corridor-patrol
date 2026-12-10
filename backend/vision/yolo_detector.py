@@ -265,6 +265,18 @@ class _OrtYoloModel:
         return detections
 
 
+def npu_model_key(name: str) -> str:
+    """'yolo_world_x_416_fp16.rknn' and 'yolo_world_x_416.onnx' -> 'yolo_world_x_416'."""
+    stem = Path(str(name)).name
+    for suffix in (".onnx", ".rknn"):
+        if stem.lower().endswith(suffix):
+            stem = stem[: -len(suffix)]
+    for tag in ("_int8", "_fp16", "_fp32"):
+        if stem.lower().endswith(tag):
+            stem = stem[: -len(tag)]
+    return stem
+
+
 class _RemoteNpuModel:
     """Offload the main model to an NPU co-processor (Orange Pi 5 Plus, RK3588).
 
@@ -276,8 +288,10 @@ class _RemoteNpuModel:
     frame is run locally and the remote side is skipped for ``backoff`` seconds.
     """
 
-    def __init__(self, url: str, local: "_OrtYoloModel", timeout: float = 3.0, backoff: float = 10.0) -> None:
+    def __init__(self, url: str, local: "_OrtYoloModel", timeout: float = 3.0, backoff: float = 10.0,
+                 model_name: str = "") -> None:
         self.url = url.rstrip("/")
+        self.model_key = npu_model_key(model_name)
         self.local = local
         self.names = local.names
         self.imgsz = local.imgsz
@@ -323,7 +337,7 @@ class _RemoteNpuModel:
             raise RuntimeError("JPEG encode failed")
         query = f"?conf={conf:.4f}&iou={iou:.3f}" + (f"&classes={','.join(map(str, classes))}" if classes else "")
         req = urllib.request.Request(self.url + "/detect" + query, data=enc.tobytes(),
-                                     headers={"Content-Type": "image/jpeg"}, method="POST")
+                                     headers={"Content-Type": "image/jpeg", "X-Model": self.model_key}, method="POST")
         t0 = time.perf_counter()
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310 - operator-configured URL
             payload = json.loads(resp.read().decode("utf-8"))
@@ -421,7 +435,8 @@ class UltralyticsYoloDetector(BaseYoloDetector):
                 npu_url = os.environ.get("SENTINEL_NPU_URL", "").strip()
                 if npu_url:
                     self._ort_model = _RemoteNpuModel(
-                        npu_url, self._ort_model, timeout=float(os.environ.get("SENTINEL_NPU_TIMEOUT", "3")))
+                        npu_url, self._ort_model, timeout=float(os.environ.get("SENTINEL_NPU_TIMEOUT", "3")),
+                        model_name=ebike_file.name)
                     logger.info("Main model offloaded to NPU co-processor %s (CPU fallback: %s).", npu_url, ebike_file)
             except Exception as exc:
                 logger.warning("onnxruntime fast path unavailable (%s); using Ultralytics.", exc)
