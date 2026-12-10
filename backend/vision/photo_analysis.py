@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 
 from .baseline_diff import AnalysisResult, Detection, QualityReport
-from .taxonomy import item_zh
+from .taxonomy import item_en, item_zh
 from .hazard_scoring import (
     FLAMMABLE_COEFF,
     compute_hazard_score,
@@ -154,7 +154,7 @@ def analyze_photo(
         items.append(
             {
                 "label": det.label,
-                "item": det.item,
+                "item": item_en(det.item) if det.item else "",
                 "item_zh": item_zh(det.item) if det.item else "",
                 "category": det.category,
                 "confidence": round(float(det.confidence), 4),

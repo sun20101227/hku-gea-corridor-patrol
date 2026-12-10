@@ -33,6 +33,10 @@ import cv2
 import numpy as np
 
 from .enhance import enhance_for_detection
+from concurrent.futures import ThreadPoolExecutor
+
+# Runs the fusion pile model next to the item model (one job per in-flight frame).
+_FUSE_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="sentinel-fuse")
 
 from .baseline_diff import AnalysisResult, Detection, bbox_to_pixels, normalize_bbox
 from .taxonomy import classify_label, item_name, missing_patrol_classes, unmapped_model_classes
@@ -488,6 +492,23 @@ class UltralyticsYoloDetector(BaseYoloDetector):
         self._ebike_model_path = str(ebike_file) if ebike_file is not None else None
         self._people_model_path = str(people_file) if people_file is not None else None
 
+        # Fusion (backend/vision/fusion.py): the team's clutter-pile model finds whole
+        # piles, the open-vocabulary main model says what they are made of. Only for
+        # an open-vocabulary main model ("flammable|foam box" class names).
+        self._fuse_model: _OrtYoloModel | None = None
+        self._fuse_model_path: str | None = None
+        fuse_env = os.environ.get("SENTINEL_FUSE_MODEL", "").strip()
+        main_open_vocab = any("|" in str(v) for v in (main_names.values() if isinstance(main_names, dict) else (main_names or [])))
+        if fuse_env and main_open_vocab:
+            fuse_file = _resolve_existing_weight(fuse_env)
+            if fuse_file is not None and fuse_file.suffix.lower() == ".onnx" and fuse_file != ebike_file:
+                try:
+                    self._fuse_model = _OrtYoloModel(fuse_file)
+                    self._fuse_model_path = str(fuse_file)
+                    logger.info("Fusion: pile model %s + item model %s.", fuse_file, ebike_file)
+                except Exception as exc:
+                    logger.warning("Fusion pile model %s unusable: %s", fuse_file, exc)
+
         if self._ort_model is not None:
             names: Any = self._ort_model.names
         else:
@@ -539,6 +560,7 @@ class UltralyticsYoloDetector(BaseYoloDetector):
             "model_path": self._ebike_model_path,
             "main_model_loaded": self._has_main_model,
             "people_model_path": self._people_model_path,
+            "fuse_model_path": self._fuse_model_path,
             "people_masking": self._has_people_model or self._main_has_person,
             "class_names": list(self.class_names),
             "imgsz": self.imgsz,
@@ -633,6 +655,23 @@ class UltralyticsYoloDetector(BaseYoloDetector):
         # Dim / yellow-lit corridors: correct the detector input only (same size,
         # so the boxes map 1:1 back onto the real frame).
         frame_bgr = enhance_for_detection(frame_bgr)
+        fuse = self._fuse_model
+        if fuse is not None:
+            from .fusion import fuse_piles_and_items
+
+            # Pile model on the Pi CPU while the item model runs (often on the NPU).
+            pile_job = _FUSE_POOL.submit(fuse.detect, frame_bgr, conf)
+            items = self._detect_main_raw(frame_bgr, conf, predict_kwargs)
+            try:
+                piles = pile_job.result(timeout=10)
+            except Exception as exc:
+                logger.warning("Fusion pile model failed: %s", exc)
+                return items
+            return fuse_piles_and_items(items, piles)
+        return self._detect_main_raw(frame_bgr, conf, predict_kwargs)
+
+    def _detect_main_raw(self, frame_bgr: np.ndarray, conf: float, predict_kwargs: dict[str, Any]) -> list[Detection]:
+        h, w = frame_bgr.shape[:2]
         remote = self._ort_model
         if isinstance(remote, _RemoteNpuModel):
             # HTTP to the NPU: no shared state, so several frames may be in flight

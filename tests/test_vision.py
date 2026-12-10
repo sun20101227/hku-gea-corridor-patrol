@@ -1176,3 +1176,55 @@ class TestExposureAssist(unittest.TestCase):
         ea.update(cap, bright, 10.0)
         self.assertEqual(ea.step, 2)
         self.assertEqual(ea.status()["gain"], ExposureAssist.STEPS[2][0])
+
+
+class TestPileItemFusion(unittest.TestCase):
+    """Team pile model + open-vocabulary item model (backend/vision/fusion.py)."""
+
+    @staticmethod
+    def _d(cat, box, conf=0.6, item=""):
+        from backend.vision.baseline_diff import Detection
+
+        return Detection(label=cat, confidence=conf, bbox=box, category=cat, item=item)
+
+    def test_pile_takes_material_from_items_inside(self):
+        from backend.vision.fusion import fuse_piles_and_items
+
+        pile = self._d("unknown", (0.0, 0.2, 0.4, 1.0), 0.92)
+        foam = self._d("flammable", (0.05, 0.8, 0.3, 0.92), 0.46, "foam box")
+        plant = self._d("non_flammable", (0.18, 0.23, 0.32, 0.38), 0.46, "potted plant")
+        outside = self._d("non_flammable", (0.7, 0.2, 0.8, 0.3), 0.5, "bicycle")
+        out = fuse_piles_and_items([foam, plant, outside], [pile])
+        self.assertEqual(len(out), 2)  # the pile (absorbing 2 items) + the bicycle
+        fused = out[0]
+        self.assertEqual(fused.category, "flammable")
+        self.assertEqual(fused.bbox, pile.bbox)
+        self.assertTrue(fused.item.startswith("pile:foam box"))
+        self.assertEqual(out[1].item, "bicycle")
+
+    def test_pile_without_items_needs_a_human(self):
+        from backend.vision.fusion import fuse_piles_and_items
+        from backend.vision.taxonomy import item_zh
+
+        out = fuse_piles_and_items([], [self._d("unknown", (0.1, 0.1, 0.5, 0.5), 0.9)])
+        self.assertEqual(out[0].category, "unknown")
+        self.assertEqual(item_zh(out[0].item), "杂物堆（认不出材质）")
+
+    def test_no_piles_keeps_items_untouched(self):
+        from backend.vision.fusion import fuse_piles_and_items
+
+        items = [self._d("flammable", (0.1, 0.1, 0.2, 0.2))]
+        self.assertEqual(fuse_piles_and_items(items, []), items)
+
+
+class TestPileFusionConservative(unittest.TestCase):
+    def test_cardboard_on_a_metal_shelf_is_flammable(self):
+        from backend.vision.baseline_diff import Detection
+        from backend.vision.fusion import fuse_piles_and_items
+
+        pile = Detection(label="c", confidence=0.9, bbox=(0.0, 0.0, 1.0, 1.0), category="unknown")
+        shelf = Detection(label="n", confidence=0.8, bbox=(0.0, 0.0, 0.9, 0.9), category="non_flammable", item="metal shelf")
+        box = Detection(label="f", confidence=0.3, bbox=(0.1, 0.1, 0.2, 0.2), category="flammable", item="cardboard box")
+        out = fuse_piles_and_items([shelf, box], [pile])
+        self.assertEqual(out[0].category, "flammable")
+        self.assertTrue(out[0].item.startswith("pile:cardboard box"))

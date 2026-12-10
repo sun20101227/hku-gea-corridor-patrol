@@ -102,9 +102,9 @@ class Detection:
             "in_zone": bool(self.in_zone),
         }
         if self.item:
-            from .taxonomy import item_zh
+            from .taxonomy import item_en, item_zh
 
-            out["item"] = self.item
+            out["item"] = item_en(self.item)
             out["item_zh"] = item_zh(self.item)
         return out
 

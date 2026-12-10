@@ -2395,9 +2395,9 @@ class PatrolEngine:
                         + (" top" if cy < 0.33 else " bottom" if cy > 0.67 else "") + " of the frame",
         }
         if meta.get("item"):
-            from backend.vision.taxonomy import item_zh
+            from backend.vision.taxonomy import item_en, item_zh
 
-            item["item"] = meta["item"]
+            item["item"] = item_en(meta["item"])
             item["item_zh"] = item_zh(meta["item"])
         item["last_seen"] = meta.get("last_seen")
         item["seen_ago_sec"] = round(age, 1)

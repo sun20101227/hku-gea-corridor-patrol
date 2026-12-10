@@ -121,7 +121,19 @@ def item_name(raw_label: object) -> str:
 
 
 def item_zh(item: str) -> str:
+    if item.startswith("pile:"):
+        names = [n for n in item[5:].split(",") if n]
+        if not names:
+            return "杂物堆（认不出材质）"
+        return "杂物堆：" + "、".join(ITEM_ZH.get(n, n) for n in names)
     return ITEM_ZH.get(item, item)
+
+
+def item_en(item: str) -> str:
+    if item.startswith("pile:"):
+        names = [n for n in item[5:].split(",") if n]
+        return "pile: " + ", ".join(names) if names else "pile (material unknown)"
+    return item
 
 
 def classify_label(raw_label: object) -> tuple[str, str]:
