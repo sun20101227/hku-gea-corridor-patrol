@@ -373,6 +373,11 @@ class PatrolEngine:
         self._target_fps = _clamp_float(float(target_fps), 5.0, 60.0)
         self._last_camera_seq: int | None = None
         self._last_camera_seq_at: float = 0.0
+        # Latest gimbal pose, refreshed by a background thread: one STS3215 pose read
+        # takes ~62 ms on the Pi 5 kit (4 serial transactions), which blocked the
+        # capture loop and dropped camera frames when polled inline.
+        self._cached_pose: ServoPose | None = None
+        self._pose_thread: threading.Thread | None = None
         self._jpeg_quality = max(40, min(98, int(jpeg_quality)))
 
         # Concurrency primitives (strict lock order: _inspection_lock -> _motion_lock -> _lock)
@@ -528,6 +533,11 @@ class PatrolEngine:
         self._analysis_thread = threading.Thread(
             target=self._analysis_loop, name="sentinel-analysis-loop", daemon=True
         )
+        self._cached_pose = self.gimbal.get_pose()
+        self._pose_thread = threading.Thread(
+            target=self._pose_poll_loop, name="sentinel-pose-poll", daemon=True
+        )
+        self._pose_thread.start()
         self._capture_thread.start()
         self._analysis_thread.start()
         self._analysis_wakeup.set()
@@ -541,11 +551,12 @@ class PatrolEngine:
             self._started = False
         self._stop_event.set()
         self._analysis_wakeup.set()
-        for thread in (self._capture_thread, self._analysis_thread):
+        for thread in (self._capture_thread, self._analysis_thread, self._pose_thread):
             if thread is not None and thread.is_alive():
                 thread.join(timeout=2.5)
         self._capture_thread = None
         self._analysis_thread = None
+        self._pose_thread = None
         for closer in (self.camera.stop, self.gimbal.close, self.storage.close):
             try:
                 closer()
@@ -771,13 +782,27 @@ class PatrolEngine:
         self._notify_listeners()
         return True
 
+    def _pose_poll_loop(self) -> None:
+        """Keep ``_cached_pose`` fresh off the capture thread (serial reads are slow)."""
+        while not self._stop_event.is_set():
+            try:
+                self._cached_pose = self.gimbal.get_pose()
+            except Exception as exc:  # pragma: no cover - driver already logs
+                logger.debug("Pose poll failed: %s", exc)
+            self._stop_event.wait(timeout=0.03)
+
+    def _fast_pose(self) -> ServoPose:
+        """Non-blocking pose for the capture path; falls back to a direct read before start()."""
+        pose = self._cached_pose
+        return pose if pose is not None else self.gimbal.get_pose()
+
     def _capture_loop(self) -> None:
         frame_period = 1.0 / self._target_fps
         while not self._stop_event.is_set():
             tick_start = time.monotonic()
             if self.camera.is_simulated:
                 self._kick_hotplug_probe(tick_start)
-            pose = self.gimbal.get_pose()
+            pose = self._fast_pose()
             self._sync_camera_pose(pose.yaw, pose.pitch)
 
             # Real USB cameras expose frame_seq: skip ticks with no new sensor frame,
@@ -839,7 +864,7 @@ class PatrolEngine:
         with self._lock:
             if not self._torque_enabled:
                 return False
-        return bool(self.gimbal.get_pose().torque_enabled)
+        return bool(self._fast_pose().torque_enabled)
 
     def _maybe_advance_patrol(self, now: float) -> None:
         with self._motion_lock:
@@ -885,6 +910,7 @@ class PatrolEngine:
             pose = self.gimbal.move_to(
                 yaw=next_preset.yaw, pitch=next_preset.pitch, speed=PATROL_SPEED, acc=PATROL_ACC
             )
+            self._cached_pose = pose  # reflect "moving" immediately, before the next poll
             self._sync_camera_pose(pose.yaw, pose.pitch)
             self._notify_listeners()
 
@@ -899,7 +925,7 @@ class PatrolEngine:
             if now < self._settle_until:
                 return
             due = (now - self._last_inspection_at) >= self._check_interval_sec
-        if due and not self.gimbal.get_pose().moving:
+        if due and not self._fast_pose().moving:
             self._analysis_wakeup.set()
 
     def _analysis_loop(self) -> None:
@@ -1942,6 +1968,7 @@ class PatrolEngine:
             with self._lock:
                 self._patrol_running = False
             pose = fn()
+        self._cached_pose = pose
         self._sync_camera_pose(pose.yaw, pose.pitch)
         now = time.monotonic()
         with self._lock:
