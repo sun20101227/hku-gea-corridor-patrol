@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 import platform
 import threading
 import time
@@ -782,7 +783,9 @@ class PatrolEngine:
     # Live overlay boxes older than this are not drawn (camera stalled / model slow).
     LIVE_DETECTION_MAX_AGE_SEC = 1.0
     # Cap so the live loop leaves CPU for the camera, MJPEG encoding and the Pi's browser.
-    LIVE_DETECTION_MAX_HZ = 12.0
+    # 6 Hz is smooth with the box tracker and keeps the Pi 5 well below thermal throttling
+    # (at ~10 Hz two ONNX threads used ~1.7 cores and the SoC sat at ~74 C).
+    LIVE_DETECTION_MAX_HZ = float(os.environ.get("SENTINEL_LIVE_DETECT_HZ", "6") or 6)
 
     def _live_detect_loop(self) -> None:
         """Run the patrol model on the newest frame, back to back, for the live overlay."""

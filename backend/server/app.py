@@ -11,6 +11,7 @@ Provides:
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from dataclasses import asdict, is_dataclass
 import inspect
@@ -276,12 +277,33 @@ def _build_engine(settings: Settings) -> Any:
 # ---------------------------------------------------------------------------
 
 
+class _ClientSlot:
+    """Latest-only mailbox for one telemetry client.
+
+    A slow link (phone hotspot hiccup) must never get a client silently dropped
+    or a send cancelled half-way (that corrupts the socket). The hub only drops
+    the newest snapshot into the slot; the client's own sender task sends it when
+    the previous send has finished, skipping snapshots it was too slow for.
+    """
+
+    __slots__ = ("payload", "pong", "event")
+
+    def __init__(self) -> None:
+        self.payload: str | None = None
+        self.pong = False
+        self.event = asyncio.Event()
+
+
 class TelemetryHub:
     """Manages `/ws/telemetry` connections and pushes snapshots at ~5 Hz + on change."""
 
+    # A send that has not finished after this long means the TCP link is dead:
+    # close the socket so the browser reconnects instead of waiting forever.
+    DEAD_SEND_SEC = 20.0
+
     def __init__(self, get_engine: Callable[[], Any | None]) -> None:
         self._get_engine = get_engine
-        self._clients: set[WebSocket] = set()
+        self._clients: dict[WebSocket, _ClientSlot] = {}
         self._change_event: asyncio.Event | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task[None] | None = None
@@ -314,11 +336,18 @@ class TelemetryHub:
             except Exception:
                 pass
 
-    def register(self, ws: WebSocket) -> None:
-        self._clients.add(ws)
+    def register(self, ws: WebSocket) -> _ClientSlot:
+        slot = _ClientSlot()
+        self._clients[ws] = slot
+        return slot
 
     def unregister(self, ws: WebSocket) -> None:
-        self._clients.discard(ws)
+        slot = self._clients.pop(ws, None)
+        if slot is not None:
+            slot.event.set()  # wake its sender so it exits
+
+    def is_registered(self, ws: WebSocket) -> bool:
+        return ws in self._clients
 
     def notify_from_any_thread(self, *_args: Any, **_kwargs: Any) -> None:
         """Thread-safe trigger suitable for `PatrolEngine.register_listener(cb)`."""
@@ -336,28 +365,51 @@ class TelemetryHub:
         if self._change_event is not None:
             self._change_event.set()
 
+    @staticmethod
+    def encode(snapshot: Any) -> str:
+        return json.dumps(_to_jsonable(snapshot), separators=(",", ":"), ensure_ascii=False)
+
     async def broadcast_once(self) -> None:
         if not self._clients:
             return
         engine = self._get_engine()
         if engine is None:
             return
-
         try:
             snapshot = await asyncio.to_thread(engine.get_snapshot_state)
-            payload = _to_jsonable(snapshot)
+            text = self.encode(snapshot)
         except Exception as exc:
             logger.debug("Telemetry snapshot failed: %s", exc)
             return
+        for slot in list(self._clients.values()):
+            slot.payload = text  # older unsent snapshot is simply replaced
+            slot.event.set()
 
-        stale: list[WebSocket] = []
-        for ws in list(self._clients):
-            try:
-                await asyncio.wait_for(ws.send_json(payload), timeout=1.5)
-            except Exception:
-                stale.append(ws)
-        for ws in stale:
-            self._clients.discard(ws)
+    async def run_sender(self, ws: WebSocket, slot: _ClientSlot) -> None:
+        """Send this client's newest snapshot (and pongs) one at a time."""
+        while self.is_registered(ws):
+            await slot.event.wait()
+            slot.event.clear()
+            if not self.is_registered(ws):
+                return
+            outgoing: list[str] = []
+            if slot.pong:
+                slot.pong = False
+                outgoing.append("pong")
+            if slot.payload is not None:
+                outgoing.append(slot.payload)
+                slot.payload = None
+            for text in outgoing:
+                try:
+                    await asyncio.wait_for(ws.send_text(text), timeout=self.DEAD_SEND_SEC)
+                except Exception as exc:
+                    logger.info("Telemetry client dropped (%s); closing so it reconnects.", type(exc).__name__)
+                    self.unregister(ws)
+                    try:
+                        await ws.close(code=1011)
+                    except Exception:
+                        pass
+                    return
 
     async def _broadcast_loop(self) -> None:
         assert self._change_event is not None
@@ -377,7 +429,6 @@ class TelemetryHub:
                 break
 
             self._change_event.clear()
-
             now = loop.time()
             elapsed = now - self._last_push_time
             if elapsed < _WS_MIN_PUSH_INTERVAL_SEC:
@@ -1283,19 +1334,24 @@ def create_app(
     @fastapi_app.websocket("/ws/telemetry")
     async def ws_telemetry(websocket: WebSocket) -> None:
         await websocket.accept()
-        hub.register(websocket)
+        slot = hub.register(websocket)
+        eng = _get_engine()
+        if eng is not None:
+            try:
+                slot.payload = hub.encode(await asyncio.to_thread(eng.get_snapshot_state))
+                slot.event.set()
+            except Exception as exc:
+                logger.debug("Initial telemetry snapshot failed: %s", exc)
+        sender = asyncio.create_task(hub.run_sender(websocket, slot), name="ws-telemetry-sender")
         try:
-            eng = _get_engine()
-            if eng is not None:
-                initial = await asyncio.to_thread(eng.get_snapshot_state)
-                await websocket.send_json(_to_jsonable(initial))
-
-            # Keep socket alive and detect clean/abrupt disconnects immediately.
-            while True:
-                message = await websocket.receive_text()
-                if message.strip().lower() == "ping":
-                    await websocket.send_text("pong")
-                elif message.strip().lower() == "refresh":
+            # All sends go through the sender task (one writer per socket); this
+            # loop only reads, so a disconnect is noticed immediately.
+            while hub.is_registered(websocket):
+                message = (await websocket.receive_text()).strip().lower()
+                if message == "ping":
+                    slot.pong = True
+                    slot.event.set()
+                elif message == "refresh":
                     hub.notify_change()
         except WebSocketDisconnect:
             pass
@@ -1305,6 +1361,11 @@ def create_app(
             logger.debug("WebSocket telemetry client closed: %s", exc)
         finally:
             hub.unregister(websocket)
+            sender.cancel()
+            try:
+                await sender
+            except (asyncio.CancelledError, Exception):
+                pass
 
     # -----------------------------------------------------------------------
     # Single-Command Production SPA Mount (`frontend/dist`)
