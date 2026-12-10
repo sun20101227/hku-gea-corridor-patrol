@@ -182,6 +182,79 @@ class BaseCamera(ABC):
 
 
 # =============================================================================
+# Closed-loop low-light assist (gain / backlight compensation / brightness)
+# =============================================================================
+
+
+class ExposureAssist:
+    """Brighten a dim scene through the UVC controls instead of longer exposure.
+
+    Every ``period`` seconds the mean luma of the latest frame is measured; below
+    ``low`` the next brighter step is applied, above ``high`` the previous one.
+    Steps raise sensor gain, backlight compensation and brightness together;
+    exposure stays automatic, so the frame rate does not drop and motion does
+    not smear. Disable with ``SENTINEL_EXPOSURE_ASSIST=0``.
+    """
+
+    # (gain, backlight_compensation, brightness) - SIGMA-W420 ranges:
+    # gain 0..255, backlight 1..5, brightness 0..255 (default 0 / 1 / 128).
+    STEPS: tuple[tuple[int, int, int], ...] = (
+        (0, 1, 128),
+        (32, 2, 138),
+        (64, 3, 148),
+        (104, 4, 158),
+        (150, 5, 168),
+        (200, 5, 178),
+    )
+
+    def __init__(self, low: float = 90.0, high: float = 165.0, period: float = 1.5) -> None:
+        self.enabled = os.environ.get("SENTINEL_EXPOSURE_ASSIST", "1").strip().lower() not in ("0", "false", "no", "off")
+        self.low, self.high, self.period = float(low), float(high), float(period)
+        self.step = 0
+        self.luma = 0.0
+        self._last = 0.0
+        self._applied: int | None = None
+
+    def reset(self, cap: Any) -> None:
+        """New capture handle: start from the camera defaults."""
+        self.step, self._applied, self._last = 0, None, 0.0
+        if self.enabled:
+            self._apply(cap)
+
+    def update(self, cap: Any, frame: np.ndarray, now: float) -> None:
+        if not self.enabled or cv2 is None or now - self._last < self.period:
+            return
+        self._last = now
+        small = cv2.resize(frame, (64, 48), interpolation=cv2.INTER_AREA)
+        self.luma = float(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).mean())
+        if self.luma < self.low and self.step < len(self.STEPS) - 1:
+            self.step += 1
+        elif self.luma > self.high and self.step > 0:
+            self.step -= 1
+        self._apply(cap)
+
+    def _apply(self, cap: Any) -> None:
+        if self._applied == self.step or cap is None or cv2 is None:
+            return
+        gain, backlight, brightness = self.STEPS[self.step]
+        try:
+            cap.set(cv2.CAP_PROP_GAIN, float(gain))
+            cap.set(cv2.CAP_PROP_BACKLIGHT, float(backlight))
+            cap.set(cv2.CAP_PROP_BRIGHTNESS, float(brightness))
+            self._applied = self.step
+            logger.info("Low-light assist: luma %.0f -> step %d (gain %d, backlight %d, brightness %d)",
+                        self.luma, self.step, gain, backlight, brightness)
+        except Exception as exc:  # control not supported by this camera
+            logger.debug("Low-light assist unavailable: %s", exc)
+            self.enabled = False
+
+    def status(self) -> dict[str, Any]:
+        gain, backlight, brightness = self.STEPS[self.step]
+        return {"enabled": self.enabled, "step": self.step, "max_step": len(self.STEPS) - 1,
+                "luma": round(self.luma, 1), "gain": gain, "backlight": backlight, "brightness": brightness}
+
+
+# =============================================================================
 # Threaded Zero-Lag USB Camera Stream
 # =============================================================================
 
@@ -235,6 +308,8 @@ class USBCameraStream(BaseCamera):
         self._frame_seq: int = 0
         self._native_size: tuple[int, int] | None = None
         self._negotiated_fps: float = 0.0
+        self.exposure = ExposureAssist()
+        self._exposure_cap: Any = None
 
     @property
     def is_simulated(self) -> bool:
@@ -598,6 +673,10 @@ class USBCameraStream(BaseCamera):
                     if ok and raw_frame is not None and raw_frame.size > 0:
                         frame = self._normalize_frame(raw_frame)
                         now = time.monotonic()
+                        if cap is not self._exposure_cap:
+                            self._exposure_cap = cap
+                            self.exposure.reset(cap)
+                        self.exposure.update(cap, frame, now)
                         with self._frame_lock:
                             self._latest_frame = frame
                             self._frame_seq += 1

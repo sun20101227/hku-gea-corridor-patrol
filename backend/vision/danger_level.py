@@ -21,6 +21,7 @@ Items the admin marked as wrong (``mark_wrong``) or as a permanent facility
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 HIGH_SCORE = 6.0  # same threshold as the audible alert (CLAUDE.md rule 1)
@@ -35,6 +36,71 @@ LEVELS: dict[int, dict[str, str]] = {
 }
 
 _IGNORED_REVIEWS = {"mark_wrong", "new_facility"}
+
+
+# --- Persistence: transient item vs long-term dumping (by dwell time) --------
+TRANSIENT_MAX_MIN = 10.0  # < 10 min and seen in a single round: someone just put it down
+LONG_TERM_MIN = 120.0  # > 2 h (or >= 3 rounds): long-term dumping / likely rubbish
+
+PERSISTENCE = {
+    "transient": {"zh": "短暂物品（观察中）", "en": "Transient (watching)"},
+    "lingering": {"zh": "滞留", "en": "Lingering"},
+    "long_term": {"zh": "长期堆放（疑似垃圾）", "en": "Long-term dumping"},
+}
+
+# --- Handling deadline per level (minutes); overdue items go up one level ----
+DEADLINE_MIN = {4: 15, 3: 240, 2: 7 * 24 * 60}
+
+
+def _parse_ts(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def persistence(first_seen: str | None, rounds: int, now: datetime | None = None) -> dict[str, Any]:
+    """Classify how long an item has stayed: transient / lingering / long_term."""
+    now = now or datetime.now(timezone.utc)
+    start = _parse_ts(first_seen)
+    dwell = max(0.0, (now - start).total_seconds() / 60.0) if start else 0.0
+    rounds = max(1, int(rounds or 1))
+    if dwell >= LONG_TERM_MIN or rounds >= 3:
+        key = "long_term"
+    elif dwell >= TRANSIENT_MAX_MIN or rounds >= 2:
+        key = "lingering"
+    else:
+        key = "transient"
+    return {"key": key, **PERSISTENCE[key], "dwell_min": round(dwell, 1)}
+
+
+def annotate_item(item: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    """Add persistence, danger level, handling deadline and overdue flag to a cleanup item."""
+    now = now or datetime.now(timezone.utc)
+    obstruction = "exit_obstruction" in (item.get("flags") or [])
+    pers = persistence(item.get("first_seen"), int(item.get("rounds_present", 1)), now)
+    lvl = item_level(float(item.get("hazard_score", 0.0)), sound_alert=bool(item.get("sound_alert")),
+                     obstruction=obstruction)
+    start = _parse_ts(item.get("first_seen"))
+    # Only a known, short dwell time counts as transient (no timestamp: no guess).
+    if start is not None and pers["key"] == "transient" and not obstruction and not item.get("sound_alert"):
+        lvl = min(lvl, 2)  # someone just put it down: watch before escalating
+    deadline_iso, overdue = None, False
+    if start is not None and lvl in DEADLINE_MIN:
+        deadline = start + timedelta(minutes=DEADLINE_MIN[lvl])
+        deadline_iso = deadline.isoformat().replace("+00:00", "Z")
+        overdue = now > deadline and str(item.get("review_status", "pending")) == "pending"
+        if overdue:
+            lvl = min(4, lvl + 1)
+    out = dict(item)
+    out["persistence"] = pers
+    out["danger_level"] = lvl
+    out["deadline"] = deadline_iso
+    out["overdue"] = overdue
+    return out
 
 
 def item_level(hazard_score: float, *, sound_alert: bool = False, obstruction: bool = False) -> int:
@@ -65,11 +131,9 @@ def summarize_items(items: Iterable[dict[str, Any]]) -> dict[str, Any]:
     for it in items:
         if str(it.get("review_status", "pending")) in _IGNORED_REVIEWS:
             continue
-        lvl = item_level(
-            float(it.get("hazard_score", 0.0)),
-            sound_alert=bool(it.get("sound_alert")),
-            obstruction="exit_obstruction" in (it.get("flags") or []),
-        )
+        if "danger_level" not in it:
+            it = annotate_item(it)
+        lvl = int(it["danger_level"])
         sid = str(it.get("spot_id", ""))
         spots[sid] = max(spots.get(sid, 0), lvl)
         if lvl > worst or (lvl == worst and worst_item is not None
@@ -80,7 +144,9 @@ def summarize_items(items: Iterable[dict[str, Any]]) -> dict[str, Any]:
     else:
         sid = worst_item.get("spot_id", "?")
         score = float(worst_item.get("hazard_score", 0.0))
-        if worst == 4:
+        if worst_item.get("overdue"):
+            zh, en = f"{sid} 点杂物超过处置时限仍未清理", f"Item at {sid} is past its cleanup deadline"
+        elif worst == 4:
             zh, en = f"{sid} 点已触发响铃（连续在场或堵塞出口）", f"Alarm at {sid} (repeated or exit blocked)"
         elif worst == 3 and "exit_obstruction" in (worst_item.get("flags") or []):
             zh, en = f"{sid} 点有物品挡住出口", f"An item blocks the exit at {sid}"

@@ -28,6 +28,8 @@ from typing import TYPE_CHECKING, Any, Sequence
 import cv2
 import numpy as np
 
+from .enhance import enhance_for_detection
+
 from .baseline_diff import AnalysisResult, Detection, bbox_to_pixels, normalize_bbox
 from .taxonomy import classify_label, missing_patrol_classes, unmapped_model_classes
 
@@ -498,6 +500,9 @@ class UltralyticsYoloDetector(BaseYoloDetector):
 
     def _detect_main(self, frame_bgr: np.ndarray, conf: float, predict_kwargs: dict[str, Any]) -> list[Detection]:
         h, w = frame_bgr.shape[:2]
+        # Dim / yellow-lit corridors: correct the detector input only (same size,
+        # so the boxes map 1:1 back onto the real frame).
+        frame_bgr = enhance_for_detection(frame_bgr)
         with self._lock:
             if self._ort_model is not None:
                 return self._ort_model.detect(frame_bgr, conf)

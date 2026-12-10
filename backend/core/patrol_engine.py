@@ -45,6 +45,7 @@ from backend.vision.baseline_diff import (
     normalize_bbox,
 )
 from backend.vision.box_smoother import BoxSmoother
+from backend.vision.danger_level import annotate_item as annotate_danger
 from backend.vision.danger_level import summarize_items as summarize_danger
 from backend.vision.hazard_scoring import (
     CrossRoundTracker,
@@ -1793,7 +1794,10 @@ class PatrolEngine:
         connection = "live_hardware" if all_real else "backend_sim"
 
         with self._lock:
-            queue = [item.to_dict() for item in self._cleanup_queue]
+            # Each item gains persistence (transient / lingering / long-term), its
+            # danger level, handling deadline and overdue flag.
+            queue = [annotate_danger(item.to_dict()) for item in self._cleanup_queue]
+            overdue_alert = any(it["overdue"] and it["danger_level"] >= 3 for it in queue)
             return {
                 "connection": connection,
                 "detector": detector_info,
@@ -1806,6 +1810,7 @@ class PatrolEngine:
                 "occupancy_ratio": round(_clamp_float(self._occupancy_ratio, 0.0, 1.0), 4),
                 "streak": max(0, int(self._streak)),
                 "fps": round(max(0.0, float(cam_fps)), 1),
+                "camera_exposure": (getattr(self.camera, "exposure", None).status() if getattr(self.camera, "exposure", None) is not None else None),
                 "latency_ms": round(max(0.0, float(self._latency_ms)), 2),
                 "live_detection": self._live_status_locked(),
                 "local_alert_active": bool(self._local_alert_active),
@@ -1827,7 +1832,8 @@ class PatrolEngine:
                 "repeat_threshold": int(self._repeat_threshold),
                 "recognition_mode": self._recognition_mode,
                 "spot_match": dict(self._spot_match),
-                "sound_alert_active": bool(self._sound_alert_active),
+                # Overdue Ⅱ/Ⅰ items ring again until someone handles them.
+                "sound_alert_active": bool(self._sound_alert_active) or overdue_alert,
                 "cleanup_queue": queue,
                 # Overall danger level (危险等级) from the open cleanup items.
                 "danger_level": summarize_danger(queue),

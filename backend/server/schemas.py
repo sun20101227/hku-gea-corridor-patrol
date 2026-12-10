@@ -204,6 +204,10 @@ class CleanupItem(BaseModel):
     snapshot_url: str | None = None
     is_simulated: bool = False
     person_snapshot_url: str | None = None
+    persistence: dict[str, Any] | None = None
+    danger_level: int | None = None
+    deadline: str | None = None
+    overdue: bool = False
 
 
 class IncidentRecordSchema(BaseModel):
@@ -300,6 +304,8 @@ class SentinelState(BaseModel):
     # Overall danger level (backend/vision/danger_level.py): level 0..4, key,
     # grade, zh/en names, action, reason, per-spot levels.
     danger_level: dict[str, Any] | None = None
+    # Low-light assist state of a real USB camera (gain / backlight / brightness step).
+    camera_exposure: dict[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------------

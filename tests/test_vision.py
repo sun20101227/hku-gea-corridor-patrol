@@ -1113,3 +1113,66 @@ class TestDangerLevel(unittest.TestCase):
         # A single photo is one observation: at most level II.
         self.assertEqual(photo_level(9.0, True)["level"], 3)
         self.assertEqual(photo_level(0.0, False)["key"], "clear")
+
+
+class TestPersistenceAndHandling(unittest.TestCase):
+    """Dwell time separates transient items from dumping; overdue items escalate."""
+
+    def test_transient_lingering_long_term_and_overdue(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from backend.vision.danger_level import annotate_item, persistence
+
+        now = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+        iso = lambda minutes: (now - timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")  # noqa: E731
+        self.assertEqual(persistence(iso(3), 1, now)["key"], "transient")
+        self.assertEqual(persistence(iso(30), 1, now)["key"], "lingering")
+        self.assertEqual(persistence(iso(3), 2, now)["key"], "lingering")
+        self.assertEqual(persistence(iso(200), 1, now)["key"], "long_term")
+        self.assertEqual(persistence(iso(3), 3, now)["key"], "long_term")
+
+        base = {"spot_id": "B", "flags": [], "sound_alert": False, "review_status": "pending", "rounds_present": 1}
+        # A big score just put down: watched first (capped at level 2).
+        fresh = annotate_item({**base, "hazard_score": 9.0, "first_seen": iso(2)}, now)
+        self.assertEqual((fresh["persistence"]["key"], fresh["danger_level"], fresh["overdue"]), ("transient", 2, False))
+        # ...but blocking an exit is never "just transient".
+        blocked = annotate_item({**base, "hazard_score": 1.0, "flags": ["exit_obstruction"], "first_seen": iso(2)}, now)
+        self.assertEqual(blocked["danger_level"], 3)
+        # Level II left for more than 4 h: overdue and escalated to level I.
+        old = annotate_item({**base, "hazard_score": 9.0, "rounds_present": 2, "first_seen": iso(300)}, now)
+        self.assertTrue(old["overdue"])
+        self.assertEqual(old["danger_level"], 4)
+        # Already handled items are not overdue.
+        done = annotate_item({**base, "hazard_score": 9.0, "rounds_present": 2, "first_seen": iso(300),
+                              "review_status": "confirm_correct"}, now)
+        self.assertFalse(done["overdue"])
+
+
+class TestExposureAssist(unittest.TestCase):
+    """Dim frames step the UVC gain up; bright frames step it back down."""
+
+    def test_steps_follow_scene_brightness(self) -> None:
+        import numpy as np
+
+        from backend.hardware.camera_capture import ExposureAssist
+
+        class FakeCap:
+            def __init__(self):
+                self.props = {}
+
+            def set(self, prop, value):
+                self.props[prop] = value
+                return True
+
+        ea = ExposureAssist(period=0.0)
+        ea.enabled = True
+        cap = FakeCap()
+        ea.reset(cap)
+        dark = np.full((48, 64, 3), 40, np.uint8)
+        bright = np.full((48, 64, 3), 220, np.uint8)
+        for t in range(3):
+            ea.update(cap, dark, float(t + 1))
+        self.assertEqual(ea.step, 3)
+        ea.update(cap, bright, 10.0)
+        self.assertEqual(ea.step, 2)
+        self.assertEqual(ea.status()["gain"], ExposureAssist.STEPS[2][0])
