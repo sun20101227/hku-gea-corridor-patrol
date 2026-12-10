@@ -1017,6 +1017,13 @@ export function App() {
   ]);
 
   const hostLabel = formatHostPlatform(data.gimbal.host_platform, locale);
+  // The model actually loaded (file name), not a hard-coded architecture name.
+  const modelPath = data.detector?.model_path ?? '';
+  const modelLabel = data.detector?.simulated
+    ? t('模拟检测器', 'Simulated detector')
+    : modelPath
+      ? (modelPath.split(/[\\/]/).pop() ?? modelPath)
+      : t('未加载模型', 'No model loaded');
   const activeSpotText = activeSpot
     ? `${activeSpot.id} · ${spotLabel(activeSpot.name)}`
     : data.active_spot_id;
@@ -1187,8 +1194,8 @@ export function App() {
               </span>
               <span className="text-[var(--text-muted)]">
                 {t(
-                  `${hostLabel} · ESP32 · 2× STS3215 · USB 摄像头 · YOLO11（0 易燃物 / 1 不易燃物）`,
-                  `${hostLabel} · ESP32 · 2× STS3215 · USB Camera · YOLO11 (0 Flammable / 1 Non-Flammable)`
+                  `${hostLabel} · ESP32 · 2× STS3215 · USB 摄像头 · ${modelLabel}（0 易燃物 / 1 不易燃物）`,
+                  `${hostLabel} · ESP32 · 2× STS3215 · USB Camera · ${modelLabel} (0 Flammable / 1 Non-Flammable)`
                 )}
               </span>
             </div>

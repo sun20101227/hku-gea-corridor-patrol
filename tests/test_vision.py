@@ -1037,8 +1037,9 @@ class TestLiveOverlayStability(unittest.TestCase):
         from backend.vision.taxonomy import classify_label, missing_patrol_classes, unmapped_model_classes
 
         names = {0: "flammable|cardboard box", 1: "non_flammable|metal chair", 2: "person|person"}
-        self.assertEqual(classify_label(names[0]), ("flammable", "cardboard box"))
-        self.assertEqual(classify_label(names[1]), ("non_flammable", "metal chair"))
+        # Only the two patrol classes are shown, never the prompt text.
+        self.assertEqual(classify_label(names[0]), ("flammable", "Flammable"))
+        self.assertEqual(classify_label(names[1]), ("non_flammable", "Non-Flammable"))
         self.assertEqual(classify_label(names[2])[0], "person")
         self.assertEqual(unmapped_model_classes(names), [])
         self.assertEqual(missing_patrol_classes(names), [])

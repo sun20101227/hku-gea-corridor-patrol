@@ -457,6 +457,8 @@ class PatrolEngine:
         self._settle_until: float = 0.0
         self._last_inspection_at: float = 0.0
         self._last_track_at: float = 0.0
+        self._last_track_live_seq = -1
+        self._track_target_bbox: tuple[float, float, float, float] | None = None
         self._pending_ref_refresh: set[str] = set()
 
         rec_mode = str(recognition_mode or "auto").strip().lower()
@@ -1114,6 +1116,15 @@ class PatrolEngine:
         with self._lock:
             if self._mode != "track" or self._latest_frame is None:
                 return
+            # Reuse the live detection thread's (smoothed) boxes instead of running a
+            # second inference in parallel: on a Pi 5 two concurrent ~95 ms runs
+            # halved both rates. Act once per new live result so the PID never
+            # integrates the same error twice.
+            live_dets, _, _ = self._live_snapshot_locked()
+            live_seq = self._live_seq
+            if live_dets is not None and live_seq == self._last_track_live_seq:
+                return
+            self._last_track_live_seq = live_seq
             frame = self._latest_frame.copy()
             prev_track_at, self._last_track_at = self._last_track_at, now
             detect_conf = self._ebike_conf
@@ -1128,11 +1139,14 @@ class PatrolEngine:
             quality = self.analyzer.check_quality(gray)
         except Exception:
             quality = QualityReport(True, 128.0, 100.0, True, 1.0, None)
-        try:
-            raw_dets = list(self.detector.detect(frame, conf=detect_conf))
-        except Exception as exc:
-            logger.debug("Track-mode detector error: %s", exc)
-            raw_dets = []
+        if live_dets is not None:
+            raw_dets = list(live_dets)
+        else:
+            try:
+                raw_dets = list(self.detector.detect(frame, conf=detect_conf))
+            except Exception as exc:
+                logger.debug("Track-mode detector error: %s", exc)
+                raw_dets = []
 
         px1, py1, px2, py2 = bbox_to_pixels(zone, w, h)
         norm_dets: list[Detection] = []
@@ -1163,7 +1177,14 @@ class PatrolEngine:
                 primary_label = "All Safe: HELMET DETECTED"
         else:
             trackable = [d for d in norm_dets if d.category in ("flammable", "ebike", "person")]
-            target = max(trackable, key=lambda d: d.confidence) if trackable else None
+            # Stay on the box that overlaps the previous target; only switch when it
+            # is gone (highest confidence wins then). Picking the top score every
+            # frame made the gimbal swing between two similar objects.
+            prev = self._track_target_bbox
+            sticky = [d for d in trackable if prev is not None and _box_iou(d.bbox, prev) >= 0.2]
+            pool = sticky or trackable
+            target = max(pool, key=lambda d: d.confidence) if pool else None
+            self._track_target_bbox = target.bbox if target is not None else None
             if target is not None:
                 self._slew_pid_to_target(target, w, h, dt)
                 primary_label = f"PID Lock: {target.label}"
@@ -2015,6 +2036,7 @@ class PatrolEngine:
             self._mode = cleaned
             self._spot_entered_at = now
             self._last_inspection_at = self._last_track_at = 0.0
+            self._track_target_bbox = None
             if cleaned == "track":
                 self._streak = self._transient_unreadable = 0
                 self._local_alert_active = False

@@ -103,7 +103,10 @@ def classify_label(raw_label: object) -> tuple[str, str]:
     """
     prompt_class = _split_prompt_class(raw_label)
     if prompt_class is not None:
-        return prompt_class
+        # Only the patrol class is shown (Flammable / Non-Flammable), never the
+        # prompt ("backpack", "pillow" ...): the project reports two classes.
+        category = prompt_class[0]
+        return category, canonical_label(category)
     hit = DETECTOR_CLASS_MAP.get(normalize_label(raw_label))
     if hit is not None:
         return hit

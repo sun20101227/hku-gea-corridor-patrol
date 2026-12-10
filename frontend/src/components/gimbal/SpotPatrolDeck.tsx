@@ -521,15 +521,18 @@ export function SpotPatrolDeck({
                     >
                       ×{locCoeff}
                     </span>
-                    <span
-                      className="telemetry-num rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
-                      title={t(
-                        `ArUco 4×4 标记编号 #${arucoId}`,
-                        `ArUco 4×4 Marker #${arucoId}`
-                      )}
-                    >
-                      #{arucoId}
-                    </span>
+                    {/* Marker number only matters when spots are recognised by printed ArUco markers. */}
+                    {data.recognition_mode === 'aruco' && (
+                      <span
+                        className="telemetry-num rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                        title={t(
+                          `ArUco 4×4 标记编号 #${arucoId}`,
+                          `ArUco 4×4 Marker #${arucoId}`
+                        )}
+                      >
+                        #{arucoId}
+                      </span>
+                    )}
                   </div>
 
                   <span
