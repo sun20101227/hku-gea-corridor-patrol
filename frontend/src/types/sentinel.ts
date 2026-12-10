@@ -1,4 +1,5 @@
 export type SystemMode = 'patrol' | 'track' | 'manual';
+export type ConnectionMode = 'live_hardware' | 'backend_sim' | 'standalone_demo';
 export type DetectionState =
   | 'CLEAR'
   | 'CHECKING'
@@ -44,6 +45,31 @@ export type PatrolStateV3 =
   | 'MISALIGNED'
   | 'NO_REF';
 
+export interface ActionError {
+  status: number;
+  code?: string;
+  message: string;
+  retryAfter?: number;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  error?: ActionError;
+}
+
+export interface CalibrationActionResult extends ActionResult {
+  message: string;
+  yaw?: number;
+  pitch?: number;
+  yaw_offset?: number;
+  pitch_offset?: number;
+}
+
+export interface CaptureReferenceOptions {
+  force?: boolean;
+  reason?: string;
+}
+
 export interface SpotMatchInfo {
   method: 'aruco' | 'orb' | 'manual' | 'none';
   match_count: number;
@@ -67,7 +93,7 @@ export interface CleanupItem {
   rounds_present: number;
   round_coeff: number;
   first_seen: string;
-  flags: string[]; // e.g. ['repeat_dumping', 'needs_human', 'simulated']
+  flags: string[]; // e.g. ['repeat_dumping', 'needs_human', 'exit_obstruction', 'simulated']
   sound_alert: boolean;
   review_status: 'pending' | CleanupAction;
   snapshot_url: string | null;
@@ -200,7 +226,7 @@ export interface DetectorStatus {
 }
 
 export interface SentinelState {
-  connection: 'live_hardware' | 'backend_sim' | 'standalone_demo';
+  connection: ConnectionMode;
   detector?: DetectorStatus;
   mode: SystemMode;
   patrol_running: boolean;
@@ -237,28 +263,31 @@ export interface SentinelState {
 }
 
 export interface SentinelActions {
-  setMode: (mode: SystemMode) => Promise<void>;
-  togglePatrol: (running: boolean) => Promise<void>;
-  gotoPreset: (spotId: string) => Promise<void>;
-  savePresetPose: (spotId: string) => Promise<void>;
-  updateZone: (spotId: string, zone: [number, number, number, number]) => Promise<void>;
-  captureReference: (spotId?: string) => Promise<void>;
-  moveGimbal: (yaw?: number, pitch?: number) => Promise<void>;
-  jogGimbal: (deltaYaw: number, deltaPitch: number) => Promise<void>;
-  centerGimbal: () => Promise<void>;
-  setTorque: (enabled: boolean) => Promise<void>;
+  setMode: (mode: SystemMode) => Promise<ActionResult>;
+  togglePatrol: (running: boolean) => Promise<ActionResult>;
+  gotoPreset: (spotId: string) => Promise<ActionResult>;
+  savePresetPose: (spotId: string) => Promise<ActionResult>;
+  updateZone: (spotId: string, zone: [number, number, number, number]) => Promise<ActionResult>;
+  captureReference: (
+    spotId?: string,
+    opts?: CaptureReferenceOptions
+  ) => Promise<ActionResult>;
+  moveGimbal: (yaw?: number, pitch?: number) => Promise<ActionResult>;
+  jogGimbal: (deltaYaw: number, deltaPitch: number) => Promise<ActionResult>;
+  centerGimbal: () => Promise<ActionResult>;
+  setTorque: (enabled: boolean) => Promise<ActionResult>;
   calibrateGimbal: (
     axis: 'both' | 'yaw' | 'pitch',
     confirm: string
-  ) => Promise<{ ok: boolean; message: string }>;
-  updatePid: (patch: Partial<PidConfig>) => Promise<void>;
-  updateThresholds: (patch: Partial<ThresholdConfig>) => Promise<void>;
-  reviewIncident: (id: string, action: ReviewAction) => Promise<void>;
-  setSimScenario: (scenario: SimScenario) => Promise<void>;
+  ) => Promise<CalibrationActionResult>;
+  updatePid: (patch: Partial<PidConfig>) => Promise<ActionResult>;
+  updateThresholds: (patch: Partial<ThresholdConfig>) => Promise<ActionResult>;
+  reviewIncident: (id: string, action: ReviewAction) => Promise<ActionResult>;
+  setSimScenario: (scenario: SimScenario) => Promise<ActionResult>;
   // V3 Flammable Corridor Patrol Actions
-  advanceRound: () => Promise<void>;
-  reviewCleanupItem: (itemId: string, action: CleanupAction) => Promise<void>;
-  updateRecognitionConfig: (patch: RecognitionConfigPatch) => Promise<void>;
+  advanceRound: () => Promise<ActionResult>;
+  reviewCleanupItem: (itemId: string, action: CleanupAction) => Promise<ActionResult>;
+  updateRecognitionConfig: (patch: RecognitionConfigPatch) => Promise<ActionResult>;
 }
 
 export interface SentinelController {

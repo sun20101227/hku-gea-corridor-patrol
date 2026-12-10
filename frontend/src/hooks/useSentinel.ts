@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AUTH_CHANGED_EVENT,
+  AUTH_RESET_EVENT,
   ApiError,
   STATUS_PROBE_TIMEOUT_MS,
   SentinelTelemetrySocket,
@@ -7,8 +9,11 @@ import {
   getStreamUrl,
   sentinelApi,
 } from '../services/api';
-import { StandaloneSentinelSimulator } from '../services/demoSimulator';
+import type { StandaloneSentinelSimulator } from '../services/demoSimulator';
 import type {
+  ActionResult,
+  CalibrationActionResult,
+  CaptureReferenceOptions,
   CleanupAction,
   OverlayMode,
   PidConfig,
@@ -44,6 +49,411 @@ interface PendingOptimisticOverrides {
   repeatThreshold?: OptimisticEntry<number>;
   patrolRound?: OptimisticEntry<number>;
   cleanupReview?: Record<string, OptimisticEntry<CleanupAction>>;
+}
+
+/**
+ * Lightweight 0ms initial demo snapshot so first paint is immediate while
+ * `/api/status` is probed in the background. On live Raspberry Pi 5 hardware,
+ * `demoSimulator.ts` is never dynamically imported or parsed.
+ */
+function createBootstrapDemoState(): SentinelState {
+  const nowIso = new Date().toISOString();
+  const now = Date.now();
+  const poly: [number, number][] = [
+    [0.18, 0.42],
+    [0.82, 0.42],
+    [0.88, 0.92],
+    [0.12, 0.92],
+  ];
+  return {
+    connection: 'standalone_demo',
+    detector: {
+      kind: 'mock',
+      simulated: true,
+      model_path: null,
+      main_model_loaded: false,
+      people_masking: true,
+      class_names: ['flammable', 'non_flammable'],
+      imgsz: 416,
+      fallback_reason: null,
+    },
+    mode: 'patrol',
+    patrol_running: false,
+    active_spot_id: 'A',
+    state: 'CLEAR',
+    priority: 'NONE',
+    primary_label: 'CORRIDOR CLEAR',
+    occupancy_ratio: 0.004,
+    streak: 0,
+    fps: 29.8,
+    latency_ms: 18.4,
+    local_alert_active: false,
+    sim_scenario: 'clear',
+    gimbal: {
+      yaw: 1500,
+      pitch: 2100,
+      yaw_deg: -48.2,
+      pitch_deg: 4.6,
+      connected: true,
+      simulated: true,
+      torque_enabled: true,
+      moving: false,
+      last_error: null,
+      port: 'SIM-BUS',
+      detected_ids: [1, 2],
+      yaw_voltage_v: 11.9,
+      pitch_voltage_v: 11.9,
+      yaw_temp_c: 34,
+      pitch_temp_c: 36,
+      yaw_load_pct: 3.4,
+      pitch_load_pct: 7.2,
+      host_platform: 'Raspberry Pi 5 · Simulated',
+    },
+    quality: {
+      ok: true,
+      brightness: 142.4,
+      sharpness: 184.2,
+      alignment_ok: true,
+      alignment_score: 0.97,
+      reason: null,
+    },
+    detections: [],
+    presets: [
+      {
+        id: 'A',
+        name: 'Stairwell / 楼梯口',
+        floor: '3F',
+        yaw: 1500,
+        pitch: 2100,
+        zone: [0.18, 0.42, 0.82, 0.92],
+        polygon: poly.map((pt) => [...pt] as [number, number]),
+        has_reference: true,
+        last_state: 'CLEAR',
+        last_checked: nowIso,
+        occupancy_ratio: 0.004,
+        location_coeff: 3.0,
+        aruco_id: 0,
+        redump_count: 0,
+        repeat_dumping: false,
+      },
+      {
+        id: 'B',
+        name: 'Fire Exit / 出口门前',
+        floor: '3F',
+        yaw: 2048,
+        pitch: 2048,
+        zone: [0.18, 0.42, 0.82, 0.92],
+        polygon: poly.map((pt) => [...pt] as [number, number]),
+        has_reference: true,
+        last_state: 'CLEAR',
+        last_checked: nowIso,
+        occupancy_ratio: 0.004,
+        location_coeff: 3.0,
+        aruco_id: 1,
+        redump_count: 0,
+        repeat_dumping: false,
+      },
+      {
+        id: 'C',
+        name: 'Corridor End / 走廊尽头',
+        floor: '3F',
+        yaw: 2600,
+        pitch: 2080,
+        zone: [0.18, 0.42, 0.82, 0.92],
+        polygon: poly.map((pt) => [...pt] as [number, number]),
+        has_reference: true,
+        last_state: 'CLEAR',
+        last_checked: nowIso,
+        occupancy_ratio: 0.003,
+        location_coeff: 1.0,
+        aruco_id: 2,
+        redump_count: 0,
+        repeat_dumping: false,
+      },
+    ],
+    incidents: [
+      {
+        id: 'sim-inc-101',
+        timestamp: new Date(now - 5 * 60_000).toISOString(),
+        spot_id: 'B',
+        spot_name: 'Fire Exit / 出口门前',
+        state: 'BLOCKED',
+        priority: 'P1_FLAMMABLE',
+        label: 'flammable',
+        occupancy_ratio: 0.13,
+        streak: 1,
+        snapshot_url: null,
+        review_status: 'pending',
+        is_simulated: true,
+      },
+      {
+        id: 'sim-inc-102',
+        timestamp: new Date(now - 14 * 60_000).toISOString(),
+        spot_id: 'C',
+        spot_name: 'Corridor End / 走廊尽头',
+        state: 'BLOCKED',
+        priority: 'P2_OBSTACLE',
+        label: 'non_flammable',
+        occupancy_ratio: 0.13,
+        streak: 1,
+        snapshot_url: null,
+        review_status: 'pending',
+        is_simulated: true,
+      },
+    ],
+    weekly_hotspots: [
+      {
+        spot_id: 'A',
+        spot_name: 'Stairwell / 楼梯口',
+        floor: '3F',
+        total_blocks: 14,
+        ebike_blocks: 9,
+        avg_duration_min: 38,
+        daily_counts: [2, 2, 1, 3, 2, 2, 2],
+        is_simulated: true,
+      },
+      {
+        spot_id: 'B',
+        spot_name: 'Fire Exit / 出口门前',
+        floor: '3F',
+        total_blocks: 11,
+        ebike_blocks: 7,
+        avg_duration_min: 31,
+        daily_counts: [1, 2, 2, 2, 1, 2, 1],
+        is_simulated: true,
+      },
+      {
+        spot_id: 'C',
+        spot_name: 'Corridor End / 走廊尽头',
+        floor: '3F',
+        total_blocks: 6,
+        ebike_blocks: 2,
+        avg_duration_min: 18,
+        daily_counts: [1, 0, 1, 1, 1, 1, 1],
+        is_simulated: true,
+      },
+    ],
+    pid: {
+      kp_x: 0.22,
+      ki_x: 0.0,
+      kd_x: 0.04,
+      kp_y: 0.22,
+      ki_y: 0.0,
+      kd_y: 0.04,
+      deadzone: 30,
+      max_output: 500,
+      reverse_x: true,
+      reverse_y: true,
+    },
+    thresholds: {
+      check_interval_sec: 1.0,
+      ebike_conf: 0.4,
+      min_brightness: 35.0,
+      min_sharpness: 25.0,
+      enable_align: true,
+    },
+    negative_bank_count: 14,
+    updated_at: nowIso,
+    v3_state: 'CLEAR',
+    patrol_round: 1,
+    next_spot_id: 'B',
+    patrol_schedule: ['A', 'B', 'C'],
+    repeat_threshold: 2,
+    recognition_mode: 'auto',
+    spot_match: {
+      method: 'aruco',
+      match_count: 4,
+      runner_up_count: 0,
+      recognized_spot_id: 'A',
+      stable: true,
+    },
+    sound_alert_active: false,
+    cleanup_queue: [
+      {
+        id: 'sim-item-b-flam',
+        rank: 1,
+        hazard_score: 7.8,
+        spot_id: 'B',
+        spot_name: 'Fire Exit / 出口门前',
+        category: 'flammable',
+        label: 'flammable',
+        confidence: 0.91,
+        occupancy_pct: 13.0,
+        flammable_coeff: 2.0,
+        location_coeff: 3.0,
+        rounds_present: 1,
+        round_coeff: 1.0,
+        first_seen: new Date(now - 5 * 60_000).toISOString(),
+        flags: ['simulated'],
+        sound_alert: false,
+        review_status: 'pending',
+        snapshot_url: null,
+        is_simulated: true,
+      },
+      {
+        id: 'sim-item-c-nonflam',
+        rank: 2,
+        hazard_score: 0.26,
+        spot_id: 'C',
+        spot_name: 'Corridor End / 走廊尽头',
+        category: 'non_flammable',
+        label: 'non_flammable',
+        confidence: 0.88,
+        occupancy_pct: 13.0,
+        flammable_coeff: 0.2,
+        location_coeff: 1.0,
+        rounds_present: 1,
+        round_coeff: 1.0,
+        first_seen: new Date(now - 14 * 60_000).toISOString(),
+        flags: ['simulated'],
+        sound_alert: false,
+        review_status: 'pending',
+        snapshot_url: null,
+        is_simulated: true,
+      },
+    ],
+  };
+}
+
+// ---- Shallow Structural Sharing (Eliminates 5-20 Hz Full-Tree Re-Render Churn) ----
+
+function deepPrimitiveEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) {
+    return true;
+  }
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return false;
+  }
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepPrimitiveEqual(a[i], b[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (Array.isArray(b)) {
+    return false;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+  if (keysA.length !== keysB.length) {
+    return false;
+  }
+  for (let i = 0; i < keysA.length; i += 1) {
+    const key = keysA[i]!;
+    if (!Object.prototype.hasOwnProperty.call(objB, key)) {
+      return false;
+    }
+    if (!deepPrimitiveEqual(objA[key], objB[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function reuseObject<T>(prev: T, next: T): T {
+  return deepPrimitiveEqual(prev, next) ? prev : next;
+}
+
+function reuseArray<T>(prev: T[] | undefined, next: T[] | undefined): T[] | undefined {
+  if (!next) {
+    return next;
+  }
+  if (!prev) {
+    return next;
+  }
+  if (prev.length === next.length) {
+    let allSame = true;
+    const merged: T[] = new Array<T>(next.length);
+    for (let i = 0; i < next.length; i += 1) {
+      const prevItem = prev[i]!;
+      const nextItem = next[i]!;
+      if (deepPrimitiveEqual(prevItem, nextItem)) {
+        merged[i] = prevItem;
+      } else {
+        merged[i] = nextItem;
+        allSame = false;
+      }
+    }
+    return allSame ? prev : merged;
+  }
+  return next;
+}
+
+function reuseUnchangedSlices(prev: SentinelState, next: SentinelState): SentinelState {
+  const detector = reuseObject(prev.detector, next.detector);
+  const gimbal = reuseObject(prev.gimbal, next.gimbal);
+  const quality = reuseObject(prev.quality, next.quality);
+  const spot_match = reuseObject(prev.spot_match, next.spot_match);
+  const pid = reuseObject(prev.pid, next.pid);
+  const thresholds = reuseObject(prev.thresholds, next.thresholds);
+  const detections = reuseArray(prev.detections, next.detections) ?? next.detections;
+  const presets = reuseArray(prev.presets, next.presets) ?? next.presets;
+  const incidents = reuseArray(prev.incidents, next.incidents) ?? next.incidents;
+  const weekly_hotspots =
+    reuseArray(prev.weekly_hotspots, next.weekly_hotspots) ?? next.weekly_hotspots;
+  const patrol_schedule = reuseArray(prev.patrol_schedule, next.patrol_schedule);
+  const cleanup_queue = reuseArray(prev.cleanup_queue, next.cleanup_queue);
+
+  if (
+    prev.connection === next.connection &&
+    prev.mode === next.mode &&
+    prev.patrol_running === next.patrol_running &&
+    prev.active_spot_id === next.active_spot_id &&
+    prev.state === next.state &&
+    prev.priority === next.priority &&
+    prev.primary_label === next.primary_label &&
+    prev.occupancy_ratio === next.occupancy_ratio &&
+    prev.streak === next.streak &&
+    prev.fps === next.fps &&
+    prev.latency_ms === next.latency_ms &&
+    prev.local_alert_active === next.local_alert_active &&
+    prev.sim_scenario === next.sim_scenario &&
+    prev.negative_bank_count === next.negative_bank_count &&
+    prev.updated_at === next.updated_at &&
+    prev.v3_state === next.v3_state &&
+    prev.patrol_round === next.patrol_round &&
+    prev.next_spot_id === next.next_spot_id &&
+    prev.repeat_threshold === next.repeat_threshold &&
+    prev.recognition_mode === next.recognition_mode &&
+    prev.sound_alert_active === next.sound_alert_active &&
+    detector === prev.detector &&
+    gimbal === prev.gimbal &&
+    quality === prev.quality &&
+    spot_match === prev.spot_match &&
+    pid === prev.pid &&
+    thresholds === prev.thresholds &&
+    detections === prev.detections &&
+    presets === prev.presets &&
+    incidents === prev.incidents &&
+    weekly_hotspots === prev.weekly_hotspots &&
+    patrol_schedule === prev.patrol_schedule &&
+    cleanup_queue === prev.cleanup_queue
+  ) {
+    return prev;
+  }
+
+  return {
+    ...next,
+    detector,
+    gimbal,
+    quality,
+    spot_match,
+    pid,
+    thresholds,
+    detections,
+    presets,
+    incidents,
+    weekly_hotspots,
+    patrol_schedule,
+    cleanup_queue,
+  };
 }
 
 function normalizeBackendState(state: SentinelState): SentinelState {
@@ -94,7 +504,17 @@ function normalizeBackendState(state: SentinelState): SentinelState {
     ...state,
     connection,
     gimbal,
-    v3_state: state.v3_state ?? (state.state === 'CLEAR' ? 'CLEAR' : state.state === 'UNREADABLE' ? 'UNREADABLE' : state.state === 'MISALIGNED' ? 'MISALIGNED' : state.state === 'NO_REF' ? 'NO_REF' : 'DETECTED'),
+    v3_state:
+      state.v3_state ??
+      (state.state === 'CLEAR'
+        ? 'CLEAR'
+        : state.state === 'UNREADABLE'
+          ? 'UNREADABLE'
+          : state.state === 'MISALIGNED'
+            ? 'MISALIGNED'
+            : state.state === 'NO_REF'
+              ? 'NO_REF'
+              : 'DETECTED'),
     patrol_round: typeof state.patrol_round === 'number' ? state.patrol_round : 1,
     next_spot_id: state.next_spot_id ?? state.presets[0]?.id ?? 'A',
     patrol_schedule: Array.isArray(state.patrol_schedule)
@@ -280,18 +700,18 @@ function reconcileWithOptimistic(
 }
 
 export function useSentinel(): SentinelController {
-  const simulatorRef = useRef<StandaloneSentinelSimulator | null>(null);
-  if (simulatorRef.current === null) {
-    simulatorRef.current = new StandaloneSentinelSimulator();
-  }
-
-  const [data, setData] = useState<SentinelState>(() => simulatorRef.current!.getSnapshot());
+  const [data, setData] = useState<SentinelState>(() => createBootstrapDemoState());
   const [overlay, setOverlay] = useState<OverlayMode>('hud');
 
   const latestDataRef = useRef<SentinelState>(data);
   latestDataRef.current = data;
 
+  const simulatorRef = useRef<StandaloneSentinelSimulator | null>(null);
+  const simLoadingRef = useRef<Promise<StandaloneSentinelSimulator> | null>(null);
+  const simUnsubRef = useRef<(() => void) | null>(null);
+
   const backendConnectedRef = useRef(false);
+  const lastRawBackendRef = useRef<SentinelState | null>(null);
   const socketRef = useRef<SentinelTelemetrySocket | null>(null);
   const probeTimerRef = useRef<number | null>(null);
   const probeAttemptRef = useRef(0);
@@ -309,22 +729,31 @@ export function useSentinel(): SentinelController {
     optimisticRef.current = {};
   }, []);
 
-  const applyBackendSnapshot = useCallback((remoteState: SentinelState) => {
-    const normalized = normalizeBackendState(remoteState);
-    const reconciled = reconcileWithOptimistic(normalized, optimisticRef.current, Date.now());
-    latestDataRef.current = reconciled;
-    setData(reconciled);
+  const commitStateWithSharing = useCallback((candidate: SentinelState) => {
+    const shared = reuseUnchangedSlices(latestDataRef.current, candidate);
+    if (shared === latestDataRef.current) {
+      return;
+    }
+    latestDataRef.current = shared;
+    setData(shared);
   }, []);
+
+  const applyBackendSnapshot = useCallback(
+    (remoteState: SentinelState) => {
+      const normalized = normalizeBackendState(remoteState);
+      lastRawBackendRef.current = normalized;
+      const reconciled = reconcileWithOptimistic(normalized, optimisticRef.current, Date.now());
+      commitStateWithSharing(reconciled);
+    },
+    [commitStateWithSharing]
+  );
 
   const commitOptimisticNow = useCallback(() => {
     const now = Date.now();
-    latestDataRef.current = reconcileWithOptimistic(
-      latestDataRef.current,
-      optimisticRef.current,
-      now
-    );
-    setData((prev) => reconcileWithOptimistic(prev, optimisticRef.current, now));
-  }, []);
+    const base = lastRawBackendRef.current ?? latestDataRef.current;
+    const reconciled = reconcileWithOptimistic(base, optimisticRef.current, now);
+    commitStateWithSharing(reconciled);
+  }, [commitStateWithSharing]);
 
   const clearProbeTimer = useCallback(() => {
     if (probeTimerRef.current !== null) {
@@ -333,21 +762,51 @@ export function useSentinel(): SentinelController {
     }
   }, []);
 
+  const ensureSimulator = useCallback(async (): Promise<StandaloneSentinelSimulator> => {
+    if (simulatorRef.current) {
+      return simulatorRef.current;
+    }
+    if (simLoadingRef.current) {
+      return simLoadingRef.current;
+    }
+
+    const loader = import('../services/demoSimulator').then((mod) => {
+      const sim = new mod.StandaloneSentinelSimulator();
+      simulatorRef.current = sim;
+      simUnsubRef.current?.();
+      simUnsubRef.current = sim.subscribe((nextSimState) => {
+        if (!disposedRef.current && !backendConnectedRef.current) {
+          commitStateWithSharing(nextSimState);
+        }
+      });
+      return sim;
+    });
+
+    simLoadingRef.current = loader;
+    try {
+      return await loader;
+    } finally {
+      simLoadingRef.current = null;
+    }
+  }, [commitStateWithSharing]);
+
   const enterStandaloneDemo = useCallback(() => {
     backendConnectedRef.current = false;
+    lastRawBackendRef.current = null;
     clearOptimisticOverrides();
     if (socketRef.current) {
       socketRef.current.stop();
       socketRef.current = null;
     }
-    const sim = simulatorRef.current;
-    if (sim && !disposedRef.current) {
-      sim.start();
-      const snap = sim.getSnapshot();
-      latestDataRef.current = snap;
-      setData(snap);
-    }
-  }, [clearOptimisticOverrides]);
+    // Reset any backend auth lock/modal immediately on failover to standalone_demo
+    window.dispatchEvent(new CustomEvent(AUTH_RESET_EVENT));
+    void ensureSimulator().then((sim) => {
+      if (!disposedRef.current && !backendConnectedRef.current) {
+        sim.start();
+        commitStateWithSharing(sim.getSnapshot());
+      }
+    });
+  }, [clearOptimisticOverrides, commitStateWithSharing, ensureSimulator]);
 
   const scheduleNextProbeRef = useRef<() => void>(() => {});
 
@@ -362,6 +821,9 @@ export function useSentinel(): SentinelController {
       backendConnectedRef.current = true;
       simulatorRef.current?.stop();
       applyBackendSnapshot(initialState);
+
+      // Notify AuthProvider so it fetches `/api/auth/me` immediately upon backend discovery
+      window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT));
 
       if (socketRef.current) {
         socketRef.current.stop();
@@ -402,13 +864,15 @@ export function useSentinel(): SentinelController {
       }
     } catch {
       if (!disposedRef.current && !backendConnectedRef.current) {
+        // Backend offline: lazily spin up standalone browser simulator without blocking live Pi 5 boots
+        enterStandaloneDemo();
         probeAttemptRef.current += 1;
         scheduleNextProbeRef.current();
       }
     } finally {
       probingRef.current = false;
     }
-  }, [enterBackendMode]);
+  }, [enterBackendMode, enterStandaloneDemo]);
 
   useEffect(() => {
     scheduleNextProbeRef.current = () => {
@@ -417,7 +881,7 @@ export function useSentinel(): SentinelController {
       }
       clearProbeTimer();
       const idx = Math.min(probeAttemptRef.current, PROBE_BACKOFF_MS.length - 1);
-      const delay = PROBE_BACKOFF_MS[idx];
+      const delay = PROBE_BACKOFF_MS[idx]!;
       probeTimerRef.current = window.setTimeout(() => {
         probeTimerRef.current = null;
         void probeBackend();
@@ -427,22 +891,9 @@ export function useSentinel(): SentinelController {
 
   useEffect(() => {
     disposedRef.current = false;
-    const sim = simulatorRef.current!;
 
-    const unsubscribe = sim.subscribe((nextSimState) => {
-      if (!disposedRef.current && !backendConnectedRef.current) {
-        latestDataRef.current = nextSimState;
-        setData(nextSimState);
-      }
-    });
-
-    // Boot instantaneously in standalone_demo (0ms, no blank loading state)
-    sim.start();
-    const initialSnap = sim.getSnapshot();
-    latestDataRef.current = initialSnap;
-    setData(initialSnap);
-
-    // Probe live Python/Raspberry Pi 5 backend silently in background
+    // Probe live Python/Raspberry Pi 5 backend immediately in background;
+    // falls back to lazily-loaded standalone simulator if unreachable.
     void probeBackend();
 
     const handleVisibility = () => {
@@ -459,8 +910,9 @@ export function useSentinel(): SentinelController {
       document.removeEventListener('visibilitychange', handleVisibility);
       clearProbeTimer();
       clearOptimisticOverrides();
-      unsubscribe();
-      sim.stop();
+      simUnsubRef.current?.();
+      simUnsubRef.current = null;
+      simulatorRef.current?.stop();
       if (socketRef.current) {
         socketRef.current.stop();
         socketRef.current = null;
@@ -491,11 +943,14 @@ export function useSentinel(): SentinelController {
         onSuccess?: (result: T) => void;
         onRevert?: () => void;
       }
-    ): Promise<void> => {
-      const sim = simulatorRef.current!;
+    ): Promise<ActionResult> => {
       if (!backendConnectedRef.current) {
-        simFallback(sim);
-        return;
+        const sim = await ensureSimulator();
+        if (!disposedRef.current && !backendConnectedRef.current) {
+          sim.start();
+          simFallback(sim);
+        }
+        return { ok: true };
       }
 
       options?.onOptimistic?.();
@@ -506,27 +961,66 @@ export function useSentinel(): SentinelController {
           options?.onSuccess?.(result);
         }
         await refreshIfSocketIdle();
+        return { ok: true };
       } catch (err) {
         if (err instanceof ApiError && err.isNetworkError) {
           enterStandaloneDemo();
-          simFallback(sim);
+          const sim = await ensureSimulator();
+          if (!disposedRef.current && !backendConnectedRef.current) {
+            sim.start();
+            simFallback(sim);
+          }
           scheduleNextProbeRef.current();
-          return;
+          return { ok: true };
         }
+
+        // Honest error handling: revert optimistic state immediately & return structured ActionResult!
         if (!disposedRef.current && backendConnectedRef.current) {
           options?.onRevert?.();
-          try {
-            const truth = await fetchStatus(STATUS_PROBE_TIMEOUT_MS);
-            if (!disposedRef.current && backendConnectedRef.current) {
-              applyBackendSnapshot(truth);
+          commitOptimisticNow();
+          // Skip redundant /api/status fetch on 401/403 (state didn't mutate & avoids 401 storms)
+          const status = err instanceof ApiError ? err.status : 0;
+          if (status !== 401 && status !== 403 && !socketRef.current?.isConnected()) {
+            try {
+              const truth = await fetchStatus(STATUS_PROBE_TIMEOUT_MS);
+              if (!disposedRef.current && backendConnectedRef.current) {
+                applyBackendSnapshot(truth);
+              }
+            } catch {
+              // Ignore secondary refresh failure
             }
-          } catch {
-            // Ignore secondary refresh error
           }
         }
+
+        if (err instanceof ApiError) {
+          return {
+            ok: false,
+            error: {
+              status: err.status,
+              code: err.code,
+              message: err.message,
+              retryAfter: err.retryAfter,
+            },
+          };
+        }
+
+        return {
+          ok: false,
+          error: {
+            status: 0,
+            code: 'unknown_error',
+            message: err instanceof Error ? err.message : 'Action failed',
+          },
+        };
       }
     },
-    [applyBackendSnapshot, enterStandaloneDemo, refreshIfSocketIdle]
+    [
+      applyBackendSnapshot,
+      commitOptimisticNow,
+      ensureSimulator,
+      enterStandaloneDemo,
+      refreshIfSocketIdle,
+    ]
   );
 
   const actions = useMemo<SentinelActions>(
@@ -668,10 +1162,10 @@ export function useSentinel(): SentinelController {
           (sim) => sim.updateZone(spotId, zone)
         ),
 
-      captureReference: (spotId?: string) =>
+      captureReference: (spotId?: string, opts?: CaptureReferenceOptions) =>
         runAction(
-          () => sentinelApi.postCaptureReference(spotId),
-          (sim) => sim.captureReference(spotId)
+          () => sentinelApi.postCaptureReference(spotId, opts),
+          (sim) => sim.captureReference(spotId, opts)
         ),
 
       moveGimbal: (yaw?: number, pitch?: number) => {
@@ -846,9 +1340,12 @@ export function useSentinel(): SentinelController {
       calibrateGimbal: async (
         axis: 'both' | 'yaw' | 'pitch',
         confirm: string
-      ): Promise<{ ok: boolean; message: string }> => {
-        const sim = simulatorRef.current!;
+      ): Promise<CalibrationActionResult> => {
         if (!backendConnectedRef.current) {
+          const sim = await ensureSimulator();
+          if (!disposedRef.current && !backendConnectedRef.current) {
+            sim.start();
+          }
           return sim.calibrateGimbal(axis, confirm);
         }
         try {
@@ -857,10 +1354,26 @@ export function useSentinel(): SentinelController {
           if (err instanceof ApiError && err.isNetworkError) {
             enterStandaloneDemo();
             scheduleNextProbeRef.current();
+            const sim = await ensureSimulator();
+            if (!disposedRef.current && !backendConnectedRef.current) {
+              sim.start();
+            }
             return sim.calibrateGimbal(axis, confirm);
           }
           const message = err instanceof Error ? err.message : 'Calibration request failed.';
-          return { ok: false, message };
+          return {
+            ok: false,
+            message,
+            error:
+              err instanceof ApiError
+                ? {
+                    status: err.status,
+                    code: err.code,
+                    message: err.message,
+                    retryAfter: err.retryAfter,
+                  }
+                : { status: 0, code: 'calibration_rejected', message },
+          };
         }
       },
 
@@ -1062,7 +1575,7 @@ export function useSentinel(): SentinelController {
         );
       },
     }),
-    [commitOptimisticNow, enterStandaloneDemo, nextToken, runAction]
+    [commitOptimisticNow, ensureSimulator, enterStandaloneDemo, nextToken, runAction]
   );
 
   const streamUrl = data.connection === 'standalone_demo' ? null : getStreamUrl(overlay);

@@ -1,4 +1,6 @@
 import type {
+  CalibrationActionResult,
+  CaptureReferenceOptions,
   CleanupAction,
   GimbalTelemetry,
   IncidentRecord,
@@ -20,12 +22,22 @@ const CALIBRATION_TIMEOUT_MS = 12000;
 export class ApiError extends Error {
   readonly status: number;
   readonly isNetworkError: boolean;
+  readonly code?: string;
+  readonly retryAfter?: number;
 
-  constructor(message: string, status = 0, isNetworkError = false) {
+  constructor(
+    message: string,
+    status = 0,
+    isNetworkError = false,
+    code?: string,
+    retryAfter?: number
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.isNetworkError = isNetworkError;
+    this.code = code;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -47,6 +59,23 @@ export function isSentinelState(value: unknown): value is SentinelState {
     Array.isArray(obj.detections) &&
     Array.isArray(obj.incidents)
   );
+}
+
+function parseRetryAfter(
+  payload: Record<string, unknown>,
+  res: Response
+): number | undefined {
+  if (typeof payload.retry_after === 'number' && Number.isFinite(payload.retry_after)) {
+    return Math.max(1, Math.ceil(payload.retry_after));
+  }
+  const headerVal = res.headers.get('retry-after');
+  if (headerVal) {
+    const parsed = Number(headerVal);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.ceil(parsed);
+    }
+  }
+  return undefined;
 }
 
 async function requestJson<T>(
@@ -82,27 +111,50 @@ async function requestJson<T>(
 
     if (!res.ok) {
       let detail = `HTTP ${res.status}`;
+      let code: string | undefined;
+      let retryAfter: number | undefined;
+
       if (isJson) {
         try {
           const errPayload = (await res.json()) as Record<string, unknown>;
-          if (typeof errPayload.message === 'string') {
+          if (typeof errPayload.code === 'string' && errPayload.code.length > 0) {
+            code = errPayload.code;
+          }
+          if (typeof errPayload.message === 'string' && errPayload.message.length > 0) {
             detail = errPayload.message;
-          } else if (typeof errPayload.detail === 'string') {
+          } else if (typeof errPayload.detail === 'string' && errPayload.detail.length > 0) {
             detail = errPayload.detail;
           }
+          retryAfter = parseRetryAfter(errPayload, res);
         } catch {
           // Ignore invalid JSON error payload
         }
+      } else {
+        retryAfter = parseRetryAfter({}, res);
       }
+
+      if (!code && res.status === 429) {
+        code = 'rate_limited';
+      }
+
       if (res.status === 401) {
-        // Control endpoints need the admin login; let the UI open the sign-in dialog.
-        window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT, { detail }));
+        // Control endpoints need the admin login; let AuthContext open the sign-in dialog.
+        window.dispatchEvent(
+          new CustomEvent(AUTH_REQUIRED_EVENT, {
+            detail: { message: detail, code, path },
+          })
+        );
       }
-      throw new ApiError(detail, res.status, false);
+      throw new ApiError(detail, res.status, false, code, retryAfter);
     }
 
     if (!isJson) {
-      throw new ApiError('Unexpected non-JSON response from API endpoint', res.status, true);
+      throw new ApiError(
+        'Unexpected non-JSON response from API endpoint',
+        res.status,
+        true,
+        'non_json'
+      );
     }
 
     return (await res.json()) as T;
@@ -111,7 +163,7 @@ async function requestJson<T>(
       throw err;
     }
     const message = err instanceof Error ? err.message : 'Network request failed';
-    throw new ApiError(message, 0, true);
+    throw new ApiError(message, 0, true, 'network_error');
   } finally {
     window.clearTimeout(timer);
   }
@@ -119,6 +171,7 @@ async function requestJson<T>(
 
 export const AUTH_REQUIRED_EVENT = 'sentinel:auth-required';
 export const AUTH_CHANGED_EVENT = 'sentinel:auth-changed';
+export const AUTH_RESET_EVENT = 'sentinel:auth-reset';
 
 export interface AuthInfo {
   auth_enabled: boolean;
@@ -128,34 +181,109 @@ export interface AuthInfo {
 }
 
 export function fetchAuthMe(): Promise<AuthInfo> {
-  return requestJson<AuthInfo>('/api/auth/me');
+  return requestJson<AuthInfo>('/api/auth/me', {
+    method: 'GET',
+    timeoutMs: STATUS_PROBE_TIMEOUT_MS,
+  });
 }
 
-export async function postLogin(username: string, password: string): Promise<{ ok: boolean }> {
-  const res = await fetch('/api/auth/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ username, password }),
-    cache: 'no-store',
-  });
-  let payload: Record<string, unknown> = {};
+export async function postLogin(
+  username: string,
+  password: string
+): Promise<{ ok: boolean }> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS);
+
   try {
-    payload = (await res.json()) as Record<string, unknown>;
-  } catch {
-    // ignore
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ username, password }),
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = (await res.json()) as Record<string, unknown>;
+    } catch {
+      // Ignore invalid JSON body
+    }
+
+    if (!res.ok) {
+      const code =
+        typeof payload.code === 'string' && payload.code.length > 0
+          ? payload.code
+          : res.status === 429
+            ? 'rate_limited'
+            : res.status === 401
+              ? 'bad_credentials'
+              : 'error';
+      const detail =
+        typeof payload.detail === 'string' && payload.detail.length > 0
+          ? payload.detail
+          : typeof payload.message === 'string' && payload.message.length > 0
+            ? payload.message
+            : code;
+      const retryAfter = parseRetryAfter(payload, res);
+      throw new ApiError(detail, res.status, false, code, retryAfter);
+    }
+
+    window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT));
+    return { ok: true };
+  } catch (err) {
+    if (err instanceof ApiError) {
+      throw err;
+    }
+    const message = err instanceof Error ? err.message : 'Network request failed';
+    throw new ApiError(message, 0, true, 'network_error');
+  } finally {
+    window.clearTimeout(timer);
   }
-  if (!res.ok) {
-    const code = typeof payload.code === 'string' ? payload.code : res.status === 429 ? 'rate_limited' : 'error';
-    throw new ApiError(code, res.status, false);
-  }
-  window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT));
-  return { ok: true };
 }
 
 export async function postLogout(): Promise<{ ok: boolean }> {
-  await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' });
-  window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT));
-  return { ok: true };
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS);
+
+  try {
+    const res = await fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      let code: string | undefined;
+      try {
+        const payload = (await res.json()) as Record<string, unknown>;
+        if (typeof payload.code === 'string') {
+          code = payload.code;
+        }
+        if (typeof payload.detail === 'string') {
+          detail = payload.detail;
+        } else if (typeof payload.message === 'string') {
+          detail = payload.message;
+        }
+      } catch {
+        // Ignore non-JSON error body
+      }
+      throw new ApiError(detail, res.status, false, code);
+    }
+
+    window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT));
+    return { ok: true };
+  } catch (err) {
+    if (err instanceof ApiError) {
+      throw err;
+    }
+    const message = err instanceof Error ? err.message : 'Network request failed';
+    throw new ApiError(message, 0, true, 'network_error');
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 export function getStreamUrl(overlay: OverlayMode): string {
@@ -173,7 +301,7 @@ export async function fetchStatus(timeoutMs = STATUS_PROBE_TIMEOUT_MS): Promise<
     timeoutMs,
   });
   if (!isSentinelState(data)) {
-    throw new ApiError('Invalid SentinelState payload from /api/status', 200, true);
+    throw new ApiError('Invalid SentinelState payload from /api/status', 200, true, 'invalid_state');
   }
   return data;
 }
@@ -218,10 +346,23 @@ export function postUpdateZone(
   });
 }
 
-export function postCaptureReference(spotId?: string): Promise<{ ok: boolean }> {
+export function postCaptureReference(
+  spotId?: string,
+  opts?: CaptureReferenceOptions
+): Promise<{ ok: boolean; spot_id?: string; message?: string }> {
+  const body: { spot_id?: string; force?: boolean; reason?: string } = {};
+  if (spotId) {
+    body.spot_id = spotId;
+  }
+  if (opts?.force) {
+    body.force = true;
+  }
+  if (typeof opts?.reason === 'string' && opts.reason.trim().length > 0) {
+    body.reason = opts.reason.trim();
+  }
   return requestJson('/api/reference/capture', {
     method: 'POST',
-    body: spotId ? { spot_id: spotId } : {},
+    body,
   });
 }
 
@@ -270,20 +411,53 @@ export function postGimbalTorque(
 export async function postGimbalCalibrate(
   axis: 'both' | 'yaw' | 'pitch',
   confirm: string
-): Promise<{ ok: boolean; message: string }> {
+): Promise<CalibrationActionResult> {
   try {
-    const res = await requestJson<{ ok?: boolean; message?: string }>('/api/gimbal/calibrate', {
+    const res = await requestJson<{
+      ok?: boolean;
+      message?: string;
+      code?: string;
+      yaw?: number;
+      pitch?: number;
+      yaw_offset?: number;
+      pitch_offset?: number;
+    }>('/api/gimbal/calibrate', {
       method: 'POST',
       body: { axis, confirm },
       timeoutMs: CALIBRATION_TIMEOUT_MS,
     });
-    return {
-      ok: Boolean(res.ok),
-      message: res.message ?? (res.ok ? 'Calibration complete.' : 'Calibration rejected.'),
-    };
+    const ok = Boolean(res.ok);
+    const message = res.message ?? (ok ? 'Calibration complete.' : 'Calibration rejected.');
+    return ok
+      ? {
+          ok: true,
+          message,
+          yaw: res.yaw,
+          pitch: res.pitch,
+          yaw_offset: res.yaw_offset,
+          pitch_offset: res.pitch_offset,
+        }
+      : {
+          ok: false,
+          message,
+          yaw: res.yaw,
+          pitch: res.pitch,
+          yaw_offset: res.yaw_offset,
+          pitch_offset: res.pitch_offset,
+          error: { status: 400, code: res.code ?? 'calibration_rejected', message },
+        };
   } catch (err) {
     if (err instanceof ApiError && !err.isNetworkError) {
-      return { ok: false, message: err.message };
+      return {
+        ok: false,
+        message: err.message,
+        error: {
+          status: err.status,
+          code: err.code,
+          message: err.message,
+          retryAfter: err.retryAfter,
+        },
+      };
     }
     throw err;
   }
@@ -552,6 +726,9 @@ export class SentinelTelemetrySocket {
 }
 
 export const sentinelApi = {
+  fetchAuthMe,
+  postLogin,
+  postLogout,
   fetchStatus,
   getStreamUrl,
   getTelemetryWsUrl,

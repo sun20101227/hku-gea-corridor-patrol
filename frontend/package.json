@@ -1,9 +1,9 @@
 {
   "name": "corridor-sentinel-frontend",
   "private": true,
-  "version": "1.0.0",
+  "version": "3.1.0",
   "type": "module",
-  "description": "HKU GEA Corridor Sentinel — Autonomous Dual-Axis Gimbal Vision Console",
+  "description": "HKU GEA Corridor Flammable Patrol (monster maker) — Dual-Axis Gimbal & Hazard Patrol Console",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",

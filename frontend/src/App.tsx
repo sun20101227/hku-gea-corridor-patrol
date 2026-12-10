@@ -1,10 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
   Bell,
   BellOff,
   BookmarkCheck,
   Camera,
   CheckCircle2,
+  ChevronDown,
   FastForward,
   Globe,
   Layers,
@@ -15,24 +26,41 @@ import {
   Scan,
   ShieldCheck,
   SlidersHorizontal,
+  X,
 } from 'lucide-react';
-import { useLocale } from './i18n';
+import { useAuth } from './contexts/AuthContext';
+import {
+  formatClock,
+  formatHostPlatform,
+  formatSpotLabel,
+  localizeBackendError,
+  useLocale,
+} from './i18n';
 import { useSentinel } from './hooks/useSentinel';
+import { getScenarioSpec, SCENARIO_BY_HOTKEY } from './lib/scenarios';
+import { isAnyModalOpen } from './motion';
 import { TopBar } from './components/TopBar';
 import { DetectorBanner } from './components/DetectorBanner';
 import { VisionViewport } from './components/VisionViewport';
 import { GimbalHud } from './components/GimbalHud';
-import { CalibrationModal } from './components/CalibrationModal';
 import { OpsAnalytics } from './components/OpsAnalytics';
 import type {
+  ActionResult,
   CleanupAction,
+  PidConfig,
   RecognitionConfigPatch,
+  ReviewAction,
   SentinelState,
   SimScenario,
+  SystemMode,
+  ThresholdConfig,
 } from './types/sentinel';
+
+const CalibrationModal = lazy(() => import('./components/CalibrationModal'));
 
 type ThemeMode = 'dark' | 'light';
 type AmbientState = 'clear' | 'p1' | 'warn' | 'review';
+type ToastTone = 'info' | 'success' | 'warn' | 'error';
 type ToastKind =
   | 'capture'
   | 'torque'
@@ -47,49 +75,21 @@ type ToastKind =
   | 'cleanup'
   | 'recognition'
   | 'chime_on'
-  | 'chime_off';
+  | 'chime_off'
+  | 'warn'
+  | 'error';
 
-interface DynamicToastState {
+interface ToastDescriptor {
   id: number;
   kind: ToastKind;
-  message: string;
-}
-
-const SCENARIO_SHORTCUTS: readonly {
-  key: string;
-  scenario: SimScenario;
+  tone: ToastTone;
   zh: string;
   en: string;
-}[] = [
-  { key: '1', scenario: 'clear', zh: '通道畅通', en: 'Clear Corridor' },
-  {
-    key: '2',
-    scenario: 'metal_chair',
-    zh: '金属椅（不易燃）',
-    en: 'Metal Chair (Non-Flammable)',
-  },
-  {
-    key: '3',
-    scenario: 'cardboard_boxes',
-    zh: '纸箱堆（易燃）',
-    en: 'Cardboard Boxes (Flammable)',
-  },
-  { key: '4', scenario: 'mixed_compare', zh: '同框对比', en: 'Mixed Comparison' },
-  {
-    key: '5',
-    scenario: 'unknown_item',
-    zh: '未知物（认不出）',
-    en: 'Unknown Item',
-  },
-  { key: '6', scenario: 'occluded', zh: '挡镜头（看不清）', en: 'Lens Occluded' },
-  {
-    key: '7',
-    scenario: 'unknown_spot',
-    zh: '未知位置',
-    en: 'Unknown Spot',
-  },
-  { key: '8', scenario: 'dim_light', zh: '低照度（看不清）', en: 'Dim Light' },
-];
+  exiting: boolean;
+}
+
+const MAX_TOASTS = 3;
+const TOAST_EXIT_MS = 170;
 
 function getInitialTheme(): ThemeMode {
   try {
@@ -112,11 +112,18 @@ function getInitialSoundMuted(): boolean {
 }
 
 function resolveAmbientState(data: SentinelState): AmbientState {
-  const topItem = data.cleanup_queue?.[0];
+  const activeItems = (data.cleanup_queue ?? []).filter(
+    (item) => item.review_status === 'pending' || item.review_status === 'confirm_correct'
+  );
+  const hasActiveP1Hazard = activeItems.some(
+    (item) =>
+      (item.category === 'flammable' && item.hazard_score > 6.0) ||
+      item.flags.includes('exit_obstruction')
+  );
   if (
     data.sound_alert_active ||
-    (topItem && topItem.category === 'flammable' && topItem.hazard_score > 6.0) ||
-    data.priority === 'P1_FLAMMABLE'
+    hasActiveP1Hazard ||
+    (data.priority === 'P1_FLAMMABLE' && data.v3_state !== 'CLEAR')
   ) {
     return 'p1';
   }
@@ -148,44 +155,39 @@ function resolveAmbientState(data: SentinelState): AmbientState {
   return 'clear';
 }
 
-function formatSyncTime(iso: string): string {
-  if (!iso) return '--:--:--';
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return '--:--:--';
-  return parsed.toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-}
-
-function formatHostPlatform(raw: string | undefined, locale: 'zh' | 'en'): string {
-  const base = raw?.trim() || 'Raspberry Pi 5';
-  if (locale === 'en') return base;
-  return base
-    .replace(/Windows Dev \(Sim\)/gi, 'Windows 开发仿真')
-    .replace(/Simulated/gi, '仿真')
-    .replace(/\(Sim\)/gi, '（仿真）');
-}
-
 function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
+  if (!(target instanceof Element)) return false;
+  const tag = target.tagName.toUpperCase();
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  return target.isContentEditable;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  return Boolean(target.closest('[contenteditable="true"], [role="textbox"], [role="combobox"]'));
+}
+
+function isInteractiveOrEditableTarget(target: EventTarget | null): boolean {
+  if (isEditableTarget(target)) return true;
+  if (!(target instanceof Element)) return false;
+  return Boolean(
+    target.closest(
+      'button, a[href], summary, [role="button"], [role="switch"], [role="tab"], [role="radio"], [role="slider"], [role="checkbox"], [role="menuitem"], [role="listbox"]'
+    )
+  );
+}
+
+function isAuthError(res: ActionResult): boolean {
+  const status = res.error?.status;
+  const code = (res.error?.code ?? '').toLowerCase();
+  return status === 401 || code === 'auth_required' || code === 'unauthorized';
 }
 
 /**
- * Plays a crisp, refined two-tone Apple glass-bell chime via Web Audio API
+ * Plays a crisp two-tone local alert chime via Web Audio API
  * (100% offline, zero external media files).
  */
-function playTwoToneAppleChime(ctxRef: { current: AudioContext | null }): void {
+function playTwoToneAlertChime(ctxRef: { current: AudioContext | null }): void {
   try {
     const AudioCtx =
       window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     if (!ctxRef.current || ctxRef.current.state === 'closed') {
@@ -202,7 +204,7 @@ function playTwoToneAppleChime(ctxRef: { current: AudioContext | null }): void {
       overtoneFreq: number,
       startOffset: number,
       duration: number,
-      peakGain: number,
+      peakGain: number
     ) => {
       const start = now + startOffset;
       const stop = start + duration;
@@ -232,7 +234,7 @@ function playTwoToneAppleChime(ctxRef: { current: AudioContext | null }): void {
       overtone.stop(stop + 0.02);
     };
 
-    // Refined E5 -> B5 ascending two-tone glass chime
+    // Crisp E5 -> B5 ascending two-tone alert chime
     scheduleTone(659.25, 1318.5, 0.01, 0.28, 0.13);
     scheduleTone(987.77, 1975.53, 0.17, 0.44, 0.15);
   } catch {
@@ -240,116 +242,116 @@ function playTwoToneAppleChime(ctxRef: { current: AudioContext | null }): void {
   }
 }
 
-function ToastBadge({ kind }: { kind: ToastKind }) {
-  switch (kind) {
-    case 'capture':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0A84FF] text-white">
-          <Camera className="h-3 w-3" strokeWidth={2.2} />
-        </span>
-      );
-    case 'torque':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#FF9F0A] text-white">
-          <Power className="h-3 w-3" strokeWidth={2.2} />
-        </span>
-      );
-    case 'pose':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#30D158] text-white">
-          <BookmarkCheck className="h-3 w-3" strokeWidth={2.2} />
-        </span>
-      );
-    case 'zone':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0A84FF] text-white">
-          <Scan className="h-3 w-3" strokeWidth={2.2} />
-        </span>
-      );
-    case 'patrol_on':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#30D158] text-white">
-          <Play className="h-2.5 w-2.5 fill-current" />
-        </span>
-      );
-    case 'patrol_off':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#8E8E93] text-white">
-          <Pause className="h-2.5 w-2.5 fill-current" />
-        </span>
-      );
-    case 'scenario':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#BF5AF2] text-white">
-          <Layers className="h-3 w-3" strokeWidth={2.2} />
-        </span>
-      );
-    case 'locale':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#5E5CE6] text-white">
-          <Globe className="h-3 w-3" strokeWidth={2.2} />
-        </span>
-      );
-    case 'stage':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0A84FF] text-white">
-          <Presentation className="h-3 w-3" strokeWidth={2.2} />
-        </span>
-      );
-    case 'round':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#FF9F0A] text-white">
-          <FastForward className="h-3 w-3" strokeWidth={2.2} />
-        </span>
-      );
-    case 'cleanup':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#30D158] text-white">
-          <CheckCircle2 className="h-3 w-3" strokeWidth={2.2} />
-        </span>
-      );
-    case 'recognition':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#5E5CE6] text-white">
-          <SlidersHorizontal className="h-3 w-3" strokeWidth={2.2} />
-        </span>
-      );
-    case 'chime_on':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#FF453A] text-white">
-          <Bell className="h-3 w-3" strokeWidth={2.2} />
-        </span>
-      );
-    case 'chime_off':
-      return (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#8E8E93] text-white">
-          <BellOff className="h-3 w-3" strokeWidth={2.2} />
-        </span>
-      );
+function getToneBg(tone: ToastTone): string {
+  switch (tone) {
+    case 'success':
+      return 'var(--sem-clear-solid)';
+    case 'warn':
+      return 'var(--sem-warn-solid)';
+    case 'error':
+      return 'var(--sem-danger-solid)';
+    default:
+      return 'var(--sem-brand-solid)';
   }
+}
+
+function ToastBadge({ kind, tone }: { kind: ToastKind; tone: ToastTone }) {
+  const icon = (() => {
+    switch (kind) {
+      case 'capture':
+        return <Camera className="h-3 w-3" strokeWidth={2.2} />;
+      case 'torque':
+        return <Power className="h-3 w-3" strokeWidth={2.2} />;
+      case 'pose':
+        return <BookmarkCheck className="h-3 w-3" strokeWidth={2.2} />;
+      case 'zone':
+        return <Scan className="h-3 w-3" strokeWidth={2.2} />;
+      case 'patrol_on':
+        return <Play className="h-2.5 w-2.5 fill-current" />;
+      case 'patrol_off':
+        return <Pause className="h-2.5 w-2.5 fill-current" />;
+      case 'scenario':
+        return <Layers className="h-3 w-3" strokeWidth={2.2} />;
+      case 'locale':
+        return <Globe className="h-3 w-3" strokeWidth={2.2} />;
+      case 'stage':
+        return <Presentation className="h-3 w-3" strokeWidth={2.2} />;
+      case 'round':
+        return <FastForward className="h-3 w-3" strokeWidth={2.2} />;
+      case 'cleanup':
+        return <CheckCircle2 className="h-3 w-3" strokeWidth={2.2} />;
+      case 'recognition':
+        return <SlidersHorizontal className="h-3 w-3" strokeWidth={2.2} />;
+      case 'chime_on':
+        return <Bell className="h-3 w-3" strokeWidth={2.2} />;
+      case 'chime_off':
+        return <BellOff className="h-3 w-3" strokeWidth={2.2} />;
+      case 'warn':
+        return <AlertTriangle className="h-3 w-3" strokeWidth={2.2} />;
+      case 'error':
+        return <AlertCircle className="h-3 w-3" strokeWidth={2.2} />;
+    }
+  })();
+
+  return (
+    <span
+      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white"
+      style={{ backgroundColor: getToneBg(tone) }}
+      aria-hidden="true"
+    >
+      {icon}
+    </span>
+  );
 }
 
 export function App() {
   const { locale, toggleLocale, t, spotLabel } = useLocale();
   const { data, overlay, setOverlay, streamUrl, actions } = useSentinel();
+  const { isWriteLocked, modalOpen: authModalOpen, openSignIn } = useAuth();
 
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [projectorMode, setProjectorMode] = useState(false);
+  const [stageControlsOpen, setStageControlsOpen] = useState(false);
   const [calibrationOpen, setCalibrationOpen] = useState(false);
+  const [calibrationMounted, setCalibrationMounted] = useState(false);
   const [soundMuted, setSoundMuted] = useState<boolean>(getInitialSoundMuted);
-  const [toast, setToast] = useState<DynamicToastState | null>(null);
+  const [toasts, setToasts] = useState<ToastDescriptor[]>([]);
 
-  const toastTimerRef = useRef<number | null>(null);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
+  const toastExitTimersRef = useRef<Map<number, number>>(new Map());
   const toastSeqRef = useRef(0);
+  const lastToastDedupRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   const audioCtxRef = useRef<AudioContext | null>(null);
   const prevSoundAlertRef = useRef<boolean>(false);
   const prevAlertRoundRef = useRef<number>(0);
+  const isEditingZoneRef = useRef<boolean>(false);
+
+  // Latest-state ref keeps callbacks & global keydown handler completely stable across 5-20Hz ticks
+  const latestRef = useRef({
+    data,
+    locale,
+    projectorMode,
+    calibrationOpen,
+    authModalOpen,
+    isWriteLocked,
+  });
+
+  useEffect(() => {
+    latestRef.current = {
+      data,
+      locale,
+      projectorMode,
+      calibrationOpen,
+      authModalOpen,
+      isWriteLocked,
+    };
+  }, [data, locale, projectorMode, calibrationOpen, authModalOpen, isWriteLocked]);
 
   const ambientState = useMemo(() => resolveAmbientState(data), [data]);
 
   const activeSpot = useMemo(
     () => data.presets.find((p) => p.id === data.active_spot_id) ?? null,
-    [data.presets, data.active_spot_id],
+    [data.presets, data.active_spot_id]
   );
 
   // Sync document title to active locale (Section 2 monster maker brand)
@@ -385,7 +387,7 @@ export function App() {
     }
   }, [soundMuted]);
 
-  // Unlock AudioContext cleanly on first user gesture so stage chimes never stall
+  // Unlock AudioContext cleanly on first user gesture
   useEffect(() => {
     const unlock = () => {
       if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
@@ -403,28 +405,127 @@ export function App() {
     };
   }, []);
 
-  const showToast = useCallback((kind: ToastKind, message: string) => {
-    toastSeqRef.current += 1;
-    setToast({ id: toastSeqRef.current, kind, message });
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, 2600);
-  }, []);
-
+  // Clean up pending toast timers on unmount
   useEffect(() => {
+    const timers = toastTimersRef.current;
+    const exitTimers = toastExitTimersRef.current;
     return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
+      timers.forEach((timerId) => window.clearTimeout(timerId));
+      timers.clear();
+      exitTimers.forEach((timerId) => window.clearTimeout(timerId));
+      exitTimers.clear();
     };
   }, []);
 
-  // Trigger crisp two-tone Apple chime when sound_alert_active rises (rounds >= 2 && score > 6)
-  // or escalates onto a new patrol round while active
+  const dismissToast = useCallback((id: number) => {
+    const liveTimer = toastTimersRef.current.get(id);
+    if (liveTimer !== undefined) {
+      window.clearTimeout(liveTimer);
+      toastTimersRef.current.delete(id);
+    }
+
+    setToasts((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, exiting: true } : item))
+    );
+
+    if (toastExitTimersRef.current.has(id)) return;
+    const exitTimer = window.setTimeout(() => {
+      toastExitTimersRef.current.delete(id);
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, TOAST_EXIT_MS);
+    toastExitTimersRef.current.set(id, exitTimer);
+  }, []);
+
+  const pauseToast = useCallback((id: number) => {
+    const liveTimer = toastTimersRef.current.get(id);
+    if (liveTimer !== undefined) {
+      window.clearTimeout(liveTimer);
+      toastTimersRef.current.delete(id);
+    }
+  }, []);
+
+  const resumeToast = useCallback(
+    (id: number, tone: ToastTone) => {
+      if (toastTimersRef.current.has(id) || toastExitTimersRef.current.has(id)) return;
+      const timer = window.setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        dismissToast(id);
+      }, tone === 'error' || tone === 'warn' ? 2400 : 1600);
+      toastTimersRef.current.set(id, timer);
+    },
+    [dismissToast]
+  );
+
+  const pushToast = useCallback(
+    (entry: { kind: ToastKind; tone: ToastTone; zh: string; en: string }) => {
+      const now = Date.now();
+      const dedupKey = `${entry.tone}:${entry.en}`;
+      if (
+        (entry.tone === 'error' || entry.tone === 'warn') &&
+        lastToastDedupRef.current.key === dedupKey &&
+        now - lastToastDedupRef.current.at < 1500
+      ) {
+        return;
+      }
+      lastToastDedupRef.current = { key: dedupKey, at: now };
+
+      toastSeqRef.current += 1;
+      const id = toastSeqRef.current;
+      const durationMs = entry.tone === 'error' || entry.tone === 'warn' ? 4200 : 2800;
+
+      setToasts((prev) => {
+        const next: ToastDescriptor[] = [
+          ...prev,
+          { id, ...entry, exiting: false },
+        ];
+        if (next.length > MAX_TOASTS) {
+          const evicted = next.slice(0, next.length - MAX_TOASTS);
+          evicted.forEach((old) => {
+            const tId = toastTimersRef.current.get(old.id);
+            if (tId !== undefined) {
+              window.clearTimeout(tId);
+              toastTimersRef.current.delete(old.id);
+            }
+            const eId = toastExitTimersRef.current.get(old.id);
+            if (eId !== undefined) {
+              window.clearTimeout(eId);
+              toastExitTimersRef.current.delete(old.id);
+            }
+          });
+          return next.slice(next.length - MAX_TOASTS);
+        }
+        return next;
+      });
+
+      const timer = window.setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        dismissToast(id);
+      }, durationMs);
+      toastTimersRef.current.set(id, timer);
+    },
+    [dismissToast]
+  );
+
+  const reportActionFailure = useCallback(
+    (res: ActionResult) => {
+      if (res.ok || isAuthError(res)) {
+        // On 401, AuthContext opens AdminAuth cleanly without toast spam
+        return;
+      }
+      const status = res.error?.status ?? 0;
+      const tone: ToastTone =
+        status === 403 || status === 409 || status === 422 ? 'warn' : 'error';
+      pushToast({
+        kind: tone === 'warn' ? 'warn' : 'error',
+        tone,
+        zh: localizeBackendError(res.error, 'zh'),
+        en: localizeBackendError(res.error, 'en'),
+      });
+    },
+    [pushToast]
+  );
+
+  // Trigger local two-tone chime when sound_alert_active rises or escalates on a new round
   useEffect(() => {
     const active = Boolean(data.sound_alert_active);
     const currentRound = data.patrol_round ?? 1;
@@ -432,7 +533,7 @@ export function App() {
     const roundEscalation = active && currentRound > prevAlertRoundRef.current;
 
     if ((risingEdge || roundEscalation) && !soundMuted) {
-      playTwoToneAppleChime(audioCtxRef);
+      playTwoToneAlertChime(audioCtxRef);
       prevAlertRoundRef.current = currentRound;
     } else if (!active) {
       prevAlertRoundRef.current = 0;
@@ -448,199 +549,440 @@ export function App() {
   const handleToggleSoundMuted = useCallback(() => {
     setSoundMuted((prev) => {
       const nextMuted = !prev;
-      showToast(
-        nextMuted ? 'chime_off' : 'chime_on',
+      pushToast(
         nextMuted
-          ? t('当场响铃提醒已静音', 'Alert chime muted')
-          : t(
-              '当场响铃提醒已开启（连续 2 轮且分 > 6 触发）',
-              'Alert chime enabled (>=2 rounds & score > 6)',
-            ),
+          ? {
+              kind: 'chime_off',
+              tone: 'info',
+              zh: '当场响铃提醒已静音',
+              en: 'Alert chime muted',
+            }
+          : {
+              kind: 'chime_on',
+              tone: 'warn',
+              zh: '当场响铃提醒已开启（连续 ≥2 轮且分 > 6 触发）',
+              en: 'Alert chime enabled (≥2 rounds & score > 6)',
+            }
       );
       return nextMuted;
     });
-  }, [showToast, t]);
+  }, [pushToast]);
 
   const handleToggleProjector = useCallback(() => {
     setProjectorMode((prev) => {
       const next = !prev;
-      showToast(
-        'stage',
-        next
-          ? t('已开启演讲大屏影院视图', 'Stage cinema mode enabled')
-          : t('已返回标准工作台视图', 'Returned to standard console'),
-      );
+      if (next) {
+        setStageControlsOpen(false);
+      }
+      pushToast({
+        kind: 'stage',
+        tone: 'info',
+        zh: next ? '已开启演讲大屏模式' : '已返回标准控制台',
+        en: next ? 'Stage mode enabled' : 'Returned to standard console',
+      });
       return next;
     });
-  }, [showToast, t]);
+  }, [pushToast]);
 
-  const handleCaptureReference = useCallback(() => {
-    void actions.captureReference();
-    const spotText = activeSpot
-      ? `${activeSpot.id} · ${spotLabel(activeSpot.name)}`
-      : data.active_spot_id;
-    showToast(
-      'capture',
-      `${t('已采集空楼道基准图', 'Baseline captured')} · ${spotText}`,
-    );
-  }, [actions, activeSpot, data.active_spot_id, showToast, spotLabel, t]);
+  const handleOpenCalibration = useCallback(() => {
+    setCalibrationMounted(true);
+    setCalibrationOpen(true);
+  }, []);
 
-  const handleAdvanceRound = useCallback(async () => {
-    const nextRound = (data.patrol_round ?? 1) + 1;
-    await actions.advanceRound();
-    showToast(
-      'round',
-      t(`已推进至第 ${nextRound} 轮巡查`, `Advanced to patrol round ${nextRound}`),
-    );
-  }, [actions, data.patrol_round, showToast, t]);
+  const handleCloseCalibration = useCallback(() => {
+    setCalibrationOpen(false);
+  }, []);
+
+  const handleEditingZoneChange = useCallback((editing: boolean) => {
+    isEditingZoneRef.current = editing;
+  }, []);
+
+  const handleCaptureReference = useCallback(async (): Promise<ActionResult> => {
+    const snap = latestRef.current;
+    if (snap.isWriteLocked) {
+      openSignIn(
+        snap.locale === 'zh'
+          ? '请先登录管理员账号以采集空楼道基准图'
+          : 'Sign in as admin to capture a corridor baseline',
+        () => void handleCaptureReference()
+      );
+      return {
+        ok: false,
+        error: { status: 401, code: 'auth_required', message: 'Admin sign-in required' },
+      };
+    }
+
+    const res = await actions.captureReference();
+    if (!res.ok) {
+      reportActionFailure(res);
+      return res;
+    }
+
+    const curData = latestRef.current.data;
+    const spot = curData.presets.find((p) => p.id === curData.active_spot_id);
+    const zhSpot = spot ? `${spot.id} · ${formatSpotLabel(spot.name, 'zh')}` : curData.active_spot_id;
+    const enSpot = spot ? `${spot.id} · ${formatSpotLabel(spot.name, 'en')}` : curData.active_spot_id;
+
+    pushToast({
+      kind: 'capture',
+      tone: 'success',
+      zh: `已采集空楼道基准图 · ${zhSpot}`,
+      en: `Baseline captured · ${enSpot}`,
+    });
+    return res;
+  }, [actions, openSignIn, pushToast, reportActionFailure]);
+
+  const handleAdvanceRound = useCallback(async (): Promise<ActionResult> => {
+    const snap = latestRef.current;
+    if (snap.isWriteLocked) {
+      openSignIn(
+        snap.locale === 'zh'
+          ? '请先登录管理员账号以推进巡查轮次'
+          : 'Sign in as admin to advance the patrol round',
+        () => void handleAdvanceRound()
+      );
+      return {
+        ok: false,
+        error: { status: 401, code: 'auth_required', message: 'Admin sign-in required' },
+      };
+    }
+
+    const nextRound = (snap.data.patrol_round ?? 1) + 1;
+    const res = await actions.advanceRound();
+    if (!res.ok) {
+      reportActionFailure(res);
+      return res;
+    }
+
+    pushToast({
+      kind: 'round',
+      tone: 'warn',
+      zh: `已推进至第 ${nextRound} 轮巡查`,
+      en: `Advanced to patrol Round ${nextRound}`,
+    });
+    return res;
+  }, [actions, openSignIn, pushToast, reportActionFailure]);
 
   const handleCleanupAction = useCallback(
-    async (itemId: string, action: CleanupAction) => {
-      await actions.reviewCleanupItem(itemId, action);
+    async (itemId: string, action: CleanupAction): Promise<ActionResult> => {
+      const res = await actions.reviewCleanupItem(itemId, action);
+      if (!res.ok) {
+        reportActionFailure(res);
+        return res;
+      }
+
       const labelMap: Record<CleanupAction, { zh: string; en: string }> = {
-        confirm_correct: { zh: '已确认识别正确', en: 'Confirmed accurate' },
-        mark_wrong: { zh: '已记录认错并归档', en: 'Marked incorrect' },
+        confirm_correct: { zh: '已核实识别正确', en: 'Verified accurate' },
+        mark_wrong: { zh: '已记录认错并归档', en: 'Marked incorrect & archived' },
         new_facility: {
-          zh: '已标记新设施并更新基准',
-          en: 'Marked new facility · Ref updated',
+          zh: '已标记新设施并更新基准图',
+          en: 'Marked new facility · Baseline updated',
         },
         mark_cleared: { zh: '已标记清理完成', en: 'Marked cleared' },
       };
       const entry = labelMap[action];
-      showToast('cleanup', t(entry.zh, entry.en));
+      pushToast({ kind: 'cleanup', tone: 'success', zh: entry.zh, en: entry.en });
+      return res;
     },
-    [actions, showToast, t],
+    [actions, pushToast, reportActionFailure]
   );
 
   const handleUpdateRecognitionConfig = useCallback(
-    async (patch: RecognitionConfigPatch) => {
-      await actions.updateRecognitionConfig(patch);
-      if (patch.mode) {
-        const modeText =
-          patch.mode === 'aruco'
-            ? 'ArUco 0-1-2'
-            : patch.mode === 'orb'
-              ? t('ORB 特征匹配', 'ORB Keypoints')
-              : t('自动认地点（ArUco/ORB）', 'Auto (ArUco/ORB)');
-        showToast(
-          'recognition',
-          `${t('认地点模式', 'Spot recognition')} · ${modeText}`,
-        );
-      } else if (typeof patch.repeat_threshold === 'number') {
-        showToast(
-          'recognition',
-          t(
-            `反复堆放门槛已设为 ${patch.repeat_threshold} 次`,
-            `Repeat-dumping threshold set to ${patch.repeat_threshold}×`,
-          ),
-        );
+    async (patch: RecognitionConfigPatch): Promise<ActionResult> => {
+      const res = await actions.updateRecognitionConfig(patch);
+      if (!res.ok) {
+        reportActionFailure(res);
+        return res;
       }
+
+      if (patch.mode) {
+        const modeMap = {
+          aruco: { zh: 'ArUco 0-1-2', en: 'ArUco 0-1-2' },
+          orb: { zh: 'ORB 特征匹配', en: 'ORB Keypoints' },
+          auto: { zh: '自动（ArUco / ORB）', en: 'Auto (ArUco / ORB)' },
+        }[patch.mode];
+        pushToast({
+          kind: 'recognition',
+          tone: 'info',
+          zh: `认地点模式 · ${modeMap.zh}`,
+          en: `Spot recognition · ${modeMap.en}`,
+        });
+      } else if (typeof patch.repeat_threshold === 'number') {
+        pushToast({
+          kind: 'recognition',
+          tone: 'info',
+          zh: `反复堆放门槛已设为 ${patch.repeat_threshold} 次`,
+          en: `Repeat-dumping threshold set to ${patch.repeat_threshold}×`,
+        });
+      }
+      return res;
     },
-    [actions, showToast, t],
+    [actions, pushToast, reportActionFailure]
   );
 
   const handleUpdateZone = useCallback(
-    async (spotId: string, zone: [number, number, number, number]) => {
-      await actions.updateZone(spotId, zone);
-      showToast(
-        'zone',
-        `${t('安全区边界已保存', 'Safety zone saved')} · ${spotId}`,
-      );
+    async (spotId: string, zone: [number, number, number, number]): Promise<ActionResult> => {
+      const res = await actions.updateZone(spotId, zone);
+      if (!res.ok) {
+        reportActionFailure(res);
+        return res;
+      }
+
+      pushToast({
+        kind: 'zone',
+        tone: 'success',
+        zh: `安全区边界已保存 · ${spotId}`,
+        en: `Safety zone saved · ${spotId}`,
+      });
+      return res;
     },
-    [actions, showToast, t],
+    [actions, pushToast, reportActionFailure]
   );
 
   const handleSetTorque = useCallback(
-    async (enabled: boolean) => {
-      await actions.setTorque(enabled);
-      showToast(
-        'torque',
-        enabled
-          ? t('STS3215 舵机扭矩已开启', 'STS3215 torque engaged')
-          : t('STS3215 扭矩已释放（可手调）', 'Torque released (freewheel)'),
-      );
+    async (enabled: boolean): Promise<ActionResult> => {
+      const res = await actions.setTorque(enabled);
+      if (!res.ok) {
+        reportActionFailure(res);
+        return res;
+      }
+
+      pushToast({
+        kind: 'torque',
+        tone: enabled ? 'success' : 'warn',
+        zh: enabled ? 'STS3215 舵机扭矩已开启' : 'STS3215 扭矩已释放（可手调）',
+        en: enabled ? 'STS3215 torque engaged' : 'STS3215 torque released (freewheel)',
+      });
+      return res;
     },
-    [actions, showToast, t],
+    [actions, pushToast, reportActionFailure]
   );
 
   const handleSavePose = useCallback(
-    (spotId: string) => {
-      void actions.savePresetPose(spotId);
-      const target = data.presets.find((p) => p.id === spotId);
-      const label = target ? `${target.id} · ${spotLabel(target.name)}` : spotId;
-      showToast(
-        'pose',
-        `${t('已记录云台点位', 'Preset pose saved')} · ${label}`,
-      );
+    async (spotId: string): Promise<ActionResult> => {
+      const res = await actions.savePresetPose(spotId);
+      if (!res.ok) {
+        reportActionFailure(res);
+        return res;
+      }
+
+      const target = latestRef.current.data.presets.find((p) => p.id === spotId);
+      const zhLabel = target ? `${target.id} · ${formatSpotLabel(target.name, 'zh')}` : spotId;
+      const enLabel = target ? `${target.id} · ${formatSpotLabel(target.name, 'en')}` : spotId;
+
+      pushToast({
+        kind: 'pose',
+        tone: 'success',
+        zh: `已记录云台点位 · ${zhLabel}`,
+        en: `Preset pose saved · ${enLabel}`,
+      });
+      return res;
     },
-    [actions, data.presets, showToast, spotLabel, t],
+    [actions, pushToast, reportActionFailure]
   );
 
   const handleTogglePatrol = useCallback(
-    (running: boolean) => {
-      if (running && data.mode !== 'patrol') {
-        void actions.setMode('patrol');
+    async (running: boolean): Promise<ActionResult> => {
+      const snap = latestRef.current;
+      if (snap.isWriteLocked) {
+        openSignIn(
+          snap.locale === 'zh'
+            ? '请先登录管理员账号以启停自动巡查'
+            : 'Sign in as admin to start or pause auto-patrol',
+          () => void handleTogglePatrol(running)
+        );
+        return {
+          ok: false,
+          error: { status: 401, code: 'auth_required', message: 'Admin sign-in required' },
+        };
       }
-      void actions.togglePatrol(running);
-      showToast(
-        running ? 'patrol_on' : 'patrol_off',
-        running
-          ? t('多点位自动巡查已启动', 'Auto-patrol started')
-          : t('自动巡查已暂停', 'Auto-patrol paused'),
-      );
+
+      // Sequential mode switch avoids firing two concurrent 401/control POSTs
+      if (running && snap.data.mode !== 'patrol') {
+        const modeRes = await actions.setMode('patrol');
+        if (!modeRes.ok) {
+          reportActionFailure(modeRes);
+          return modeRes;
+        }
+      }
+
+      const res = await actions.togglePatrol(running);
+      if (!res.ok) {
+        reportActionFailure(res);
+        return res;
+      }
+
+      pushToast({
+        kind: running ? 'patrol_on' : 'patrol_off',
+        tone: running ? 'success' : 'info',
+        zh: running ? '多点位自动巡查已启动' : '自动巡查已暂停',
+        en: running ? 'Auto-patrol started' : 'Auto-patrol paused',
+      });
+      return res;
     },
-    [actions, data.mode, showToast, t],
+    [actions, openSignIn, pushToast, reportActionFailure]
   );
 
   const handleSelectScenario = useCallback(
-    (scenario: SimScenario) => {
-      void actions.setSimScenario(scenario);
-      const entry = SCENARIO_SHORTCUTS.find((item) => item.scenario === scenario);
-      if (entry) {
-        showToast(
-          'scenario',
-          `${t('已切换演示场景', 'Demo scene')} · ${t(entry.zh, entry.en)}`,
+    async (scenario: SimScenario): Promise<ActionResult> => {
+      const snap = latestRef.current;
+      if (snap.isWriteLocked && snap.data.connection !== 'standalone_demo') {
+        openSignIn(
+          snap.locale === 'zh'
+            ? '请先登录管理员账号以切换仿真场景'
+            : 'Sign in as admin to switch simulation scenarios',
+          () => void handleSelectScenario(scenario)
         );
+        return {
+          ok: false,
+          error: { status: 401, code: 'auth_required', message: 'Admin sign-in required' },
+        };
       }
+
+      const res = await actions.setSimScenario(scenario);
+      if (!res.ok) {
+        reportActionFailure(res);
+        return res;
+      }
+
+      const spec = getScenarioSpec(scenario);
+      pushToast({
+        kind: 'scenario',
+        tone: 'info',
+        zh: `已切换仿真场景 · ${spec.zhLabel}`,
+        en: `Sim scenario · ${spec.enLabel}`,
+      });
+      return res;
     },
-    [actions, showToast, t],
+    [actions, openSignIn, pushToast, reportActionFailure]
   );
 
-  // Global keyboard shortcuts:
-  // N -> +1 patrol round, R -> capture baseline, Space -> patrol toggle,
-  // M -> mute/unmute chime, P -> stage mode, L -> language toggle,
-  // 1-8 -> Guide 6 demo scenarios, Escape -> close modal / exit stage
+  const handleGotoPreset = useCallback(
+    async (spotId: string): Promise<ActionResult> => {
+      const res = await actions.gotoPreset(spotId);
+      if (!res.ok) {
+        reportActionFailure(res);
+      }
+      return res;
+    },
+    [actions, reportActionFailure]
+  );
+
+  const handleSetMode = useCallback(
+    async (mode: SystemMode): Promise<ActionResult> => {
+      const res = await actions.setMode(mode);
+      if (!res.ok) {
+        reportActionFailure(res);
+      }
+      return res;
+    },
+    [actions, reportActionFailure]
+  );
+
+  const handleMoveGimbal = useCallback(
+    async (yaw?: number, pitch?: number): Promise<ActionResult> => {
+      const res = await actions.moveGimbal(yaw, pitch);
+      if (!res.ok) {
+        reportActionFailure(res);
+      }
+      return res;
+    },
+    [actions, reportActionFailure]
+  );
+
+  const handleJogGimbal = useCallback(
+    async (dy: number, dp: number): Promise<ActionResult> => {
+      const res = await actions.jogGimbal(dy, dp);
+      if (!res.ok) {
+        reportActionFailure(res);
+      }
+      return res;
+    },
+    [actions, reportActionFailure]
+  );
+
+  const handleCenterGimbal = useCallback(async (): Promise<ActionResult> => {
+    const res = await actions.centerGimbal();
+    if (!res.ok) {
+      reportActionFailure(res);
+    }
+    return res;
+  }, [actions, reportActionFailure]);
+
+  const handleUpdatePid = useCallback(
+    async (patch: Partial<PidConfig>): Promise<ActionResult> => {
+      const res = await actions.updatePid(patch);
+      if (!res.ok) {
+        reportActionFailure(res);
+      }
+      return res;
+    },
+    [actions, reportActionFailure]
+  );
+
+  const handleUpdateThresholds = useCallback(
+    async (patch: Partial<ThresholdConfig>): Promise<ActionResult> => {
+      const res = await actions.updateThresholds(patch);
+      if (!res.ok) {
+        reportActionFailure(res);
+      }
+      return res;
+    },
+    [actions, reportActionFailure]
+  );
+
+  const handleReviewIncident = useCallback(
+    async (id: string, action: ReviewAction): Promise<ActionResult> => {
+      const res = await actions.reviewIncident(id, action);
+      if (!res.ok) {
+        reportActionFailure(res);
+      }
+      return res;
+    },
+    [actions, reportActionFailure]
+  );
+
+  // Global keyboard shortcuts (mounted ONCE; reads latestRef so 5-20Hz telemetry never rebinds):
+  // Space -> patrol toggle (never hijacks focused controls), N -> +1 round, R -> capture baseline,
+  // M -> mute chime, P -> stage mode, L -> language, 1-8 -> sim scenarios, Escape -> exit stage
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
 
+      const snap = latestRef.current;
+      const modalActive =
+        isAnyModalOpen() || snap.calibrationOpen || snap.authModalOpen || isEditingZoneRef.current;
+
       if (event.key === 'Escape') {
-        if (calibrationOpen) {
-          setCalibrationOpen(false);
-          return;
-        }
-        if (projectorMode) {
+        // Let active modals or ROI editor handle Escape without bleeding into Stage Mode
+        if (modalActive) return;
+        if (snap.projectorMode) {
           setProjectorMode(false);
-          showToast(
-            'stage',
-            t('已返回标准工作台视图', 'Returned to standard console'),
-          );
+          pushToast({
+            kind: 'stage',
+            tone: 'info',
+            zh: '已返回标准控制台',
+            en: 'Returned to standard console',
+          });
         }
         return;
       }
 
-      if (calibrationOpen || isEditableTarget(event.target)) return;
+      // Suppress all shortcuts while any modal or ROI editor is open or typing in an input
+      if (modalActive || isEditableTarget(event.target)) return;
 
       if (event.code === 'Space' || event.key === ' ') {
+        // WCAG 2.1.1: never hijack Space on focused buttons, switches, tabs, radios, sliders, or links
+        if (isInteractiveOrEditableTarget(event.target)) return;
         event.preventDefault();
-        handleTogglePatrol(!data.patrol_running);
+        void handleTogglePatrol(!snap.data.patrol_running);
         return;
       }
 
       const key = event.key.toLowerCase();
       if (key === 'r') {
         event.preventDefault();
-        handleCaptureReference();
+        void handleCaptureReference();
         return;
       }
 
@@ -664,20 +1006,22 @@ export function App() {
 
       if (key === 'l') {
         event.preventDefault();
-        const nextLocale = locale === 'zh' ? 'en' : 'zh';
+        const nextLocale = snap.locale === 'zh' ? 'en' : 'zh';
         toggleLocale();
-        showToast(
-          'locale',
-          nextLocale === 'zh' ? '已切换至简体中文' : 'Switched to English',
-        );
+        pushToast({
+          kind: 'locale',
+          tone: 'info',
+          zh: nextLocale === 'zh' ? '已切换至简体中文' : '已切换至英文界面',
+          en: nextLocale === 'zh' ? 'Switched to Simplified Chinese' : 'Switched to English',
+        });
         return;
       }
 
       if (key >= '1' && key <= '8') {
-        const match = SCENARIO_SHORTCUTS.find((item) => item.key === key);
-        if (match && data.connection !== 'live_hardware') {
+        const spec = SCENARIO_BY_HOTKEY[key];
+        if (spec && snap.data.connection !== 'live_hardware') {
           event.preventDefault();
-          handleSelectScenario(match.scenario);
+          void handleSelectScenario(spec.id);
         }
       }
     };
@@ -685,19 +1029,13 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    calibrationOpen,
-    data.connection,
-    data.patrol_running,
     handleAdvanceRound,
     handleCaptureReference,
     handleSelectScenario,
     handleTogglePatrol,
     handleToggleProjector,
     handleToggleSoundMuted,
-    locale,
-    projectorMode,
-    showToast,
-    t,
+    pushToast,
     toggleLocale,
   ]);
 
@@ -712,246 +1050,262 @@ export function App() {
       data-sentinel-state={ambientState}
       data-projector={projectorMode ? 'true' : 'false'}
     >
-      {/* Whisper-quiet state-reactive ambient wash */}
+      {/* Static GPU-safe ambient wash (zero continuous pulse behind blurred panels) */}
       <div
-        className={`sentinel-halo-orb pointer-events-none fixed inset-0 z-0 ${
-          ambientState === 'p1' ? 'animate-sentinel-breathe' : ''
-        }`}
+        className="sentinel-halo-orb pointer-events-none fixed inset-0 z-0"
         aria-hidden="true"
       />
 
-      {/* Sticky macOS Sequoia translucent toolbar */}
+      {/* Compact 48px sticky translucent toolbar */}
       <TopBar
         data={data}
         theme={theme}
         onToggleTheme={handleToggleTheme}
         projectorMode={projectorMode}
         onToggleProjector={handleToggleProjector}
-        onOpenCalibration={() => setCalibrationOpen(true)}
         soundMuted={soundMuted}
         onToggleSoundMuted={handleToggleSoundMuted}
       />
-      <div className="relative z-10 px-4 sm:px-6 lg:px-8">
-        <DetectorBanner data={data} />
-      </div>
 
-      {/* Main Apple Bento / Keynote Stage Workspace */}
+      {/* Single Persistent CSS Grid (Standard + Stage Mode P — never unmounts panels!) */}
       <main
-        className={`relative z-10 mx-auto w-full flex-1 px-4 sm:px-6 lg:px-8 ${
-          projectorMode ? 'max-w-[1640px] py-3.5 lg:py-4' : 'max-w-[1520px] py-4 lg:py-5'
+        className={`relative z-10 mx-auto w-full flex-1 px-3 sm:px-5 lg:px-8 ${
+          projectorMode ? 'max-w-[1640px] py-3' : 'max-w-[1520px] py-3.5 lg:py-4'
         }`}
       >
-        {projectorMode ? (
-          /* Apple Keynote Cinema Stage Layout */
-          <div className="flex flex-col gap-4 xl:gap-5">
-            <section
-              aria-label={t('通道视觉主演示舞台', 'Corridor Vision Keynote Stage')}
-              className="sentinel-stage-rim sentinel-stage-cinema rounded-[24px]"
-            >
-              <VisionViewport
-                data={data}
-                streamUrl={streamUrl}
-                overlay={overlay}
-                onOverlayChange={setOverlay}
-                projectorMode={projectorMode}
-                onCaptureRef={handleCaptureReference}
-                onSelectScenario={handleSelectScenario}
-                onUpdateZone={handleUpdateZone}
-                onGotoPreset={actions.gotoPreset}
-                onTogglePatrol={handleTogglePatrol}
-                onAdvanceRound={handleAdvanceRound}
-              />
-            </section>
+        {/* Honest Detector Provenance Strip inside <main> (inherits exact max-width) */}
+        <DetectorBanner data={data} projectorMode={projectorMode} />
 
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start xl:gap-5">
-              <section
-                aria-label={t(
-                  '多点位巡查与认地点控制台',
-                  'Spot Recognition and Patrol Controls',
-                )}
-                className="min-w-0 lg:col-span-7"
-              >
-                <GimbalHud
-                  data={data}
-                  onSetMode={actions.setMode}
-                  onTogglePatrol={handleTogglePatrol}
-                  onGotoPreset={actions.gotoPreset}
-                  onSavePose={handleSavePose}
-                  onMoveGimbal={actions.moveGimbal}
-                  onJogGimbal={actions.jogGimbal}
-                  onCenterGimbal={actions.centerGimbal}
-                  onOpenCalibration={() => setCalibrationOpen(true)}
-                  onUpdatePid={actions.updatePid}
-                  onUpdateThresholds={actions.updateThresholds}
-                  onSetTorque={handleSetTorque}
-                  onUpdateRecognitionConfig={handleUpdateRecognitionConfig}
-                />
-              </section>
-
-              <aside
-                aria-label={t(
-                  '全楼统一清理顺序表与历史分析',
-                  'Unified Cleanup Priority Table and History',
-                )}
-                className="min-w-0 lg:col-span-5"
-              >
-                <OpsAnalytics
-                  data={data}
-                  onReviewIncident={actions.reviewIncident}
-                  onGotoSpot={actions.gotoPreset}
-                  onCleanupAction={handleCleanupAction}
-                />
-              </aside>
-            </div>
-          </div>
-        ) : (
-          /* Standard Apple Pro Studio 12-Column Bento Layout */
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start xl:gap-5">
-            {/* Primary Column: Hero Vision Stage + Spot Recognition & Patrol Deck */}
-            <div className="flex min-w-0 flex-col gap-4 lg:col-span-8 xl:gap-5">
-              <section
-                aria-label={t('通道视觉主画布', 'Corridor Vision Stage')}
-                className="sentinel-stage-rim rounded-[22px]"
-              >
-                <VisionViewport
-                  data={data}
-                  streamUrl={streamUrl}
-                  overlay={overlay}
-                  onOverlayChange={setOverlay}
-                  projectorMode={projectorMode}
-                  onCaptureRef={handleCaptureReference}
-                  onSelectScenario={handleSelectScenario}
-                  onUpdateZone={handleUpdateZone}
-                  onGotoPreset={actions.gotoPreset}
-                  onTogglePatrol={handleTogglePatrol}
-                  onAdvanceRound={handleAdvanceRound}
-                />
-              </section>
-
-              <section
-                aria-label={t(
-                  '多点位巡查与认地点控制台',
-                  'Spot Recognition and Patrol Controls',
-                )}
-              >
-                <GimbalHud
-                  data={data}
-                  onSetMode={actions.setMode}
-                  onTogglePatrol={handleTogglePatrol}
-                  onGotoPreset={actions.gotoPreset}
-                  onSavePose={handleSavePose}
-                  onMoveGimbal={actions.moveGimbal}
-                  onJogGimbal={actions.jogGimbal}
-                  onCenterGimbal={actions.centerGimbal}
-                  onOpenCalibration={() => setCalibrationOpen(true)}
-                  onUpdatePid={actions.updatePid}
-                  onUpdateThresholds={actions.updateThresholds}
-                  onSetTorque={handleSetTorque}
-                  onUpdateRecognitionConfig={handleUpdateRecognitionConfig}
-                />
-              </section>
-            </div>
-
-            {/* Operations Column: Unified Cleanup Priority Table & Repeat-Dumping History */}
-            <aside
-              aria-label={t(
-                '全楼统一清理顺序表与历史分析',
-                'Unified Cleanup Priority Table and History',
-              )}
-              className="flex min-w-0 flex-col lg:sticky lg:top-[68px] lg:col-span-4"
-            >
-              <OpsAnalytics
-                data={data}
-                onReviewIncident={actions.reviewIncident}
-                onGotoSpot={actions.gotoPreset}
-                onCleanupAction={handleCleanupAction}
-              />
-            </aside>
-          </div>
-        )}
-      </main>
-
-      {/* Minimal localized Apple Pro Studio footer */}
-      <footer className="relative z-10 mt-auto border-t border-[var(--border-subtle)]">
         <div
-          className={`mx-auto flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-2.5 text-[11.5px] text-[var(--text-secondary)] sm:px-6 lg:px-8 ${
-            projectorMode ? 'max-w-[1640px]' : 'max-w-[1520px]'
+          className={`grid grid-cols-1 gap-4 lg:items-start xl:gap-5 ${
+            projectorMode
+              ? 'lg:grid-cols-[minmax(0,1fr)_380px] xl:grid-cols-[minmax(0,1fr)_420px]'
+              : 'lg:grid-cols-[minmax(0,1fr)_370px] xl:grid-cols-[minmax(0,1fr)_410px]'
           }`}
         >
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="font-medium text-[var(--text-primary)]">
-              {t('硬件基线', 'Hardware Baseline')}
-            </span>
-            <span className="text-[var(--text-muted)]">
-              {t(
-                `${hostLabel} · ESP32 · STS3215 ×2 · USB 摄像头 · YOLO11 (0 易燃 / 1 不易燃)`,
-                `${hostLabel} · ESP32 · STS3215 ×2 · USB Camera · YOLO11 (Flammable / Non-Flammable)`,
-              )}
-            </span>
-          </div>
+          {/* Row 1, Col 1: Hero Corridor Vision Stage */}
+          <section
+            aria-label={t('通道视觉主画布', 'Corridor Vision Stage')}
+            className="sentinel-stage-rim min-w-0 rounded-[var(--radius-lg)] lg:col-start-1 lg:row-start-1"
+          >
+            <VisionViewport
+              data={data}
+              streamUrl={streamUrl}
+              overlay={overlay}
+              onOverlayChange={setOverlay}
+              projectorMode={projectorMode}
+              onCaptureRef={handleCaptureReference}
+              onSelectScenario={handleSelectScenario}
+              onUpdateZone={handleUpdateZone}
+              onGotoPreset={handleGotoPreset}
+              onTogglePatrol={handleTogglePatrol}
+              onAdvanceRound={handleAdvanceRound}
+              onEditingZoneChange={handleEditingZoneChange}
+            />
+          </section>
 
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11.5px] text-[var(--text-muted)]">
-            <span className="hidden items-center gap-1.5 sm:inline-flex">
-              <kbd className="rounded-md bg-[var(--bg-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
-                N
-              </kbd>
-              <span>{t('下一轮', 'Next Round')}</span>
-            </span>
-            <span className="hidden items-center gap-1.5 md:inline-flex">
-              <kbd className="rounded-md bg-[var(--bg-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
-                R
-              </kbd>
-              <span>{t('基准', 'Baseline')}</span>
-            </span>
-            <span className="hidden items-center gap-1.5 xl:inline-flex">
-              <kbd className="rounded-md bg-[var(--bg-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
-                1–7
-              </kbd>
-              <span>{t('演示', 'Demo')}</span>
-            </span>
-            <span className="hidden items-center gap-1.5 lg:inline-flex">
-              <kbd className="rounded-md bg-[var(--bg-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
-                M
-              </kbd>
-              <span>{t('响铃', 'Chime')}</span>
-            </span>
-            <span className="hidden items-center gap-1.5 lg:inline-flex">
-              <kbd className="rounded-md bg-[var(--bg-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
-                L
-              </kbd>
-              <span>{t('语言', 'Lang')}</span>
-            </span>
-            <span className="hidden items-center gap-1.5 md:inline-flex">
-              <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent-clear)]" />
-              <span>{t('本地边缘推理', 'Local edge processing')}</span>
-            </span>
-            <span className="telemetry-num text-[var(--text-secondary)]">
-              {activeSpotText} · {formatSyncTime(data.updated_at)}
-            </span>
-          </div>
+          {/* Col 2: Live full-height Unified Cleanup Priority Table (side-by-side in Standard AND Stage Mode) */}
+          <aside
+            aria-label={t(
+              '全楼统一清理顺序表与历史分析',
+              'Unified Cleanup Priority Table and History'
+            )}
+            className={`flex min-w-0 flex-col lg:sticky lg:top-[60px] lg:col-start-2 lg:row-start-1 ${
+              projectorMode ? '' : 'lg:row-span-2'
+            }`}
+          >
+            <OpsAnalytics
+              data={data}
+              onReviewIncident={handleReviewIncident}
+              onGotoSpot={handleGotoPreset}
+              onCleanupAction={handleCleanupAction}
+            />
+          </aside>
+
+          {/* Row 2: Spot Recognition & STS3215 Gimbal Controls (collapses cleanly in Stage Mode without unmounting) */}
+          <section
+            aria-label={t(
+              '多点位巡查与认地点控制台',
+              'Spot Recognition and Patrol Controls'
+            )}
+            className={`min-w-0 lg:col-start-1 lg:row-start-2 ${
+              projectorMode ? 'lg:col-span-2' : ''
+            }`}
+          >
+            {projectorMode && (
+              <div className="mb-2 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setStageControlsOpen((prev) => !prev)}
+                  aria-expanded={stageControlsOpen}
+                  className="motion-press inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-3.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)]"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {stageControlsOpen
+                      ? t('收起点位与云台控制', 'Hide Spot & Gimbal Controls')
+                      : t('展开点位与云台控制', 'Show Spot & Gimbal Controls')}
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                      stageControlsOpen ? 'rotate-180' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            )}
+
+            <div
+              key="gimbal-hud-persistent-shell"
+              className={projectorMode ? 'collapsible-grid' : undefined}
+              data-open={!projectorMode || stageControlsOpen ? 'true' : 'false'}
+              aria-hidden={projectorMode && !stageControlsOpen ? true : undefined}
+              inert={projectorMode && !stageControlsOpen}
+            >
+              <div className={projectorMode ? 'collapsible-inner' : undefined}>
+                <GimbalHud
+                  data={data}
+                  onSetMode={handleSetMode}
+                  onTogglePatrol={handleTogglePatrol}
+                  onGotoPreset={handleGotoPreset}
+                  onSavePose={handleSavePose}
+                  onMoveGimbal={handleMoveGimbal}
+                  onJogGimbal={handleJogGimbal}
+                  onCenterGimbal={handleCenterGimbal}
+                  onOpenCalibration={handleOpenCalibration}
+                  onUpdatePid={handleUpdatePid}
+                  onUpdateThresholds={handleUpdateThresholds}
+                  onSetTorque={handleSetTorque}
+                  onUpdateRecognitionConfig={handleUpdateRecognitionConfig}
+                />
+              </div>
+            </div>
+          </section>
         </div>
-      </footer>
+      </main>
 
-      {/* Optional STS3215 Gimbal Frosted Calibration Sheet Modal */}
-      <CalibrationModal
-        open={calibrationOpen}
-        onClose={() => setCalibrationOpen(false)}
-        gimbal={data.gimbal}
-        onJog={actions.jogGimbal}
-        onCenter={actions.centerGimbal}
-        onCalibrate={actions.calibrateGimbal}
-      />
+      {/* Clean localized footer (hidden in Stage Mode) */}
+      {!projectorMode && (
+        <footer className="relative z-10 mt-auto border-t border-[var(--border-subtle)]">
+          <div className="mx-auto flex max-w-[1520px] flex-wrap items-center justify-between gap-x-6 gap-y-2 px-3 py-2.5 text-[11.5px] text-[var(--text-secondary)] sm:px-5 lg:px-8">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <span className="font-medium text-[var(--text-primary)]">
+                {t('硬件基线', 'Hardware Baseline')}
+              </span>
+              <span className="text-[var(--text-muted)]">
+                {t(
+                  `${hostLabel} · ESP32 · 2× STS3215 · USB 摄像头 · YOLO11（0 易燃物 / 1 不易燃物）`,
+                  `${hostLabel} · ESP32 · 2× STS3215 · USB Camera · YOLO11 (0 Flammable / 1 Non-Flammable)`
+                )}
+              </span>
+            </div>
 
-      {/* Apple Dynamic Toast pill for user actions */}
-      {toast && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--text-muted)]">
+              <span className="hidden items-center gap-1 md:inline-flex">
+                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+                  Space
+                </kbd>
+                <span>{t('巡查', 'Patrol')}</span>
+              </span>
+              <span className="hidden items-center gap-1 sm:inline-flex">
+                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+                  N
+                </kbd>
+                <span>{t('下一轮', 'Round')}</span>
+              </span>
+              <span className="hidden items-center gap-1 md:inline-flex">
+                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+                  R
+                </kbd>
+                <span>{t('基准图', 'Baseline')}</span>
+              </span>
+              <span className="hidden items-center gap-1 xl:inline-flex">
+                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+                  1–8
+                </kbd>
+                <span>{t('仿真', 'Sim')}</span>
+              </span>
+              <span className="hidden items-center gap-1 lg:inline-flex">
+                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+                  M
+                </kbd>
+                <span>{t('响铃', 'Chime')}</span>
+              </span>
+              <span className="hidden items-center gap-1 lg:inline-flex">
+                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+                  P
+                </kbd>
+                <span>{t('大屏', 'Stage')}</span>
+              </span>
+              <span className="hidden items-center gap-1 lg:inline-flex">
+                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+                  L
+                </kbd>
+                <span>{t('语言', 'Lang')}</span>
+              </span>
+              <span className="hidden items-center gap-1.5 md:inline-flex">
+                <ShieldCheck
+                  className="h-3.5 w-3.5 text-[var(--sem-clear-text)]"
+                  aria-hidden="true"
+                />
+                <span>{t('本地边缘推理', 'Local edge processing')}</span>
+              </span>
+              <span className="telemetry-num text-[var(--text-secondary)]">
+                {activeSpotText} · {formatClock(data.updated_at)}
+              </span>
+            </div>
+          </div>
+        </footer>
+      )}
+
+      {/* Lazy-loaded STS3215 Gimbal Calibration Modal (0 upfront chunk cost) */}
+      {calibrationMounted && (
+        <Suspense fallback={null}>
+          <CalibrationModal
+            open={calibrationOpen}
+            onClose={handleCloseCalibration}
+            gimbal={data.gimbal}
+            onJog={handleJogGimbal}
+            onCenter={handleCenterGimbal}
+            onCalibrate={actions.calibrateGimbal}
+          />
+        </Suspense>
+      )}
+
+      {/* Max-3 Stacked Locale-Reactive Toast Queue (z-[80] above modals) */}
+      {toasts.length > 0 && (
         <div
-          key={toast.id}
-          role="status"
-          aria-live="polite"
-          className="sentinel-dynamic-toast animate-sentinel-toast pointer-events-none fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2.5 whitespace-nowrap rounded-full px-4 py-2 text-[12.5px] font-medium"
+          aria-label={t('系统通知', 'Notifications')}
+          className="pointer-events-none fixed bottom-5 left-1/2 z-[80] flex w-[min(92vw,440px)] -translate-x-1/2 flex-col-reverse items-center gap-2"
         >
-          <ToastBadge kind={toast.kind} />
-          <span>{toast.message}</span>
+          {toasts.map((toast) => {
+            const isError = toast.tone === 'error';
+            const message = locale === 'zh' ? toast.zh : toast.en;
+            return (
+              <div
+                key={toast.id}
+                role={isError ? 'alert' : 'status'}
+                aria-live={isError ? 'assertive' : 'polite'}
+                onMouseEnter={() => pauseToast(toast.id)}
+                onMouseLeave={() => resumeToast(toast.id, toast.tone)}
+                className={`sentinel-dynamic-toast pointer-events-auto flex max-w-full items-center gap-2.5 rounded-full py-2 pl-3 pr-2 text-[12.5px] font-medium ${
+                  toast.exiting ? 'animate-sentinel-toast-exit' : 'animate-sentinel-toast'
+                }`}
+              >
+                <ToastBadge kind={toast.kind} tone={toast.tone} />
+                <span className="min-w-0 leading-snug">{message}</span>
+                <button
+                  type="button"
+                  onClick={() => dismissToast(toast.id)}
+                  aria-label={t('关闭通知', 'Dismiss notification')}
+                  className="motion-press inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/70 hover:bg-white/15 hover:text-white focus-visible:outline-2 focus-visible:outline-white"
+                >
+                  <X className="h-3.5 w-3.5" strokeWidth={2} />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

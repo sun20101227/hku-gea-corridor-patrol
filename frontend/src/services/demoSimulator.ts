@@ -1,4 +1,6 @@
 import type {
+  CalibrationActionResult,
+  CaptureReferenceOptions,
   CleanupAction,
   CleanupItem,
   DetectionBox,
@@ -328,6 +330,7 @@ export class StandaloneSentinelSimulator {
     stable: true,
   };
   private patrolSchedule: string[] = ['A', 'B', 'C'];
+  private scheduleCursor = 0;
   private nextSpotId = 'B';
   private soundAlertActive = false;
   private cleanupQueue: CleanupItem[] = createInitialCleanupQueue();
@@ -467,6 +470,16 @@ export class StandaloneSentinelSimulator {
 
     return {
       connection: 'standalone_demo',
+      detector: {
+        kind: 'mock',
+        simulated: true,
+        model_path: null,
+        main_model_loaded: false,
+        people_masking: true,
+        class_names: ['flammable', 'non_flammable'],
+        imgsz: 416,
+        fallback_reason: null,
+      },
       mode: this.mode,
       patrol_running: this.patrolRunning,
       active_spot_id: this.activeSpotId,
@@ -609,7 +622,7 @@ export class StandaloneSentinelSimulator {
     this.emit();
   }
 
-  captureReference(spotId?: string): void {
+  captureReference(spotId?: string, _opts?: CaptureReferenceOptions): void {
     const targetId = LEGACY_SPOT_MAP[spotId ?? ''] ?? spotId ?? this.activeSpotId;
     const preset = this.presets.find((p) => p.id === targetId);
     if (!preset) {
@@ -701,12 +714,14 @@ export class StandaloneSentinelSimulator {
   calibrateGimbal(
     axis: 'both' | 'yaw' | 'pitch',
     confirm: string
-  ): { ok: boolean; message: string } {
+  ): CalibrationActionResult {
     if (confirm !== 'YES') {
+      const message =
+        'Calibration cancelled: exact confirmation "YES" is required. No STS3215 EEPROM registers modified.';
       return {
         ok: false,
-        message:
-          'Calibration cancelled: exact confirmation "YES" is required. No STS3215 EEPROM registers modified.',
+        message,
+        error: { status: 400, code: 'calibration_rejected', message },
       };
     }
 
@@ -735,6 +750,10 @@ export class StandaloneSentinelSimulator {
 
     return {
       ok: true,
+      yaw: Math.round(this.currentYaw),
+      pitch: Math.round(this.currentPitch),
+      yaw_offset: axis === 'both' || axis === 'yaw' ? beforeYaw - SERVO_CENTER : 0,
+      pitch_offset: axis === 'both' || axis === 'pitch' ? beforePitch - SERVO_CENTER : 0,
       message: `Midpoint EEPROM calibration verified (ADDR_TORQUE=40 → 128): ${axisLabel} [Simulated].`,
     };
   }
@@ -838,7 +857,14 @@ export class StandaloneSentinelSimulator {
             item.location_coeff,
             item.rounds_present
           );
-          item.sound_alert = item.rounds_present >= 2 && item.hazard_score > 6.0;
+          const obstructionMinPct = item.location_coeff >= 3.0 ? 15.0 : 30.0;
+          const isObstruction =
+            item.rounds_present >= 2 && item.occupancy_pct >= obstructionMinPct;
+          item.sound_alert =
+            (item.rounds_present >= 2 && item.hazard_score > 6.0) || isObstruction;
+          if (isObstruction && !item.flags.includes('exit_obstruction')) {
+            item.flags.push('exit_obstruction');
+          }
           if (preset.repeat_dumping && !item.flags.includes('repeat_dumping')) {
             item.flags.push('repeat_dumping');
           }
@@ -990,19 +1016,24 @@ export class StandaloneSentinelSimulator {
   }
 
   private advancePatrolPreset(now: number): void {
-    this.recomputeScheduleAndNextSpot();
-    const nextId = this.nextSpotId;
+    this.recomputeScheduleAndNextSpot(false);
+    const nextCursor = (this.scheduleCursor + 1) % this.patrolSchedule.length;
+    const nextId = this.patrolSchedule[nextCursor] ?? this.nextSpotId;
     const nextPreset = this.presets.find((p) => p.id === nextId) ?? this.presets[0];
     if (!nextPreset) {
       return;
     }
+    this.scheduleCursor = nextCursor;
     this.activeSpotId = nextPreset.id;
     this.targetYaw = nextPreset.yaw;
     this.targetPitch = nextPreset.pitch;
     this.streak = 0;
     this.activeIncidentId = null;
     this.absorbedScenario = null;
-    this.recomputeScheduleAndNextSpot();
+    this.nextSpotId =
+      this.patrolSchedule[(this.scheduleCursor + 1) % this.patrolSchedule.length] ??
+      this.patrolSchedule[0] ??
+      'A';
     const dwellMs = nextPreset.repeat_dumping ? PATROL_DWELL_MS * 2.0 : PATROL_DWELL_MS;
     this.nextPatrolHopAt = now + dwellMs;
   }
@@ -1730,33 +1761,48 @@ export class StandaloneSentinelSimulator {
     );
   }
 
-  private recomputeScheduleAndNextSpot(): void {
-    const repeated = this.presets.filter((p) => Boolean(p.repeat_dumping));
-    const regular = this.presets.filter((p) => !p.repeat_dumping);
+  private recomputeScheduleAndNextSpot(resetCursor = true): void {
+    const repeated = [...this.presets.filter((p) => Boolean(p.repeat_dumping))].sort((a, b) => {
+      const redumpDiff = (b.redump_count ?? 0) - (a.redump_count ?? 0);
+      if (redumpDiff !== 0) return redumpDiff;
+      const locDiff = (b.location_coeff ?? 1) - (a.location_coeff ?? 1);
+      if (locDiff !== 0) return locDiff;
+      return a.id.localeCompare(b.id);
+    });
+    const regular = [...this.presets.filter((p) => !p.repeat_dumping)].sort((a, b) => {
+      const locDiff = (b.location_coeff ?? 1) - (a.location_coeff ?? 1);
+      if (locDiff !== 0) return locDiff;
+      return a.id.localeCompare(b.id);
+    });
 
-    // Repeat-dumping spots jump to the front of next round and are visited TWICE per round!
-    const schedule: string[] = [];
-    for (const spot of repeated) {
-      schedule.push(spot.id, spot.id);
+    // Interleaved repeat-dumping schedule matching patrol_engine.py (e.g. B -> A -> B -> C),
+    // visiting repeat-dumping spots twice per cycle but NEVER twice in a row.
+    const rids = repeated.map((p) => p.id);
+    const nids = regular.map((p) => p.id);
+    const half = Math.floor((nids.length + 1) / 2);
+    let schedule =
+      rids.length > 0 && nids.length > 0
+        ? [...rids, ...nids.slice(0, half), ...rids, ...nids.slice(half)]
+        : [...rids, ...nids];
+
+    if (
+      schedule.length > 1 &&
+      schedule.some((id, idx) => id === schedule[(idx + 1) % schedule.length])
+    ) {
+      schedule = [...rids, ...nids];
     }
-    for (const spot of regular) {
-      schedule.push(spot.id);
-    }
+
     this.patrolSchedule = schedule.length > 0 ? schedule : ['A', 'B', 'C'];
 
-    if (repeated.length > 0) {
-      const firstRepeat = repeated[0]!;
-      if (this.activeSpotId !== firstRepeat.id) {
-        this.nextSpotId = firstRepeat.id;
-      } else {
-        // Already at priority repeat spot: queue its priority re-check (or next repeat spot)
-        this.nextSpotId = repeated.length > 1 ? repeated[1]!.id : firstRepeat.id;
-      }
-    } else {
-      const ids = this.presets.map((p) => p.id);
-      const curIdx = ids.indexOf(this.activeSpotId);
-      this.nextSpotId = ids[(curIdx + 1) % ids.length] ?? 'A';
+    if (resetCursor || this.scheduleCursor >= this.patrolSchedule.length) {
+      const idx = this.patrolSchedule.indexOf(this.activeSpotId);
+      this.scheduleCursor = idx >= 0 ? idx : 0;
     }
+
+    this.nextSpotId =
+      this.patrolSchedule[(this.scheduleCursor + 1) % this.patrolSchedule.length] ??
+      this.patrolSchedule[0] ??
+      'A';
   }
 
   private updatePresetSummary(preset: PresetSpot, now: number): void {

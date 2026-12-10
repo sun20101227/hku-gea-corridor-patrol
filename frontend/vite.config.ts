@@ -24,9 +24,18 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          'vendor-react': ['react', 'react-dom'],
-          'vendor-icons': ['lucide-react'],
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, '/');
+          if (
+            normalized.includes('node_modules/react') ||
+            normalized.includes('node_modules/scheduler')
+          ) {
+            return 'vendor-react';
+          }
+          if (normalized.includes('node_modules/lucide-react')) {
+            return 'vendor-icons';
+          }
+          return undefined;
         },
       },
     },
