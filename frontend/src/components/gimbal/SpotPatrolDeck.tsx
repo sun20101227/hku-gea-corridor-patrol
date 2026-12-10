@@ -804,7 +804,13 @@ export function SpotPatrolDeck({
       </div>
 
       {/* Add / remove patrol spots (1..5) */}
-      <SpotManager presets={presets} onAddSpot={onAddSpot} onDeleteSpot={onDeleteSpot} />
+      <SpotManager
+        presets={presets}
+        gimbalYaw={gimbal.yaw}
+        gimbalPitch={gimbal.pitch}
+        onAddSpot={onAddSpot}
+        onDeleteSpot={onDeleteSpot}
+      />
 
       {/* ====================================================================
           Paired Collapsible Utility Drawers:
