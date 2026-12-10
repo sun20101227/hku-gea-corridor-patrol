@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
 } from 'react';
 import { RefreshCw, VideoOff } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -48,12 +49,8 @@ export interface VisionViewportProps {
 
 function buildEffectiveStreamUrl(baseUrl: string | null, retryNonce: number): string | null {
   if (!baseUrl) return null;
-
-  let next = baseUrl;
-  if (retryNonce > 0) {
-    next = `${next}${next.includes('?') ? '&' : '?'}_r=${retryNonce}`;
-  }
-  return next;
+  if (retryNonce <= 0) return baseUrl;
+  return `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}_r=${retryNonce}`;
 }
 
 export const VisionViewport = memo(function VisionViewport({
@@ -72,16 +69,23 @@ export const VisionViewport = memo(function VisionViewport({
   const { isWriteLocked, openSignIn } = useAuth();
   const reducedMotion = useReducedMotion();
 
+  const housingRef = useRef<HTMLDivElement | null>(null);
   const apertureRef = useRef<HTMLDivElement | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
   const shutterTimerRef = useRef<number | null>(null);
+  const contractTimerRef = useRef<number | null>(null);
+  const lockFlashTimerRef = useRef<number | null>(null);
   const errorTimerRef = useRef<number | null>(null);
+  const prevLockKeyRef = useRef<string>('');
 
   const [captureFlash, setCaptureFlash] = useState(0);
   const [capturingRef, setCapturingRef] = useState(false);
   const [capturedFeedback, setCapturedFeedback] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [shutterVisible, setShutterVisible] = useState(false);
+  const [shutterContracting, setShutterContracting] = useState(false);
+  const [focusLockFlash, setFocusLockFlash] = useState(false);
+  const [showVernierFlanks, setShowVernierFlanks] = useState(false);
 
   const [advancingRound, setAdvancingRound] = useState(false);
   const [streamError, setStreamError] = useState(false);
@@ -111,10 +115,51 @@ export const VisionViewport = memo(function VisionViewport({
   );
 
   const toneTokens = getToneTokens(statusUI.tone);
+  const isDangerAlert = statusUI.tone === 'danger';
+  const isAbstention =
+    data.v3_state === 'UNKNOWN_SPOT' ||
+    data.v3_state === 'UNREADABLE' ||
+    data.v3_state === 'MISALIGNED' ||
+    data.state === 'UNREADABLE' ||
+    data.state === 'MISALIGNED';
+  const spotStable = (data.spot_match?.stable ?? true) && !data.gimbal.moving;
+  const recognizedSpotId = data.spot_match?.recognized_spot_id ?? null;
 
-  // A background tab's MJPEG connection stalls without an error event, which left a
-  // black picture until a manual refresh. Drop the stream while hidden (the Pi stops
-  // encoding 30 FPS for nobody) and open a fresh one when the tab is visible again.
+  // Rangefinder focus-lock pulse when ArUco/ORB/Pose locks onto a spot after settling
+  useEffect(() => {
+    const lockKey = spotStable && !isAbstention && recognizedSpotId ? recognizedSpotId : '';
+    const prevKey = prevLockKeyRef.current;
+    prevLockKeyRef.current = lockKey;
+
+    if (!lockKey || lockKey === prevKey || reducedMotion) return;
+    setFocusLockFlash(true);
+    if (lockFlashTimerRef.current !== null) window.clearTimeout(lockFlashTimerRef.current);
+    lockFlashTimerRef.current = window.setTimeout(() => {
+      setFocusLockFlash(false);
+      lockFlashTimerRef.current = null;
+    }, 420);
+  }, [isAbstention, recognizedSpotId, reducedMotion, spotStable]);
+
+  // Show quiet anodized vernier flanks ONLY when short viewports leave >= 72px per side
+  useEffect(() => {
+    const housing = housingRef.current;
+    const aperture = apertureRef.current;
+    if (!housing || !aperture || typeof ResizeObserver === 'undefined') return;
+
+    const measureFlanks = () => {
+      const flankPerSide = (housing.clientWidth - aperture.clientWidth) * 0.5;
+      const shouldShow = flankPerSide >= 72;
+      setShowVernierFlanks((prev) => (prev === shouldShow ? prev : shouldShow));
+    };
+
+    measureFlanks();
+    const ro = new ResizeObserver(measureFlanks);
+    ro.observe(housing);
+    ro.observe(aperture);
+    return () => ro.disconnect();
+  }, [projectorMode]);
+
+  // Drop MJPEG stream while background tab is hidden (saves Pi 5 encoder) and reopen on return
   const [pageVisible, setPageVisible] = useState(
     () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
   );
@@ -124,10 +169,64 @@ export const VisionViewport = memo(function VisionViewport({
       setPageVisible(visible);
       if (visible) setStreamRetryNonce((n) => n + 1);
     };
+    // A covered window or a tab Chrome froze never fires visibilitychange, so
+    // also reopen the stream on resume / pageshow / focus.
+    const onResume = () => setStreamRetryNonce((n) => n + 1);
     document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
+    document.addEventListener('resume', onResume);
+    window.addEventListener('pageshow', onResume);
+    window.addEventListener('focus', onResume);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('resume', onResume);
+      window.removeEventListener('pageshow', onResume);
+      window.removeEventListener('focus', onResume);
+    };
   }, []);
-  // Backend link came back (server restart, Wi-Fi drop): reopen the stream too.
+
+  // Stall watchdog: a stalled MJPEG <img> fires no error and just shows black or a
+  // frozen frame. Every 2 s sample a 16x12 thumbnail; if there is no picture or it
+  // has not changed for 6 s (live camera noise always changes it), reconnect.
+  const streamImgRef = useRef<HTMLImageElement | null>(null);
+  useEffect(() => {
+    if (!pageVisible || linkLost) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 16;
+    canvas.height = 12;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    let lastSig = '';
+    let sameSince = performance.now();
+    const timerId = window.setInterval(() => {
+      const img = streamImgRef.current;
+      if (!img || !ctx || document.visibilityState === 'hidden') {
+        sameSince = performance.now();
+        return;
+      }
+      let sig = 'empty';
+      if (img.complete || img.naturalWidth > 0) {
+        try {
+          ctx.drawImage(img, 0, 0, 16, 12);
+          const px = ctx.getImageData(0, 0, 16, 12).data;
+          let sum = 0;
+          for (let i = 0; i < px.length; i += 4) sum = (sum * 31 + px[i] + px[i + 1] * 3 + px[i + 2] * 7) % 1000000007;
+          sig = img.naturalWidth > 0 ? String(sum) : 'empty';
+        } catch {
+          sig = 'empty';
+        }
+      }
+      const now = performance.now();
+      if (sig !== lastSig) {
+        lastSig = sig;
+        sameSince = now;
+      } else if (now - sameSince > 6000) {
+        sameSince = now;
+        lastSig = '';
+        setStreamRetryNonce((n) => n + 1);
+      }
+    }, 2000);
+    return () => window.clearInterval(timerId);
+  }, [pageVisible, linkLost]);
+
   useEffect(() => {
     if (!linkLost) setStreamRetryNonce((n) => n + 1);
   }, [linkLost]);
@@ -137,7 +236,6 @@ export const VisionViewport = memo(function VisionViewport({
     [pageVisible, linkLost, streamUrl, streamRetryNonce]
   );
 
-  // Reset MJPEG error cleanly whenever URL or overlay changes
   useEffect(() => {
     setStreamError(false);
   }, [streamUrl, overlay, streamRetryNonce]);
@@ -156,15 +254,26 @@ export const VisionViewport = memo(function VisionViewport({
     return () => {
       if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
       if (shutterTimerRef.current !== null) window.clearTimeout(shutterTimerRef.current);
+      if (contractTimerRef.current !== null) window.clearTimeout(contractTimerRef.current);
+      if (lockFlashTimerRef.current !== null) window.clearTimeout(lockFlashTimerRef.current);
       if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
     };
   }, []);
 
+  // 2-beat optical shutter cadence: 90ms bracket contraction + 220ms soft flash
   const triggerShutterSuccess = useCallback(() => {
     setCapturedFeedback(true);
     if (!reducedMotion) {
       setCaptureFlash((n) => n + 1);
+      setShutterContracting(true);
       setShutterVisible(true);
+
+      if (contractTimerRef.current !== null) window.clearTimeout(contractTimerRef.current);
+      contractTimerRef.current = window.setTimeout(() => {
+        setShutterContracting(false);
+        contractTimerRef.current = null;
+      }, 90);
+
       if (shutterTimerRef.current !== null) window.clearTimeout(shutterTimerRef.current);
       shutterTimerRef.current = window.setTimeout(() => {
         setShutterVisible(false);
@@ -272,29 +381,65 @@ export const VisionViewport = memo(function VisionViewport({
   );
   const showScenarioDock =
     data.connection === 'standalone_demo' || data.connection === 'backend_sim';
-  // The diff view needs a matched reference image; on real hardware without one
-  // (spot recognised by gimbal pose, or not at all) it would show nothing useful.
   const isLiveHardware = data.connection === 'live_hardware';
   const diffAvailable =
     !isLiveHardware || data.spot_match?.method === 'orb' || data.spot_match?.method === 'aruco';
+
   useEffect(() => {
     if (!diffAvailable && overlay === 'diff') onOverlayChange('hud');
   }, [diffAvailable, overlay, onOverlayChange]);
 
+  // Rangefinder focus-lock corner bracket offset/color (pure compositor transform + opacity)
+  const bracketOffset = shutterContracting
+    ? -2
+    : isAbstention
+      ? 3
+      : !spotStable
+        ? 4
+        : 0;
+  const bracketOpacity = focusLockFlash
+    ? 0.92
+    : isAbstention
+      ? 0.85
+      : !spotStable
+        ? 0.45
+        : 0.24;
+  const bracketColor = isAbstention
+    ? 'var(--sem-review-solid)'
+    : focusLockFlash
+      ? 'var(--sem-clear-solid)'
+      : 'rgba(255, 255, 255, 0.9)';
+
+  const makeBracketStyle = (dx: number, dy: number): CSSProperties => ({
+    borderColor: bracketColor,
+    opacity: bracketOpacity,
+    transform: `translate3d(${dx * bracketOffset}px, ${dy * bracketOffset}px, 0)`,
+    transition: reducedMotion
+      ? 'opacity 120ms ease'
+      : shutterContracting
+        ? 'transform 90ms var(--ease-settle), opacity 120ms ease, border-color 180ms ease'
+        : 'transform 240ms var(--spring-snappy), opacity 220ms var(--ease-settle), border-color 220ms var(--ease-settle)',
+  });
+
+  // Zero-pillar-box height-coupled 4:3 aperture filling w-full inside App's aspect-coupled column
   const apertureWidthStyle = projectorMode
-    ? 'min(100%, calc(clamp(340px, 64vh, 640px) * 4 / 3))'
-    : 'min(100%, calc(clamp(260px, 48vh, 480px) * 4 / 3))';
+    ? 'min(100%, calc(clamp(340px, calc(100svh - 180px), 760px) * 4 / 3))'
+    : 'min(100%, calc(clamp(260px, calc(100svh - 248px), 640px) * 4 / 3))';
 
   return (
-    <div className="glass-panel relative overflow-hidden rounded-[var(--radius-lg)]">
-      {/* Crisp 2px semantic status edge along the top rim */}
+    <div className="glass-panel squircle-panel relative overflow-hidden">
+      {/* Single crisp 2px top edge accent ONLY on active P1 danger (no triple red rim) */}
       <div
         aria-hidden="true"
-        className="h-[2px] w-full transition-colors duration-300"
-        style={{ backgroundColor: toneTokens.solid }}
+        className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px]"
+        style={{
+          backgroundColor: toneTokens.solid,
+          opacity: isDangerAlert ? 1 : 0,
+          transition: 'opacity 260ms var(--ease-settle)',
+        }}
       />
 
-      {/* 1) 48px Top Instrument Header Rail (ABOVE 4:3 aperture — >=7:1 AAA contrast, zero overlap) */}
+      {/* 1) Single-Row 52px Top Instrument Header Rail */}
       <ViewportHeaderRail
         data={data}
         activeSpot={activeSpot}
@@ -308,84 +453,149 @@ export const VisionViewport = memo(function VisionViewport({
         onGotoPreset={onGotoPreset ? handleGotoPreset : undefined}
       />
 
-      {/* 2) True Uncropped 4:3 Optical Aperture inside Matte #09090B Optical Housing */}
-      <div className="flex w-full items-center justify-center bg-[#09090B]">
+      {/* 2) Recessed Optical Aperture Chamber (fills w-full; vernier ticks only if flank >= 72px) */}
+      <div className="px-2.5 py-2 sm:px-3">
         <div
-          ref={apertureRef}
-          style={{ width: apertureWidthStyle }}
-          className="relative aspect-[4/3] shrink-0 overflow-hidden bg-[#09090B] ring-1 ring-inset ring-white/10"
+          ref={housingRef}
+          className="squircle-stage relative flex w-full items-center justify-center overflow-hidden bg-[var(--surface-aperture)] [container-type:inline-size]"
         >
-          {/* Subtle 8px optical registration corner ticks (center 80% completely unobstructed) */}
-          <div aria-hidden="true" className="pointer-events-none absolute inset-2 z-10">
-            <span className="absolute left-0 top-0 h-2 w-2 border-l border-t border-white/15" />
-            <span className="absolute right-0 top-0 h-2 w-2 border-r border-t border-white/15" />
-            <span className="absolute bottom-0 left-0 h-2 w-2 border-b border-l border-white/15" />
-            <span className="absolute bottom-0 right-0 h-2 w-2 border-b border-r border-white/15" />
-          </div>
-
-          {/* Live 640×480 MJPEG | Honest Hardware Offline Plate | Lazy CorridorCanvas */}
-          {isLiveStreamActive && effectiveStreamSrc ? (
-            <img
-              src={effectiveStreamSrc}
-              alt={t(
-                `楼道易燃物巡检实时画面（${data.active_spot_id}）`,
-                `Corridor flammable patrol live feed (${data.active_spot_id})`
-              )}
-              className="h-full w-full select-none bg-[#09090B] object-contain"
-              onError={() => setStreamError(true)}
-            />
-          ) : isHardwareStreamOffline ? (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#09090B] px-6 text-center text-[#F5F5F7]">
-              <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/12 bg-white/5 text-[#FFB340]">
-                <VideoOff className="h-5 w-5" strokeWidth={1.8} />
-              </span>
-              <div>
-                <p className="text-[14px] font-semibold tracking-[-0.01em] text-white">
-                  {t('实时视频流已断开', 'Live Camera Stream Offline')}
-                </p>
-                <p className="mt-1 text-[12px] text-[#AEAEB2]">
-                  {t(
-                    '正在每 2.5 秒自动重连 USB 摄像头视频流…',
-                    'Auto-reconnecting USB camera stream every 2.5 s…'
-                  )}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleRetryStream}
-                className="motion-press inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-white/18 bg-white/10 px-4 text-[12px] font-semibold text-white hover:bg-white/16 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+          {/* Quiet anodized left/right optical vernier flanks (rendered ONLY when >= 72px flank exists) */}
+          {showVernierFlanks && (
+            <>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-4 left-3 flex flex-col items-start justify-between text-[9.5px] tracking-[0.12em] text-white/25 select-none"
               >
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span>{t('立即重试', 'Retry Now')}</span>
-              </button>
-            </div>
-          ) : (
-            <Suspense fallback={<div className="h-full w-full bg-[#09090B]" />}>
-              <LazyCorridorCanvas
-                data={data}
-                overlay={overlay}
-                captureFlash={captureFlash}
-              />
-            </Suspense>
+                <span className="num-mono">PITCH</span>
+                <div className="flex flex-col gap-1.5">
+                  {[0, 1, 2, 3, 4].map((tick) => (
+                    <span
+                      key={tick}
+                      className={`h-px bg-white/20 ${tick === 2 ? 'w-3.5 bg-white/35' : 'w-2'}`}
+                    />
+                  ))}
+                </div>
+                <span className="num-mono">{data.gimbal.pitch_deg.toFixed(0)}°</span>
+              </div>
+
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-4 right-3 flex flex-col items-end justify-between text-[9.5px] tracking-[0.12em] text-white/25 select-none"
+              >
+                <span className="num-mono">LUM·SHP</span>
+                <div className="flex flex-col items-end gap-1.5">
+                  {[0, 1, 2, 3, 4].map((tick) => (
+                    <span
+                      key={tick}
+                      className={`h-px bg-white/20 ${tick === 2 ? 'w-3.5 bg-white/35' : 'w-2'}`}
+                    />
+                  ))}
+                </div>
+                <span className="num-mono">
+                  {Math.round(data.quality.brightness)}/{Math.round(data.quality.sharpness)}
+                </span>
+              </div>
+            </>
           )}
 
-          {/* Brief white optical shutter flash (live MJPEG only; disabled under reduced-motion) */}
           <div
-            aria-hidden="true"
-            className={`motion-safe-opacity pointer-events-none absolute inset-0 z-10 bg-white ${
-              shutterVisible && isLiveStreamActive && !reducedMotion
-                ? 'opacity-30'
-                : 'opacity-0'
-            }`}
-          />
+            ref={apertureRef}
+            style={{
+              width: apertureWidthStyle,
+              transform: shutterContracting && !reducedMotion ? 'scale(0.985)' : 'scale(1)',
+              transition: reducedMotion ? 'none' : 'transform 140ms var(--spring-snappy)',
+            }}
+            className="relative aspect-[4/3] shrink-0 overflow-hidden bg-[var(--surface-aperture)] ring-1 ring-inset ring-white/10"
+          >
+            {/* Rangefinder Focus-Lock 8×8px Corner Brackets (compositor translate3d + opacity) */}
+            <div aria-hidden="true" className="pointer-events-none absolute inset-2.5 z-10">
+              <span
+                className="absolute left-0 top-0 h-2 w-2 border-l-[1.5px] border-t-[1.5px]"
+                style={makeBracketStyle(-1, -1)}
+              />
+              <span
+                className="absolute right-0 top-0 h-2 w-2 border-r-[1.5px] border-t-[1.5px]"
+                style={makeBracketStyle(1, -1)}
+              />
+              <span
+                className="absolute bottom-0 left-0 h-2 w-2 border-b-[1.5px] border-l-[1.5px]"
+                style={makeBracketStyle(-1, 1)}
+              />
+              <span
+                className="absolute bottom-0 right-0 h-2 w-2 border-b-[1.5px] border-r-[1.5px]"
+                style={makeBracketStyle(1, 1)}
+              />
+            </div>
 
+            {/* Live 640×480 MJPEG | Honest Hardware Offline Plate | Lazy CorridorCanvas */}
+            {isLiveStreamActive && effectiveStreamSrc ? (
+              <img
+                ref={streamImgRef}
+                key={effectiveStreamSrc}
+                src={effectiveStreamSrc}
+                alt={t(
+                  `楼道易燃物巡检实时画面（${data.active_spot_id}）`,
+                  `Corridor flammable patrol live feed (${data.active_spot_id})`
+                )}
+                className="h-full w-full select-none bg-[var(--surface-aperture)] object-contain"
+                onError={() => setStreamError(true)}
+              />
+            ) : isHardwareStreamOffline ? (
+              <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[var(--surface-aperture)] px-6 text-center text-[#F4F4F5]">
+                <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/12 bg-white/5 text-[#FBBF24]">
+                  <VideoOff className="h-5 w-5" strokeWidth={1.8} />
+                </span>
+                <div>
+                  <p className="text-[14px] font-semibold tracking-[-0.01em] text-white">
+                    {t('实时视频流已断开', 'Live Camera Stream Offline')}
+                  </p>
+                  <p className="mt-1 text-[12px] text-[#A1A1AA]">
+                    {t(
+                      '正在每 2.5 秒自动重连 USB 摄像头视频流…',
+                      'Auto-reconnecting USB camera stream every 2.5 s…'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRetryStream}
+                  className="apple-press squircle-control inline-flex h-9 cursor-pointer items-center gap-1.5 border border-white/18 bg-white/10 px-4 text-[12px] font-semibold text-white hover:bg-white/16 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>{t('立即重试', 'Retry Now')}</span>
+                </button>
+              </div>
+            ) : (
+              <Suspense
+                fallback={<div className="h-full w-full bg-[var(--surface-aperture)]" />}
+              >
+                <LazyCorridorCanvas
+                  data={data}
+                  overlay={overlay}
+                  captureFlash={captureFlash}
+                />
+              </Suspense>
+            )}
+
+            {/* Soft white optical shutter flash (live MJPEG only; disabled under reduced-motion) */}
+            {!reducedMotion && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-10 bg-white"
+                style={{
+                  opacity: shutterVisible && isLiveStreamActive ? 0.28 : 0,
+                  transition: 'opacity 180ms var(--ease-settle)',
+                }}
+              />
+            )}
+          </div>
         </div>
       </div>
 
-      {/* 3) 32px Bottom Optical Telemetry Rail (BELOW 4:3 aperture — zero floor obstruction) */}
+      {/* 3) Single-Row 34px Bottom EXIF Telemetry Strip (Pi 5 overflow-safe) */}
       <ViewportTelemetryRail data={data} />
 
-      {/* 4) Slim 1-Row Primary Control Bar (also hosts ROI Reset/Cancel/Save during edit) */}
+      {/* 4) Slim 46px Control Bar */}
       <ViewportControlBar
         overlay={overlay}
         onOverlayChange={onOverlayChange}
@@ -401,7 +611,7 @@ export const VisionViewport = memo(function VisionViewport({
         onCaptureRefClick={handleCaptureClick}
       />
 
-      {/* 5) Canonical 1–8 Integration Sim Scenario Dock (demo / backend_sim only) */}
+      {/* 5) 2×4 Optical Test-Pattern Matrix (demo / backend_sim only — zero clipping) */}
       {showScenarioDock && (
         <ScenarioDock
           activeScenario={data.sim_scenario}
