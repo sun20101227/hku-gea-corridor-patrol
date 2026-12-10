@@ -129,10 +129,10 @@ function drawFloorSafetyBoundary(
   ctx.restore();
 }
 
-export const RETICLE_LOCK_MS = 280;
-const RETICLE_SPRING_END = Math.exp(-3.8) * Math.cos(Math.PI * 1.55);
+export const RETICLE_LOCK_MS = 200;
+const RETICLE_MAX_EXPAND = 6;
 
-/** Deterministic, jitter-immune detection-set signature for triggering 280ms lock-in once. */
+/** Deterministic, jitter-immune detection-set signature for triggering 200ms lock-in once. */
 export function computeDetectionSignature(data: SentinelState): string {
   const clear = isLiveClear(data);
   const parts: string[] = [];
@@ -152,16 +152,15 @@ export function computeDetectionSignature(data: SentinelState): string {
   return `${data.active_spot_id}|${parts.length > 0 ? parts.join(',') : 'none'}`;
 }
 
-/** Analytical damped spring easing from +9px outward to 0px with subtle elastic bounce over 280ms. */
+/** Critically-damped cubic ease-out from +6px outward to 0px (zero overshoot) over 200ms. */
 export function computeReticleExpand(elapsedMs: number): number {
-  if (elapsedMs <= 0) return 9;
+  if (elapsedMs <= 0) return RETICLE_MAX_EXPAND;
   if (elapsedMs >= RETICLE_LOCK_MS) return 0;
-  const u = elapsedMs / RETICLE_LOCK_MS;
-  const raw = Math.exp(-3.8 * u) * Math.cos(Math.PI * 1.55 * u) - RETICLE_SPRING_END * u;
-  return 9 * raw;
+  const remain = 1 - elapsedMs / RETICLE_LOCK_MS;
+  return RETICLE_MAX_EXPAND * remain * remain * remain;
 }
 
-/** Crisp 1px perimeter hairline + 2px 10px optical corner reticles (with spring lock-in expand). */
+/** Crisp 1px perimeter hairline + 2px 10px optical corner reticles (critically-damped lock-in). */
 function drawOpticalDetectionBox(
   ctx: CanvasRenderingContext2D,
   bx: number,
@@ -182,7 +181,7 @@ function drawOpticalDetectionBox(
   const x2 = x1 + rw;
   const y2 = y1 + rh;
   const tick = Math.min(10, Math.floor(rw * 0.25), Math.floor(rh * 0.25));
-  const lockFrac = clamp(1 - Math.abs(reticleExpand) / 9, 0, 1);
+  const lockFrac = clamp(1 - reticleExpand / RETICLE_MAX_EXPAND, 0, 1);
 
   ctx.save();
   ctx.fillStyle = hexToRgba(col, fillAlpha * (0.45 + 0.55 * lockFrac));

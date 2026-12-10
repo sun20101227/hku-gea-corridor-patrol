@@ -292,9 +292,12 @@ function drawWalkingPerson(
   rect: Rect,
   timeSec: number,
   facingRight: boolean,
-  isDark: boolean
+  isDark: boolean,
+  reducedMotion: boolean
 ): void {
-  const h = rect.h, stride = Math.sin(timeSec * 4.6), bob = Math.abs(Math.cos(timeSec * 4.6)) * h * 0.02;
+  const h = rect.h;
+  const stride = reducedMotion ? 0.16 : Math.sin(timeSec * 4.6);
+  const bob = reducedMotion ? 0 : Math.abs(Math.cos(timeSec * 4.6)) * h * 0.02;
   const headR = h * 0.088, headY = headR + h * 0.03, shY = headY + headR + h * 0.045, hipY = h * 0.54;
   ctx.save();
   ctx.translate(rect.x + rect.w * 0.5, rect.y + bob);
@@ -327,7 +330,8 @@ export function renderScenarioProps(
   timeSec: number,
   damp: number,
   personState: { smoothX: number },
-  isDark = false
+  isDark = false,
+  reducedMotion = false
 ): DrawnObstacle[] {
   const obstacles: DrawnObstacle[] = [];
   const px = relYaw * w * 0.04, py = relPitch * h * 0.035, sc = state.sim_scenario;
@@ -359,14 +363,22 @@ export function renderScenarioProps(
     drawUnknownCrate(ctx, rect, isDark); obstacles.push({ rect, kind: 'unknown_item' });
   } else if (sc === 'person') {
     const det = state.detections.find((d) => d.category === 'person');
-    const targetX = det ? (det.bbox[0] + det.bbox[2]) * 0.5 : 0.5 + Math.sin(timeSec * 0.85) * 0.21;
+    const targetX = det
+      ? (det.bbox[0] + det.bbox[2]) * 0.5
+      : reducedMotion
+        ? 0.5
+        : 0.5 + Math.sin(timeSec * 0.85) * 0.21;
     const pw = det ? Math.max(h * 0.16, (det.bbox[2] - det.bbox[0]) * w) : h * 0.22;
     const ph = det ? Math.max(h * 0.32, (det.bbox[3] - det.bbox[1]) * h) : h * 0.46;
     const prevX = personState.smoothX;
-    personState.smoothX = lerp(personState.smoothX, targetX, damp);
-    const right = Math.abs(personState.smoothX - prevX) > 2e-4 ? personState.smoothX >= prevX : Math.cos(timeSec * 0.85) >= 0;
+    personState.smoothX = reducedMotion ? targetX : lerp(personState.smoothX, targetX, damp);
+    const right = reducedMotion
+      ? true
+      : Math.abs(personState.smoothX - prevX) > 2e-4
+        ? personState.smoothX >= prevX
+        : Math.cos(timeSec * 0.85) >= 0;
     const rect: Rect = { x: personState.smoothX * w - pw * 0.5, y: det ? det.bbox[1] * h : h * 0.42, w: pw, h: ph };
-    drawWalkingPerson(ctx, rect, timeSec, right, isDark); obstacles.push({ rect, kind: 'person' });
+    drawWalkingPerson(ctx, rect, timeSec, right, isDark, reducedMotion); obstacles.push({ rect, kind: 'person' });
   }
   return obstacles;
 }

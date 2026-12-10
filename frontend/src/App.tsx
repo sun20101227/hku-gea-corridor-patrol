@@ -1,12 +1,15 @@
 import {
   lazy,
+  startTransition,
   Suspense,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type MouseEvent,
 } from 'react';
+import { flushSync } from 'react-dom';
 import {
   AlertCircle,
   AlertTriangle,
@@ -43,8 +46,9 @@ import { TopBar } from './components/TopBar';
 import { DetectorBanner } from './components/DetectorBanner';
 import { VisionViewport } from './components/VisionViewport';
 import { GimbalHud } from './components/GimbalHud';
+import { GimbalAimSidebar } from './components/gimbal/GimbalAimSidebar';
 import { OpsAnalytics } from './components/OpsAnalytics';
-import { Collapsible } from './components/ui';
+import { Collapsible, KitGlass } from './components/ui';
 import type {
   ActionResult,
   CleanupAction,
@@ -91,7 +95,21 @@ interface ToastDescriptor {
 
 const MAX_TOASTS = 3;
 const TOAST_EXIT_MS = 170;
-const THEME_TRANSITION_MS = 260;
+
+function applyThemeToDom(next: ThemeMode): void {
+  const root = document.documentElement;
+  root.dataset.theme = next;
+  root.classList.toggle('dark', next === 'dark');
+  try {
+    localStorage.setItem('sentinel-theme', next);
+  } catch {
+    // Ignore storage errors
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) {
+    meta.setAttribute('content', next === 'dark' ? '#0b1018' : '#e6edf6');
+  }
+}
 
 function getInitialTheme(): ThemeMode {
   try {
@@ -322,6 +340,8 @@ export function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [projectorMode, setProjectorMode] = useState(false);
   const [stageControlsOpen, setStageControlsOpen] = useState(false);
+  const [gimbalAimOpen, setGimbalAimOpen] = useState(false);
+  const [aimTransitioned, setAimTransitioned] = useState(false);
   const [calibrationOpen, setCalibrationOpen] = useState(false);
   const [calibrationMounted, setCalibrationMounted] = useState(false);
   const [soundMuted, setSoundMuted] = useState<boolean>(getInitialSoundMuted);
@@ -329,7 +349,9 @@ export function App() {
 
   const toastTimersRef = useRef<Map<number, number>>(new Map());
   const toastExitTimersRef = useRef<Map<number, number>>(new Map());
-  const themeTransitionTimerRef = useRef<number | null>(null);
+  const asideRef = useRef<HTMLElement | null>(null);
+  const themeSwitchTokenRef = useRef(0);
+  const ownsThemeSwitchRef = useRef(false);
   const toastSeqRef = useRef(0);
   const lastToastDedupRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -340,7 +362,9 @@ export function App() {
   const latestRef = useRef({
     data,
     locale,
+    theme,
     projectorMode,
+    gimbalAimOpen,
     calibrationOpen,
     authModalOpen,
     isWriteLocked,
@@ -351,13 +375,25 @@ export function App() {
     latestRef.current = {
       data,
       locale,
+      theme,
       projectorMode,
+      gimbalAimOpen,
       calibrationOpen,
       authModalOpen,
       isWriteLocked,
       reducedMotion,
     };
-  }, [data, locale, projectorMode, calibrationOpen, authModalOpen, isWriteLocked, reducedMotion]);
+  }, [
+    data,
+    locale,
+    theme,
+    projectorMode,
+    gimbalAimOpen,
+    calibrationOpen,
+    authModalOpen,
+    isWriteLocked,
+    reducedMotion,
+  ]);
 
   const ambientState = useMemo(() => resolveAmbientState(data), [data]);
 
@@ -383,18 +419,7 @@ export function App() {
 
   // Sync theme to <html data-theme="..." class="dark?"> & <meta name="theme-color">
   useEffect(() => {
-    const root = document.documentElement;
-    root.dataset.theme = theme;
-    root.classList.toggle('dark', theme === 'dark');
-    try {
-      localStorage.setItem('sentinel-theme', theme);
-    } catch {
-      // Ignore storage errors
-    }
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) {
-      meta.setAttribute('content', theme === 'dark' ? '#07080d' : '#e4e8f2');
-    }
+    applyThemeToDom(theme);
   }, [theme]);
 
   // Persist chime mute preference
@@ -424,7 +449,7 @@ export function App() {
     };
   }, []);
 
-  // Clean up pending toast & theme transition timers on unmount
+  // Clean up pending toast timers & any active theme-switch attribute on unmount
   useEffect(() => {
     const timers = toastTimersRef.current;
     const exitTimers = toastExitTimersRef.current;
@@ -433,10 +458,9 @@ export function App() {
       timers.clear();
       exitTimers.forEach((timerId) => window.clearTimeout(timerId));
       exitTimers.clear();
-      if (themeTransitionTimerRef.current !== null) {
-        window.clearTimeout(themeTransitionTimerRef.current);
-        themeTransitionTimerRef.current = null;
-        document.documentElement.classList.remove('theme-transitioning');
+      if (ownsThemeSwitchRef.current) {
+        ownsThemeSwitchRef.current = false;
+        delete document.documentElement.dataset.themeSwitch;
       }
     };
   }, []);
@@ -574,19 +598,83 @@ export function App() {
     prevSoundAlertRef.current = active;
   }, [data.sound_alert_active, data.patrol_round, soundMuted]);
 
-  const handleToggleTheme = useCallback(() => {
+  // Two-phase data-theme-switch="prep" -> "swap" circular View-Transition reveal from toggle origin
+  const handleToggleTheme = useCallback((event?: MouseEvent<HTMLButtonElement>) => {
+    const next: ThemeMode = latestRef.current.theme === 'light' ? 'dark' : 'light';
     const root = document.documentElement;
-    if (!latestRef.current.reducedMotion) {
-      root.classList.add('theme-transitioning');
-      if (themeTransitionTimerRef.current !== null) {
-        window.clearTimeout(themeTransitionTimerRef.current);
-      }
-      themeTransitionTimerRef.current = window.setTimeout(() => {
-        root.classList.remove('theme-transitioning');
-        themeTransitionTimerRef.current = null;
-      }, THEME_TRANSITION_MS);
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => {
+        ready: Promise<void>;
+        finished: Promise<void>;
+      };
+    };
+
+    if (latestRef.current.reducedMotion || typeof doc.startViewTransition !== 'function') {
+      applyThemeToDom(next);
+      setTheme(next);
+      return;
     }
-    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+
+    const rect = event?.currentTarget?.getBoundingClientRect();
+    const x = rect ? rect.left + rect.width / 2 : window.innerWidth - 28;
+    const y = rect ? rect.top + rect.height / 2 : 26;
+    const endRadius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y)
+    );
+
+    const token = ++themeSwitchTokenRef.current;
+    ownsThemeSwitchRef.current = true;
+    root.dataset.themeSwitch = 'prep';
+
+    try {
+      const vt = doc.startViewTransition(() => {
+        root.dataset.themeSwitch = 'swap';
+        applyThemeToDom(next);
+        flushSync(() => {
+          setTheme(next);
+        });
+      });
+
+      vt.ready
+        .then(() => {
+          if (themeSwitchTokenRef.current !== token) return;
+          document.documentElement.animate(
+            {
+              clipPath: [
+                `circle(0px at ${x}px ${y}px)`,
+                `circle(${endRadius}px at ${x}px ${y}px)`,
+              ],
+            },
+            {
+              duration: 560,
+              easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+              pseudoElement: '::view-transition-new(root)',
+            }
+          );
+        })
+        .catch(() => {
+          // Transition skipped or superseded
+        });
+
+      vt.finished
+        .finally(() => {
+          if (themeSwitchTokenRef.current === token) {
+            ownsThemeSwitchRef.current = false;
+            delete root.dataset.themeSwitch;
+          }
+        })
+        .catch(() => {
+          // Already cleaned up
+        });
+    } catch {
+      if (themeSwitchTokenRef.current === token) {
+        ownsThemeSwitchRef.current = false;
+        delete root.dataset.themeSwitch;
+      }
+      applyThemeToDom(next);
+      setTheme(next);
+    }
   }, []);
 
   const handleToggleSoundMuted = useCallback(() => {
@@ -612,20 +700,41 @@ export function App() {
   }, [pushToast]);
 
   const handleToggleProjector = useCallback(() => {
-    setProjectorMode((prev) => {
-      const next = !prev;
-      if (next) {
-        setStageControlsOpen(false);
-      }
-      pushToast({
-        kind: 'stage',
-        tone: 'info',
-        zh: next ? '已开启演讲大屏模式' : '已返回标准控制台',
-        en: next ? 'Stage mode enabled' : 'Returned to standard console',
+    startTransition(() => {
+      setProjectorMode((prev) => {
+        const next = !prev;
+        if (next) {
+          setStageControlsOpen(false);
+        }
+        return next;
       });
+    });
+  }, []);
+
+  const handleToggleGimbalAim = useCallback(() => {
+    setAimTransitioned(true);
+    setGimbalAimOpen((prev) => {
+      const next = !prev;
+      if (next && typeof window !== 'undefined') {
+        const behavior: ScrollBehavior = latestRef.current.reducedMotion ? 'auto' : 'smooth';
+        if (window.innerWidth >= 1024) {
+          if (window.scrollY > 120) {
+            window.scrollTo({ top: 0, behavior });
+          }
+        } else {
+          window.requestAnimationFrame(() => {
+            asideRef.current?.scrollIntoView({ behavior, block: 'nearest' });
+          });
+        }
+      }
       return next;
     });
-  }, [pushToast]);
+  }, []);
+
+  const handleCloseGimbalAim = useCallback(() => {
+    setAimTransitioned(true);
+    setGimbalAimOpen(false);
+  }, []);
 
   const handleOpenCalibration = useCallback(() => {
     setCalibrationMounted(true);
@@ -801,6 +910,32 @@ export function App() {
     [actions, pushToast, reportActionFailure]
   );
 
+  const handleAddSpot = useCallback(
+    async (name: string, locationCoeff: number): Promise<ActionResult> => {
+      const res = await actions.addSpot(name, locationCoeff);
+      if (!res.ok) {
+        reportActionFailure(res);
+        return res;
+      }
+      pushToast({ kind: 'pose', tone: 'success', zh: '已在当前云台位置添加点位', en: 'Spot added at the current gimbal pose' });
+      return res;
+    },
+    [actions, pushToast, reportActionFailure]
+  );
+
+  const handleDeleteSpot = useCallback(
+    async (spotId: string): Promise<ActionResult> => {
+      const res = await actions.deleteSpot(spotId);
+      if (!res.ok) {
+        reportActionFailure(res);
+        return res;
+      }
+      pushToast({ kind: 'pose', tone: 'success', zh: `已删除点位 ${spotId}`, en: `Spot ${spotId} removed` });
+      return res;
+    },
+    [actions, pushToast, reportActionFailure]
+  );
+
   const handleTogglePatrol = useCallback(
     async (running: boolean): Promise<ActionResult> => {
       const snap = latestRef.current;
@@ -964,7 +1099,8 @@ export function App() {
 
   // Global keyboard shortcuts (mounted ONCE; reads latestRef so 5-20Hz telemetry never rebinds):
   // Space -> patrol toggle (never hijacks focused controls), N -> +1 round (sim), R -> capture baseline,
-  // M -> mute chime, P -> stage mode, L -> language, 1-8 -> sim scenarios, Escape -> exit stage
+  // G -> toggle side-by-side Live Gimbal Aim Studio, M -> mute chime, P -> stage mode, L -> language,
+  // 1-8 -> sim scenarios, Escape -> close Live Gimbal Aim / exit stage
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -974,8 +1110,12 @@ export function App() {
         isAnyModalOpen() || snap.calibrationOpen || snap.authModalOpen;
 
       if (event.key === 'Escape') {
-        // Let active modals handle Escape without bleeding into Stage Mode
+        // Let active modals handle Escape without bleeding into Aim Studio or Stage Mode
         if (modalActive) return;
+        if (snap.gimbalAimOpen) {
+          handleCloseGimbalAim();
+          return;
+        }
         if (snap.projectorMode) {
           setProjectorMode(false);
           pushToast({
@@ -1000,6 +1140,12 @@ export function App() {
       }
 
       const key = event.key.toLowerCase();
+      if (key === 'g') {
+        event.preventDefault();
+        handleToggleGimbalAim();
+        return;
+      }
+
       if (key === 'r') {
         event.preventDefault();
         void handleCaptureReference();
@@ -1052,7 +1198,9 @@ export function App() {
   }, [
     handleAdvanceRound,
     handleCaptureReference,
+    handleCloseGimbalAim,
     handleSelectScenario,
+    handleToggleGimbalAim,
     handleTogglePatrol,
     handleToggleProjector,
     handleToggleSoundMuted,
@@ -1068,6 +1216,10 @@ export function App() {
     : modelPath
       ? (modelPath.split(/[\\/]/).pop() ?? modelPath)
       : t('未加载模型', 'No model loaded');
+  // Live counts in the current frame (updates with the live detection thread).
+  const liveBoxes = data.live_detection?.detections ?? data.detections ?? [];
+  const liveFlammable = liveBoxes.filter((d) => d.category === 'flammable').length;
+  const liveNonFlammable = liveBoxes.filter((d) => d.category === 'non_flammable').length;
   const activeSpotText = activeSpot
     ? `${activeSpot.id} · ${spotLabel(activeSpot.name)}`
     : data.active_spot_id;
@@ -1154,25 +1306,58 @@ export function App() {
               onSelectScenario={handleSelectScenario}
               onGotoPreset={handleGotoPreset}
               onAdvanceRound={handleAdvanceRound}
+              gimbalAimOpen={gimbalAimOpen}
+              onToggleGimbalAim={handleToggleGimbalAim}
             />
           </section>
 
-          {/* Col 2: Live full-height Unified Cleanup Priority Table (side-by-side in Standard AND Stage) */}
+          {/* Col 2: Sticky Right Column — Cleanup Priority Table (permanently mounted) <-> Live Gimbal Aim Studio (G) */}
           <aside
-            aria-label={t(
-              '全楼统一清理顺序表与历史分析',
-              'Unified Cleanup Priority Table and History'
-            )}
+            ref={asideRef}
+            aria-label={
+              gimbalAimOpen
+                ? t('云台同屏瞄准控制台', 'Live Gimbal Aim Studio')
+                : t(
+                    '全楼统一清理顺序表与历史分析',
+                    'Unified Cleanup Priority Table and History'
+                  )
+            }
             className={`flex min-w-0 flex-col lg:sticky lg:top-[64px] lg:col-start-2 lg:row-start-1 ${
               projectorMode ? '' : 'lg:row-span-2'
             }`}
           >
-            <OpsAnalytics
-              data={data}
-              onReviewIncident={handleReviewIncident}
-              onGotoSpot={handleGotoPreset}
-              onCleanupAction={handleCleanupAction}
-            />
+            {gimbalAimOpen && (
+              <div key="gimbal-aim" className="tab-slide-right">
+                <GimbalAimSidebar
+                  data={data}
+                  onMoveGimbal={handleMoveGimbal}
+                  onJogGimbal={handleJogGimbal}
+                  onGotoPreset={handleGotoPreset}
+                  onSetTorque={handleSetTorque}
+                  onSavePose={handleSavePose}
+                  onOpenCalibration={handleOpenCalibration}
+                  onClose={handleCloseGimbalAim}
+                />
+              </div>
+            )}
+            <div
+              key="ops-analytics"
+              className={
+                gimbalAimOpen
+                  ? 'hidden'
+                  : aimTransitioned
+                    ? 'tab-slide-left'
+                    : undefined
+              }
+              aria-hidden={gimbalAimOpen || undefined}
+            >
+              <OpsAnalytics
+                data={data}
+                onReviewIncident={handleReviewIncident}
+                onGotoSpot={handleGotoPreset}
+                onCleanupAction={handleCleanupAction}
+              />
+            </div>
           </aside>
 
           {/* Row 2: Spot Recognition & STS3215 Gimbal Controls (permanently mounted collapsible-grid for smooth P fold) */}
@@ -1211,18 +1396,18 @@ export function App() {
 
             <div
               key="gimbal-hud-persistent-shell"
-              className="collapsible-grid"
-              data-open={stageGimbalOpen ? 'true' : 'false'}
+              className={stageGimbalOpen ? '-mx-1 px-1 pb-2' : 'hidden'}
               aria-hidden={!stageGimbalOpen ? true : undefined}
               inert={!stageGimbalOpen}
             >
-              <div className="collapsible-inner -mx-1 px-1 pb-2">
-                <GimbalHud
+              <GimbalHud
                   data={data}
                   onSetMode={handleSetMode}
                   onTogglePatrol={handleTogglePatrol}
                   onGotoPreset={handleGotoPreset}
                   onSavePose={handleSavePose}
+                  onAddSpot={handleAddSpot}
+                  onDeleteSpot={handleDeleteSpot}
                   onMoveGimbal={handleMoveGimbal}
                   onJogGimbal={handleJogGimbal}
                   onCenterGimbal={handleCenterGimbal}
@@ -1231,8 +1416,9 @@ export function App() {
                   onUpdateThresholds={handleUpdateThresholds}
                   onSetTorque={handleSetTorque}
                   onUpdateRecognitionConfig={handleUpdateRecognitionConfig}
+                  gimbalAimOpen={gimbalAimOpen}
+                  onToggleSideAim={handleToggleGimbalAim}
                 />
-              </div>
             </div>
           </section>
         </div>
@@ -1248,8 +1434,8 @@ export function App() {
               </span>
               <span className="text-[var(--text-muted)]">
                 {t(
-                  `${hostLabel} · ESP32 · 2× STS3215 · USB 摄像头 · ${modelLabel}（0 易燃物 / 1 不易燃物）`,
-                  `${hostLabel} · ESP32 · 2× STS3215 · USB Camera · ${modelLabel} (0 Flammable / 1 Non-Flammable)`
+                  `${hostLabel} · ESP32 · 2× STS3215 · USB 摄像头 · ${modelLabel} · 当前画面：易燃物 ${liveFlammable} 个、不易燃物 ${liveNonFlammable} 个`,
+                  `${hostLabel} · ESP32 · 2× STS3215 · USB Camera · ${modelLabel} · In view: ${liveFlammable} flammable, ${liveNonFlammable} non-flammable`
                 )}
               </span>
             </div>
@@ -1274,6 +1460,12 @@ export function App() {
                   R
                 </kbd>
                 <span>{t('基准图', 'Baseline')}</span>
+              </span>
+              <span className="hidden items-center gap-1 sm:inline-flex">
+                <kbd className="num-mono squircle-xs bg-[var(--surface-control)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)]">
+                  G
+                </kbd>
+                <span>{t('云台', 'Gimbal')}</span>
               </span>
               {data.connection !== 'live_hardware' && (
                 <span className="hidden items-center gap-1 xl:inline-flex">
@@ -1346,22 +1538,27 @@ export function App() {
                 key={toast.id}
                 role={isError ? 'alert' : 'status'}
                 aria-live={isError ? 'assertive' : 'polite'}
+                data-glass="regular"
+                data-glass-host=""
                 onMouseEnter={() => pauseToast(toast.id)}
                 onMouseLeave={() => resumeToast(toast.id, toast.tone)}
-                className={`glass-elevated squircle-control toast-sheen pointer-events-auto relative flex max-w-full items-center gap-2.5 overflow-hidden py-2 pl-3 pr-2 text-[12.5px] font-medium text-[var(--text-primary)] ${
+                className={`sentinel-dynamic-toast pointer-events-auto relative max-w-full rounded-full text-[12.5px] font-medium text-[var(--text-primary)] ${
                   toast.exiting ? 'animate-sentinel-toast-exit' : 'animate-sentinel-toast'
                 }`}
               >
-                <ToastBadge kind={toast.kind} tone={toast.tone} />
-                <span className="min-w-0 leading-snug">{message}</span>
-                <button
-                  type="button"
-                  onClick={() => dismissToast(toast.id)}
-                  aria-label={t('关闭通知', 'Dismiss notification')}
-                  className="apple-press inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
-                >
-                  <X className="h-3.5 w-3.5" strokeWidth={2} />
-                </button>
+                <KitGlass kind="control" swell={false} pull={false} />
+                <div className="relative z-10 flex items-center gap-2.5 overflow-hidden rounded-[inherit] py-2 pl-3 pr-2">
+                  <ToastBadge kind={toast.kind} tone={toast.tone} />
+                  <span className="min-w-0 leading-snug">{message}</span>
+                  <button
+                    type="button"
+                    onClick={() => dismissToast(toast.id)}
+                    aria-label={t('关闭通知', 'Dismiss notification')}
+                    className="apple-press inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                  >
+                    <X className="h-3.5 w-3.5" strokeWidth={2} />
+                  </button>
+                </div>
               </div>
             );
           })}

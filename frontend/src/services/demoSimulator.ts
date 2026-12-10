@@ -345,6 +345,7 @@ export class StandaloneSentinelSimulator {
   private targetPitch = 2100;
   private torqueEnabled = true;
   private moving = false;
+  private manualSlewActive = false;
   private readonly busPort = 'SIM-BUS';
   private readonly detectedIds: number[] = [1, 2];
   private readonly hostPlatform = 'Raspberry Pi 5 · Simulated';
@@ -556,6 +557,7 @@ export class StandaloneSentinelSimulator {
     this.patrolRunning = nextRunning;
     if (nextRunning) {
       this.mode = 'patrol';
+      this.manualSlewActive = false;
       this.resetPidState();
       this.nextPatrolHopAt = Date.now() + PATROL_FIRST_HOP_MS;
     }
@@ -570,9 +572,13 @@ export class StandaloneSentinelSimulator {
     }
     // Smart Manual Takeover: inspecting a spot pauses auto-patrol cleanly
     this.patrolRunning = false;
+    this.manualSlewActive = true;
     this.activeSpotId = preset.id;
     this.targetYaw = preset.yaw;
     this.targetPitch = preset.pitch;
+    this.moving =
+      Math.abs(this.targetYaw - this.currentYaw) > 2 ||
+      Math.abs(this.targetPitch - this.currentPitch) > 2;
     this.streak = 0;
     this.activeIncidentId = null;
     this.absorbedScenario = null;
@@ -668,6 +674,7 @@ export class StandaloneSentinelSimulator {
     if (this.patrolRunning) {
       this.patrolRunning = false;
     }
+    this.manualSlewActive = true;
     if (this.mode === 'track') {
       this.mode = 'manual';
       this.resetPidState();
@@ -976,13 +983,23 @@ export class StandaloneSentinelSimulator {
   // ---- Internal Simulation Loop ----
 
   private step(): void {
+    if (typeof document !== 'undefined' && document.hidden) {
+      return;
+    }
+
     const now = Date.now();
     const dt = clamp((now - this.lastTickTime) / 1000, 0.02, 0.25);
     this.lastTickTime = now;
 
+    const wasMoving = this.moving;
+    const prevYaw = this.currentYaw;
+    const prevPitch = this.currentPitch;
+    let didEvent = false;
+
     // 1. Auto-patrol waypoint scheduler (honors repeat_dumping priority schedule)
     if (this.mode === 'patrol' && this.patrolRunning && now >= this.nextPatrolHopAt) {
       this.advancePatrolPreset(now);
+      didEvent = true;
     }
 
     // 2. Live detections (including animated pedestrian / PID projection)
@@ -995,18 +1012,26 @@ export class StandaloneSentinelSimulator {
 
     // 4. Smooth dual-axis STS3215 servo kinematics & bus health telemetry
     this.stepServoMotion(dt, now);
+    if (this.currentYaw !== prevYaw || this.currentPitch !== prevPitch) {
+      didEvent = true;
+    }
 
     // 5. Periodic CV baseline-diff + quality inspection
     const checkIntervalMs = clamp(this.thresholds.check_interval_sec, 0.25, 10) * 1000;
     if (now - this.lastCheckTime >= checkIntervalMs) {
       this.runInspection(now, false);
       this.lastCheckTime = now;
+      didEvent = true;
+    }
+
+    const canon = canonicalScenario(this.simScenario);
+    if (!didEvent && !wasMoving && !this.moving && this.mode !== 'track' && canon !== 'person') {
+      return;
     }
 
     // 6. Subtle live FPS & latency telemetry micro-variation
     const elapsedSec = (now - this.startedAt) / 1000;
     this.fps = 29.6 + Math.sin(elapsedSec * 1.7) * 0.4;
-    const canon = canonicalScenario(this.simScenario);
     this.latencyMs =
       canon === 'cardboard_boxes' || canon === 'metal_chair' || canon === 'mixed_compare'
         ? 22.8 + Math.cos(elapsedSec * 2.1) * 1.6
@@ -1016,6 +1041,7 @@ export class StandaloneSentinelSimulator {
   }
 
   private advancePatrolPreset(now: number): void {
+    this.manualSlewActive = false;
     this.recomputeScheduleAndNextSpot(false);
     const nextCursor = (this.scheduleCursor + 1) % this.patrolSchedule.length;
     const nextId = this.patrolSchedule[nextCursor] ?? this.nextSpotId;
@@ -1039,36 +1065,42 @@ export class StandaloneSentinelSimulator {
   }
 
   private stepServoMotion(dt: number, now: number): void {
-    const maxRate = this.mode === 'track' ? 2400 : 1550;
+    // Manual clicks/drags & preset jumps settle briskly (~260–400ms) so live compass
+    // glide and convergence latches never wait on sluggish patrol slew rates.
+    const isManualSlew = this.manualSlewActive || this.mode === 'manual';
+    const maxRate = isManualSlew ? 8400 : this.mode === 'track' ? 2800 : 1850;
+    const gain = isManualSlew ? 14.5 : this.mode === 'track' ? 9.5 : 7.5;
+    const snapThreshold = isManualSlew ? 4.0 : 1.2;
     const maxStep = maxRate * dt;
+    const factor = 1 - Math.exp(-gain * dt);
 
     const prevYaw = this.currentYaw;
     const prevPitch = this.currentPitch;
     const dy = this.targetYaw - this.currentYaw;
     const dp = this.targetPitch - this.currentPitch;
 
-    if (Math.abs(dy) <= 1.2) {
+    if (Math.abs(dy) <= snapThreshold) {
       this.currentYaw = this.targetYaw;
     } else {
-      const eased = dy * Math.min(1, dt * 7.5);
+      const eased = dy * factor;
       const stepY =
         Math.abs(eased) > maxStep
           ? Math.sign(dy) * maxStep
-          : Math.abs(eased) < 1.2
-            ? Math.sign(dy) * Math.min(Math.abs(dy), 1.8)
+          : Math.abs(eased) < 1.5
+            ? Math.sign(dy) * Math.min(Math.abs(dy), 2.0)
             : eased;
       this.currentYaw = clamp(this.currentYaw + stepY, SERVO_MIN, SERVO_MAX);
     }
 
-    if (Math.abs(dp) <= 1.2) {
+    if (Math.abs(dp) <= snapThreshold) {
       this.currentPitch = this.targetPitch;
     } else {
-      const eased = dp * Math.min(1, dt * 7.5);
+      const eased = dp * factor;
       const stepP =
         Math.abs(eased) > maxStep
           ? Math.sign(dp) * maxStep
-          : Math.abs(eased) < 1.2
-            ? Math.sign(dp) * Math.min(Math.abs(dp), 1.8)
+          : Math.abs(eased) < 1.5
+            ? Math.sign(dp) * Math.min(Math.abs(dp), 2.0)
             : eased;
       this.currentPitch = clamp(this.currentPitch + stepP, SERVO_MIN, SERVO_MAX);
     }
@@ -1076,10 +1108,14 @@ export class StandaloneSentinelSimulator {
     this.moving =
       Math.abs(this.targetYaw - this.currentYaw) > 2 ||
       Math.abs(this.targetPitch - this.currentPitch) > 2;
+    if (!this.moving) {
+      this.manualSlewActive = false;
+    }
 
     const elapsedSec = (now - this.startedAt) / 1000;
     const yawVel = Math.abs(this.currentYaw - prevYaw) / Math.max(dt, 0.02);
     const pitchVel = Math.abs(this.currentPitch - prevPitch) / Math.max(dt, 0.02);
+    const loadRateRef = 1850;
 
     if (!this.torqueEnabled) {
       this.yawLoadPct = this.yawLoadPct * 0.65;
@@ -1095,14 +1131,14 @@ export class StandaloneSentinelSimulator {
 
     const pitchGravityBias = Math.abs(this.currentPitch - SERVO_CENTER) / 1024;
     const targetYawLoad = clamp(
-      3.2 + (yawVel / maxRate) * 34.0 + Math.sin(elapsedSec * 2.3) * 0.4,
+      3.2 + Math.min(1.4, yawVel / loadRateRef) * 34.0 + Math.sin(elapsedSec * 2.3) * 0.4,
       0,
       95
     );
     const targetPitchLoad = clamp(
       6.8 +
         pitchGravityBias * 5.2 +
-        (pitchVel / maxRate) * 38.0 +
+        Math.min(1.4, pitchVel / loadRateRef) * 38.0 +
         Math.cos(elapsedSec * 1.9) * 0.5,
       0,
       95

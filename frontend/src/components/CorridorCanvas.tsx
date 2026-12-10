@@ -71,7 +71,7 @@ export const CorridorCanvas = memo(function CorridorCanvas({
     prevDetSig: '',
   });
 
-  // React 19-safe state, shutter flash, and 280ms reticle lock-in trigger inside useEffect
+  // React 19-safe state, shutter flash, and 200ms critically-damped reticle lock-in trigger inside useEffect
   useEffect(() => {
     const s = latestRef.current;
     s.data = data;
@@ -177,20 +177,23 @@ export const CorridorCanvas = memo(function CorridorCanvas({
 
       const targetYaw = state.gimbal.yaw, targetPitch = state.gimbal.pitch;
       const targetDim = state.sim_scenario === 'dim_light' ? 1 : 0;
-      smoothYaw = dampTo(smoothYaw, targetYaw, damp);
-      smoothPitch = dampTo(smoothPitch, targetPitch, damp);
-      smoothDim = dampTo(smoothDim, targetDim, damp);
+      if (reducedMotion) {
+        smoothYaw = targetYaw;
+        smoothPitch = targetPitch;
+        smoothDim = targetDim;
+      } else {
+        smoothYaw = dampTo(smoothYaw, targetYaw, damp);
+        smoothPitch = dampTo(smoothPitch, targetPitch, damp);
+        smoothDim = dampTo(smoothDim, targetDim, damp);
+      }
 
       const relYaw = clamp((smoothYaw - (activePreset?.yaw ?? 2048)) / 420, -0.85, 0.85);
       const relPitch = clamp((smoothPitch - (activePreset?.pitch ?? 2048)) / 360, -0.75, 0.75);
       const w = logicalW, h = logicalH, scenario: SimScenario = state.sim_scenario;
-      const vibX = state.gimbal.moving ? Math.sin(timeSec * 36) * 0.7 : 0;
-      const vibY = state.gimbal.moving ? Math.cos(timeSec * 42) * 0.5 : 0;
       const vpX =
         w * (0.5 + relYaw * 0.14 + clamp((smoothYaw - 2048) / 1800, -0.35, 0.35) * 0.05) +
-        vibX +
         (scenario === 'unknown_spot' ? w * 0.08 : 0);
-      const vpY = h * (0.39 + relPitch * 0.1) + vibY;
+      const vpY = h * (0.39 + relPitch * 0.1);
 
       const presetKind = resolvePresetKind(state.active_spot_id, scenario);
       const arucoId = resolveArucoId(state.active_spot_id, activePreset?.aruco_id);
@@ -221,7 +224,7 @@ export const CorridorCanvas = memo(function CorridorCanvas({
       else { ctx.fillStyle = isDark ? '#09090b' : '#141416'; ctx.fillRect(0, 0, w, h); }
 
       // 2. Guide 6 props + cached degradation & Leica optical corner vignette
-      const obstacles = renderScenarioProps(ctx, state, w, h, vpX, archFloorFarY, relYaw, relPitch, timeSec, damp, personState, isDark);
+      const obstacles = renderScenarioProps(ctx, state, w, h, vpX, archFloorFarY, relYaw, relPitch, timeSec, damp, personState, isDark, reducedMotion);
       if (smoothDim > 0.02) {
         if (!grainTile) grainTile = createIsoGrainTile();
         ctx.save(); ctx.globalAlpha = smoothDim;
@@ -236,7 +239,7 @@ export const CorridorCanvas = memo(function CorridorCanvas({
       if (!vignetteCache || vignetteCache.key !== sizeKey) vignetteCache = { key: sizeKey, canvas: createVignetteCanvas(w, h) };
       ctx.drawImage(vignetteCache.canvas, 0, 0, w, h);
 
-      // 3. Spring detection reticle lock-in (280ms +9px -> 0px with bounce, then 0%-CPU idle)
+      // 3. Critically-damped detection reticle lock-in (200ms +6px -> 0px cubic ease-out, zero overshoot)
       let reticleExpand = 0;
       let lockInActive = false;
       if (lockInStartMs > 0) {
@@ -262,23 +265,29 @@ export const CorridorCanvas = memo(function CorridorCanvas({
 
       let flashActive = false;
       if (flashStartMs > 0) {
-        const elapsed = Math.max(0, nowMs - flashStartMs);
-        if (elapsed < FLASH_MS) {
-          const p = elapsed / FLASH_MS;
-          ctx.fillStyle = `rgba(255,255,255,${(1 - p) * (1 - p) * 0.45})`;
-          ctx.fillRect(0, 0, w, h);
-          flashActive = true;
-        } else {
+        if (reducedMotion) {
           latestRef.current.flashStartMs = 0;
+        } else {
+          const elapsed = Math.max(0, nowMs - flashStartMs);
+          if (elapsed < FLASH_MS) {
+            const p = elapsed / FLASH_MS;
+            ctx.fillStyle = `rgba(255,255,255,${(1 - p) * (1 - p) * 0.45})`;
+            ctx.fillRect(0, 0, w, h);
+            flashActive = true;
+          } else {
+            latestRef.current.flashStartMs = 0;
+          }
         }
       }
 
-      // 5. Demand-driven rAF scheduler (settles to 0 fps / 0% CPU on static scenes)
+      // 5. Demand-driven rAF scheduler (settles to 0 fps / 0% CPU on static scenes & reduced motion)
       const settling =
-        Math.abs(smoothYaw - targetYaw) > EPS ||
-        Math.abs(smoothPitch - targetPitch) > EPS ||
-        Math.abs(smoothDim - targetDim) > EPS;
-      if (settling || flashActive || lockInActive || state.gimbal.moving || scenario === 'person') scheduleFrame(0);
+        !reducedMotion &&
+        (Math.abs(smoothYaw - targetYaw) > EPS ||
+          Math.abs(smoothPitch - targetPitch) > EPS ||
+          Math.abs(smoothDim - targetDim) > EPS);
+      const activeMotion = !reducedMotion && (state.gimbal.moving || scenario === 'person');
+      if (settling || flashActive || lockInActive || activeMotion) scheduleFrame(0);
       else if (mode === 'diff' && !liveClear && !reducedMotion && !isDiffAbstained(state) && obstacles.some((o) => o.kind !== 'person')) scheduleFrame(42);
       else if ((scenario === 'dim_light' || smoothDim > 0.02) && !reducedMotion) scheduleFrame(84);
       else lastFrameMs = 0;
@@ -302,8 +311,20 @@ export const CorridorCanvas = memo(function CorridorCanvas({
       ? new IntersectionObserver((e) => setActive(isVisible, e[0]?.isIntersecting ?? true), { threshold: 0.01 })
       : null;
     io?.observe(container);
-    const onMotion = (e: MediaQueryListEvent) => { reducedMotion = e.matches; scheduleFrame(0); };
-    motionMq?.addEventListener?.('change', onMotion);
+    const onMotion = (e: MediaQueryListEvent) => {
+      reducedMotion = e.matches;
+      if (reducedMotion) {
+        latestRef.current.lockInStartMs = 0;
+        latestRef.current.flashStartMs = 0;
+        cancelPending();
+      }
+      lastFrameMs = 0;
+      scheduleFrame(0);
+    };
+    if (motionMq) {
+      if (typeof motionMq.addEventListener === 'function') motionMq.addEventListener('change', onMotion);
+      else motionMq.addListener?.(onMotion);
+    }
     const themeMo =
       typeof MutationObserver === 'function'
         ? new MutationObserver(() => {
@@ -323,7 +344,10 @@ export const CorridorCanvas = memo(function CorridorCanvas({
       if (resizeRafId) window.cancelAnimationFrame(resizeRafId);
       ro.disconnect(); io?.disconnect(); themeMo?.disconnect();
       document.removeEventListener('visibilitychange', onVis);
-      motionMq?.removeEventListener?.('change', onMotion);
+      if (motionMq) {
+        if (typeof motionMq.removeEventListener === 'function') motionMq.removeEventListener('change', onMotion);
+        else motionMq.removeListener?.(onMotion);
+      }
       for (const c of [archCanvas, palmCache?.canvas, vignetteCache?.canvas, grainTile]) {
         if (c) { c.width = 0; c.height = 0; }
       }

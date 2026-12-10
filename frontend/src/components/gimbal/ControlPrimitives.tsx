@@ -19,8 +19,11 @@ import {
   formatTickOffset,
 } from './gimbalMath';
 
+const formatIntTick = (v: number): string => String(Math.round(v));
+
 /* ============================================================================
    Hairline Range Slider (100% GPU scaleX fill + GPU translate3d thumb carrier)
+   Zero-lag direct drag (`transition: none` while dragging, smooth settle on release).
    ============================================================================ */
 export interface HairlineSliderProps {
   label: string;
@@ -49,6 +52,7 @@ export function HairlineSlider({
 }: HairlineSliderProps) {
   const inputId = useId();
   const [draft, setDraft] = useState<number>(clamp(value, min, max));
+  const [isDragging, setIsDragging] = useState(false);
   const isDraggingRef = useRef(false);
   const lastEmitRef = useRef(0);
 
@@ -79,6 +83,7 @@ export function HairlineSlider({
 
   const handleCommit = (next: number) => {
     isDraggingRef.current = false;
+    setIsDragging(false);
     if (locked) return;
     const bounded = clamp(next, min, max);
     setDraft(bounded);
@@ -126,9 +131,13 @@ export function HairlineSlider({
               return;
             }
             isDraggingRef.current = true;
+            setIsDragging(true);
           }}
           onChange={(e) => handleInput(parseFloat(e.target.value))}
           onPointerUp={(e) =>
+            handleCommit(parseFloat((e.target as HTMLInputElement).value))
+          }
+          onPointerCancel={(e) =>
             handleCommit(parseFloat((e.target as HTMLInputElement).value))
           }
           onBlur={(e) => {
@@ -169,14 +178,14 @@ export function HairlineSlider({
           }`}
         />
 
-        {/* Hairline track with GPU scaleX() active fill */}
+        {/* Hairline track with GPU scaleX() active fill (0ms direct tracking during drag) */}
         <div className="pointer-events-none relative h-[3px] w-full overflow-hidden rounded-full bg-[var(--bg-segmented)]">
           <div
             className="absolute inset-0 origin-left rounded-full"
             style={{
               transform: `scaleX(${ratio})`,
               backgroundColor: 'var(--sem-brand-solid)',
-              transition: 'transform 90ms var(--ease-settle)',
+              transition: isDragging ? 'none' : 'transform 140ms var(--ease-settle)',
             }}
           />
         </div>
@@ -187,7 +196,7 @@ export function HairlineSlider({
           className="pointer-events-none absolute inset-0 flex items-center peer-focus-visible:[&>span]:scale-110 peer-focus-visible:[&>span]:ring-2 peer-focus-visible:[&>span]:ring-[var(--focus-ring)] peer-focus-visible:[&>span]:ring-offset-2 peer-focus-visible:[&>span]:ring-offset-[var(--surface-card)]"
           style={{
             transform: `translate3d(${pct.toFixed(2)}%, 0, 0)`,
-            transition: 'transform 90ms var(--ease-settle)',
+            transition: isDragging ? 'none' : 'transform 140ms var(--ease-settle)',
           }}
         >
           <span
@@ -329,16 +338,16 @@ export function ServoAxisCard({
   const offsetText = formatTickOffset(safeTick, locale);
 
   return (
-    <div className="squircle-card flex flex-col gap-1.5 border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2.5">
+    <div className="squircle-card flex min-w-0 flex-col gap-1.5 overflow-hidden border border-[var(--border-subtle)] bg-[var(--surface-card)]/82 px-3 py-2.5">
       <div className="flex items-center justify-between gap-1.5 whitespace-nowrap">
-        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium">
-          <span className="num-mono text-[11px] font-semibold text-[var(--text-muted)]">
+        <span className="inline-flex min-w-0 items-center gap-1 text-[11.5px] font-medium">
+          <span className="num-mono shrink-0 text-[11px] font-semibold text-[var(--text-muted)]">
             ID {servoId}
           </span>
-          <span className="text-[var(--text-dim)]" aria-hidden="true">
+          <span className="shrink-0 text-[var(--text-dim)]" aria-hidden="true">
             ·
           </span>
-          <span className="text-[var(--text-secondary)]">{title}</span>
+          <span className="truncate text-[var(--text-secondary)]">{title}</span>
         </span>
 
         <AnimatedNumber
@@ -352,20 +361,20 @@ export function ServoAxisCard({
 
       <div className="flex items-baseline gap-1 whitespace-nowrap">
         <AnimatedNumber
-          variant="mono"
+          variant="display"
           value={safeTick}
-          format={(v) => String(Math.round(v))}
+          format={formatIntTick}
           durationMs={200}
-          className="text-[18px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]"
+          className="text-[20px] font-semibold leading-none tracking-[-0.025em] text-[var(--text-primary)]"
         />
-        <span className="num-mono shrink-0 text-[11px] text-[var(--text-dim)]">
+        <span className="num-mono shrink-0 text-[11px] text-[var(--text-muted)]">
           / 4095
         </span>
       </div>
 
-      {/* Symmetric centered balance bar with centered detent pip (no right-biased nub) */}
+      {/* Refined 5px rounded Apple pill balance gauge with symmetric center detent pip */}
       <div className="relative flex h-2.5 w-full items-center">
-        <div className="relative h-[4px] w-full overflow-hidden rounded-full bg-[var(--bg-segmented)]">
+        <div className="relative h-[5px] w-full overflow-hidden rounded-full bg-[var(--bg-segmented)]">
           <div
             className="absolute inset-y-0 left-1/2 w-1/2 rounded-r-full"
             style={{
@@ -391,7 +400,7 @@ export function ServoAxisCard({
           className="pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-full"
           style={{
             width: centered ? '5px' : '1.5px',
-            height: centered ? '7px' : '6px',
+            height: centered ? '8px' : '7px',
             backgroundColor: centered
               ? torqueEnabled
                 ? 'var(--sem-clear-solid)'
@@ -458,7 +467,7 @@ export function ServoJogPad({
     'apple-press squircle-control flex h-[38px] w-[38px] cursor-pointer items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-primary)] shadow-[var(--elev-1)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-40';
 
   return (
-    <div className="squircle-card flex items-center justify-between gap-4 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3.5 py-3">
+    <div className="squircle-card flex items-center justify-between gap-4 border border-[var(--border-subtle)] bg-[var(--surface-card)]/75 px-3.5 py-3">
       {/* 3x3 Precision D-pad with single center 2048 button (>= 38x38px targets) */}
       <div className="grid shrink-0 grid-cols-3 gap-1.5">
         <div />

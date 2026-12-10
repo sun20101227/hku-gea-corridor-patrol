@@ -38,7 +38,7 @@ function PhotoRouteSkeleton() {
       aria-busy="true"
     >
       <header className="glass-toolbar sticky top-0 z-40 w-full">
-        <div className="mx-auto flex h-[52px] max-w-[1440px] items-center justify-between px-3 sm:px-5 lg:px-6">
+        <div className="relative z-10 mx-auto flex h-[52px] max-w-[1440px] items-center justify-between px-3 sm:px-5 lg:px-6">
           <div className="flex items-center gap-2.5">
             <div className="squircle-xs h-7 w-7 bg-[var(--surface-control)]" />
             <div className="h-4 w-36 rounded-full bg-[var(--surface-control)]" />

@@ -24,6 +24,9 @@ export interface ViewportHeaderRailProps {
   onGotoPreset?: (id: string) => void;
 }
 
+const formatHeaderScore = (v: number): string => formatHazardScore(v);
+const formatHeaderOccupancy = (v: number): string => formatOccupancyPct(v);
+
 function getMatchDotColor(tone: SpotMatchChip['tone']): string {
   switch (tone) {
     case 'clear':
@@ -61,6 +64,9 @@ export const ViewportHeaderRail = memo(function ViewportHeaderRail({
   const showNextStop = Boolean(
     !streamOffline && nextSpot && (nextSpot.repeat_dumping || projectorMode)
   );
+  // Reserve beacon pulse strictly for critical P1 danger states (calm solid dot otherwise)
+  const showCriticalBeacon =
+    statusUI.tone === 'danger' && (statusUI.pulse || data.sound_alert_active);
 
   return (
     <div
@@ -73,7 +79,7 @@ export const ViewportHeaderRail = memo(function ViewportHeaderRail({
       {/* Left Cluster: Minimal Optical Beacon + Pure Verdict + Compact Mono Factors */}
       <div className="flex min-w-0 items-center gap-2.5">
         <div className="relative flex h-3 w-3 shrink-0 items-center justify-center">
-          {statusUI.pulse && (
+          {showCriticalBeacon && (
             <span
               aria-hidden="true"
               className="animate-sentinel-beacon absolute h-2.5 w-2.5 rounded-full"
@@ -231,7 +237,7 @@ export const ViewportHeaderRail = memo(function ViewportHeaderRail({
             <AnimatedNumber
               variant="display"
               value={numericValue}
-              format={(v) => (showScore ? formatHazardScore(v) : formatOccupancyPct(v))}
+              format={showScore ? formatHeaderScore : formatHeaderOccupancy}
               className={`font-semibold leading-none tracking-[-0.03em] ${
                 projectorMode ? 'text-[26px]' : 'text-[22px]'
               }`}

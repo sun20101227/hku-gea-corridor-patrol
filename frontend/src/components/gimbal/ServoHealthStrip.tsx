@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ChevronDown,
   Compass,
+  Crosshair,
   Lock,
   Thermometer,
   Unlock,
@@ -15,9 +16,11 @@ import {
   useLocale,
 } from '../../i18n';
 import type { GimbalTelemetry } from '../../types/sentinel';
+import { KitGlass } from '../ui';
 import {
   evaluateServoHealth,
   formatSerialPort,
+  formatSerialPortCompact,
   getSerialStatus,
   severitySolidVar,
   severityTextVar,
@@ -32,12 +35,16 @@ export interface GimbalCollapsedHeaderProps {
   gimbal: GimbalTelemetry;
   open: boolean;
   onToggle: () => void;
+  gimbalAimOpen?: boolean;
+  onToggleSideAim?: () => void;
 }
 
 export function GimbalCollapsedHeader({
   gimbal,
   open,
   onToggle,
+  gimbalAimOpen = false,
+  onToggleSideAim,
 }: GimbalCollapsedHeaderProps) {
   const { locale, t } = useLocale();
   const serial = getSerialStatus(gimbal, t);
@@ -47,138 +54,174 @@ export function GimbalCollapsedHeader({
     : null;
 
   return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-expanded={open}
-      className="apple-press squircle-card flex min-h-[44px] w-full cursor-pointer flex-wrap items-center justify-between gap-2 border px-3.5 py-2 text-left hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+    <div
+      className="squircle-card flex min-h-[44px] w-full flex-wrap items-center justify-between gap-2 border bg-[var(--surface-card)]/72 px-3.5 py-2"
       style={{
-        backgroundColor: 'var(--surface-sunken)',
         borderColor:
           !open && health.hasWarning
             ? 'var(--sem-warn-border)'
             : 'var(--border-subtle)',
       }}
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Compass
-          className="h-4 w-4 shrink-0 text-[var(--text-secondary)]"
-          strokeWidth={1.9}
-        />
-        <span className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-          {t('STS3215 双轴云台', 'STS3215 Dual-Axis Gimbal')}
-        </span>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="apple-press squircle-control flex min-w-0 flex-1 cursor-pointer flex-wrap items-center justify-between gap-2 py-0.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Compass
+            className="h-4 w-4 shrink-0 text-[var(--text-secondary)]"
+            strokeWidth={1.9}
+          />
+          <span className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+            {t('STS3215 双轴云台', 'STS3215 Dual-Axis Gimbal')}
+          </span>
 
-        {/* Single authoritative serial link chip for the entire gimbal deck */}
-        <span
-          className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium"
-          style={{
-            backgroundColor: serial.tint,
-            color: serial.text,
-            borderColor: serial.border,
-          }}
+          {/* Single authoritative serial link chip for the entire gimbal deck */}
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium"
+            style={{
+              backgroundColor: serial.tint,
+              color: serial.text,
+              borderColor: serial.border,
+            }}
+          >
+            <span
+              className="h-1.5 w-1.5 rounded-full"
+              style={{ backgroundColor: serial.solid }}
+            />
+            <span>{serial.label}</span>
+          </span>
+
+          {/* Collapsed-only status cues (when expanded, consolidated strip & meters take over) */}
+          {!open && !gimbal.torque_enabled && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--sem-warn-border)] bg-[var(--sem-warn-tint)] px-2 py-0.5 text-[11px] font-medium text-[var(--sem-warn-text)]">
+              <Unlock className="h-3 w-3 shrink-0" />
+              <span>{t('自由释放', 'Freewheel')}</span>
+            </span>
+          )}
+
+          {!open && health.voltageLevel !== 'clear' && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
+              style={{
+                backgroundColor:
+                  health.voltageLevel === 'danger'
+                    ? 'var(--sem-danger-tint)'
+                    : 'var(--sem-warn-tint)',
+                color: severityTextVar(health.voltageLevel),
+                borderColor:
+                  health.voltageLevel === 'danger'
+                    ? 'var(--sem-danger-border)'
+                    : 'var(--sem-warn-border)',
+              }}
+            >
+              <Zap className="h-3 w-3 shrink-0" />
+              <span className="num-mono">{health.minVoltageV.toFixed(1)} V</span>
+            </span>
+          )}
+
+          {!open && health.tempLevel !== 'clear' && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
+              style={{
+                backgroundColor:
+                  health.tempLevel === 'danger'
+                    ? 'var(--sem-danger-tint)'
+                    : 'var(--sem-warn-tint)',
+                color: severityTextVar(health.tempLevel),
+                borderColor:
+                  health.tempLevel === 'danger'
+                    ? 'var(--sem-danger-border)'
+                    : 'var(--sem-warn-border)',
+              }}
+            >
+              <Thermometer className="h-3 w-3 shrink-0" />
+              <span className="num-mono">{health.maxTempC} °C</span>
+            </span>
+          )}
+
+          {!open && localizedError && (
+            <span
+              className="inline-flex max-w-[240px] items-center gap-1 truncate rounded-full border border-[var(--sem-danger-border)] bg-[var(--sem-danger-tint)] px-2 py-0.5 text-[11px] font-medium text-[var(--sem-danger-text)]"
+              title={localizedError}
+            >
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              <span className="truncate">{localizedError}</span>
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          {!open && (
+            <span className="hidden items-center gap-2 text-[11px] text-[var(--text-muted)] sm:inline-flex">
+              <span>
+                {t('偏航', 'Yaw')}{' '}
+                <span className="num-mono font-medium text-[var(--text-secondary)]">
+                  {Math.round(gimbal.yaw)}
+                </span>
+              </span>
+              <span className="h-3 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+              <span>
+                {t('俯仰', 'Pitch')}{' '}
+                <span className="num-mono font-medium text-[var(--text-secondary)]">
+                  {Math.round(gimbal.pitch)}
+                </span>
+              </span>
+              <span className="h-3 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+              <span className="num-mono font-medium text-[var(--text-secondary)]">
+                {health.minVoltageV.toFixed(1)} V
+              </span>
+            </span>
+          )}
+
+          <span className="squircle-xs inline-flex h-7 items-center gap-1 border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 text-[11px] font-medium text-[var(--text-primary)]">
+            <span>{open ? t('收起', 'Collapse') : t('展开', 'Expand')}</span>
+            <ChevronDown
+              className="h-3.5 w-3.5 text-[var(--text-muted)]"
+              style={{
+                transform: open ? 'rotate(180deg)' : 'rotate(0deg)',
+                transition: 'transform 200ms var(--ease-settle)',
+              }}
+            />
+          </span>
+        </div>
+      </button>
+
+      {/* Sibling (non-nested) Floating Liquid Glass Side-by-Side Live Aim Studio Trigger */}
+      {onToggleSideAim && (
+        <button
+          type="button"
+          aria-pressed={gimbalAimOpen}
+          data-glass={gimbalAimOpen ? 'tinted' : 'regular'}
+          data-glass-host=""
+          onClick={onToggleSideAim}
+          title={t(
+            '在摄像头画面旁打开云台同屏瞄准 (快捷键 G)',
+            'Open Live Gimbal Aim side-by-side with camera (G)'
+          )}
+          className={[
+            'relative inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full px-3 text-[11.5px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]',
+            gimbalAimOpen
+              ? 'text-white'
+              : 'text-[var(--text-primary)] hover:text-[var(--sem-brand-text)]',
+          ].join(' ')}
+          style={
+            gimbalAimOpen
+              ? { backgroundColor: 'var(--sem-brand-solid)' }
+              : undefined
+          }
         >
-          <span
-            className="h-1.5 w-1.5 rounded-full"
-            style={{ backgroundColor: serial.solid }}
-          />
-          <span>{serial.label}</span>
-        </span>
-
-        {/* Collapsed-only status cues (when expanded, consolidated strip & meters take over) */}
-        {!open && !gimbal.torque_enabled && (
-          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--sem-warn-border)] bg-[var(--sem-warn-tint)] px-2 py-0.5 text-[11px] font-medium text-[var(--sem-warn-text)]">
-            <Unlock className="h-3 w-3 shrink-0" />
-            <span>{t('自由释放', 'Freewheel')}</span>
+          <KitGlass kind={gimbalAimOpen ? 'accent' : 'control'} />
+          <span className="relative z-10 inline-flex items-center gap-1.5">
+            <Crosshair className="h-3 w-3 shrink-0" strokeWidth={2.1} />
+            <span>{t('同屏瞄准', 'Side Aim')}</span>
+            <kbd className="num-mono text-[10px] opacity-70">G</kbd>
           </span>
-        )}
-
-        {!open && health.voltageLevel !== 'clear' && (
-          <span
-            className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
-            style={{
-              backgroundColor:
-                health.voltageLevel === 'danger'
-                  ? 'var(--sem-danger-tint)'
-                  : 'var(--sem-warn-tint)',
-              color: severityTextVar(health.voltageLevel),
-              borderColor:
-                health.voltageLevel === 'danger'
-                  ? 'var(--sem-danger-border)'
-                  : 'var(--sem-warn-border)',
-            }}
-          >
-            <Zap className="h-3 w-3 shrink-0" />
-            <span className="num-mono">{health.minVoltageV.toFixed(1)} V</span>
-          </span>
-        )}
-
-        {!open && health.tempLevel !== 'clear' && (
-          <span
-            className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
-            style={{
-              backgroundColor:
-                health.tempLevel === 'danger'
-                  ? 'var(--sem-danger-tint)'
-                  : 'var(--sem-warn-tint)',
-              color: severityTextVar(health.tempLevel),
-              borderColor:
-                health.tempLevel === 'danger'
-                  ? 'var(--sem-danger-border)'
-                  : 'var(--sem-warn-border)',
-            }}
-          >
-            <Thermometer className="h-3 w-3 shrink-0" />
-            <span className="num-mono">{health.maxTempC} °C</span>
-          </span>
-        )}
-
-        {!open && localizedError && (
-          <span
-            className="inline-flex max-w-[240px] items-center gap-1 truncate rounded-full border border-[var(--sem-danger-border)] bg-[var(--sem-danger-tint)] px-2 py-0.5 text-[11px] font-medium text-[var(--sem-danger-text)]"
-            title={localizedError}
-          >
-            <AlertTriangle className="h-3 w-3 shrink-0" />
-            <span className="truncate">{localizedError}</span>
-          </span>
-        )}
-      </div>
-
-      <div className="flex items-center gap-2.5">
-        {!open && (
-          <span className="hidden items-center gap-2 text-[11px] text-[var(--text-muted)] sm:inline-flex">
-            <span>
-              {t('偏航', 'Yaw')}{' '}
-              <span className="num-mono font-medium text-[var(--text-secondary)]">
-                {Math.round(gimbal.yaw)}
-              </span>
-            </span>
-            <span className="h-3 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
-            <span>
-              {t('俯仰', 'Pitch')}{' '}
-              <span className="num-mono font-medium text-[var(--text-secondary)]">
-                {Math.round(gimbal.pitch)}
-              </span>
-            </span>
-            <span className="h-3 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
-            <span className="num-mono font-medium text-[var(--text-secondary)]">
-              {health.minVoltageV.toFixed(1)} V
-            </span>
-          </span>
-        )}
-
-        <span className="squircle-xs inline-flex h-7 items-center gap-1 border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 text-[11px] font-medium text-[var(--text-primary)]">
-          <span>{open ? t('收起', 'Collapse') : t('展开', 'Expand')}</span>
-          <ChevronDown
-            className="h-3.5 w-3.5 text-[var(--text-muted)]"
-            style={{
-              transform: open ? 'rotate(180deg)' : 'rotate(0deg)',
-              transition: 'transform 200ms var(--ease-settle)',
-            }}
-          />
-        </span>
-      </div>
-    </button>
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -206,7 +249,8 @@ export function ServoHealthStrip({
   const torqueBusyRef = useRef(false);
 
   const health = evaluateServoHealth(gimbal);
-  const portLabel = formatSerialPort(gimbal.port, gimbal.simulated, locale);
+  const fullPortPath = formatSerialPort(gimbal.port, gimbal.simulated, locale);
+  const compactPortLabel = formatSerialPortCompact(gimbal.port, gimbal.simulated, locale);
   const hostLabel = formatHostPlatform(gimbal.host_platform, locale);
   const localizedError = gimbal.last_error
     ? localizeBackendError(gimbal.last_error, locale)
@@ -241,51 +285,57 @@ export function ServoHealthStrip({
 
   const busIdsStr =
     health.detectedIds.length > 0 ? health.detectedIds.join(', ') : '—';
-  const portIsAscii = /^[ -~]+$/.test(portLabel);
+  const portIsAscii = /^[ -~·…]+$/.test(compactPortLabel);
 
   return (
     <div
       aria-label={t('ESP32 与 STS3215 硬件健康遥测', 'ESP32 & STS3215 Hardware Health')}
-      className="squircle-card overflow-hidden border border-[var(--border-subtle)] bg-[var(--surface-sunken)]"
+      className="squircle-card overflow-hidden border border-[var(--border-subtle)] bg-[var(--surface-card)]/78"
     >
-      {/* Top Row: Single Quiet Hardware Spec Line | Torque Switch + Authoritative Calibrate */}
+      {/* Top Row: Compact Apple Settings Spec Line | True iOS 42×24 Toggle + Liquid Glass Calibrate */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
         <div
           className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]"
           title={t(
-            `ESP32 串行总线 ID：${busIdsStr} · 端口：${portLabel} · 主机：${hostLabel}`,
-            `ESP32 Bus IDs: ${busIdsStr} · Port: ${portLabel} · Host: ${hostLabel}`
+            `ESP32 串行总线 ID：${busIdsStr} · 端口：${fullPortPath} · 主机：${hostLabel}`,
+            `ESP32 Bus IDs: ${busIdsStr} · Port: ${fullPortPath} · Host: ${hostLabel}`
           )}
         >
           <span
             className="h-1.5 w-1.5 shrink-0 rounded-full"
             style={{ backgroundColor: severitySolidVar(health.busLevel) }}
           />
-          <span className="num-mono font-medium text-[var(--text-primary)]">
+          <span className="num-mono font-semibold text-[var(--text-primary)]">
             ESP32
           </span>
           <span className="text-[var(--text-dim)]" aria-hidden="true">
-            /
+            ·
           </span>
           <span className="num-mono text-[var(--text-secondary)]">
             ID {busIdsStr}
           </span>
           <span className="text-[var(--text-dim)]" aria-hidden="true">
-            /
+            ·
           </span>
-          <span className={portIsAscii ? 'num-mono text-[var(--text-muted)]' : 'text-[var(--text-muted)]'}>
-            {portLabel}
+          <span
+            className={
+              portIsAscii
+                ? 'num-mono whitespace-nowrap font-medium text-[var(--text-secondary)]'
+                : 'whitespace-nowrap font-medium text-[var(--text-secondary)]'
+            }
+          >
+            {compactPortLabel}
           </span>
           <span className="hidden text-[var(--text-dim)] xl:inline" aria-hidden="true">
-            /
+            ·
           </span>
-          <span className="hidden max-w-[180px] truncate text-[var(--text-dim)] xl:inline">
+          <span className="hidden max-w-[160px] truncate text-[var(--text-muted)] xl:inline">
             {hostLabel}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Holding Torque ON / Freewheel Switch */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* True Apple iOS 42×24px Spring Toggle Switch */}
           <button
             type="button"
             role="switch"
@@ -297,12 +347,8 @@ export function ServoHealthStrip({
               '切换 STS3215 舵机扭矩锁定或自由释放模式',
               'Toggle STS3215 holding torque ON or Freewheel mode'
             )}
-            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-2 whitespace-nowrap border px-2.5 text-[11.5px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-55"
+            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-2 whitespace-nowrap px-1.5 text-[12px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-55"
             style={{
-              backgroundColor: 'var(--surface-card)',
-              borderColor: gimbal.torque_enabled
-                ? 'var(--border-subtle)'
-                : 'var(--sem-warn-border)',
               color: gimbal.torque_enabled
                 ? 'var(--text-primary)'
                 : 'var(--sem-warn-text)',
@@ -317,7 +363,7 @@ export function ServoHealthStrip({
                 : t('自由释放', 'Freewheel')}
             </span>
             <span
-              className="relative inline-flex h-[16px] w-[28px] shrink-0 items-center rounded-full p-[2px]"
+              className="relative inline-flex h-[24px] w-[42px] shrink-0 items-center rounded-full p-[2px]"
               style={{
                 backgroundColor: gimbal.torque_enabled
                   ? 'var(--sem-clear-solid)'
@@ -326,26 +372,31 @@ export function ServoHealthStrip({
               }}
             >
               <span
-                className="h-[12px] w-[12px] rounded-full bg-white"
+                className="h-[20px] w-[20px] rounded-full bg-white"
                 style={{
                   transform: gimbal.torque_enabled
-                    ? 'translate3d(12px, 0, 0)'
+                    ? 'translate3d(18px, 0, 0)'
                     : 'translate3d(0, 0, 0)',
-                  transition: 'transform 220ms var(--spring-snappy)',
-                  boxShadow: '0 1px 2px rgba(0, 0, 0, 0.25)',
+                  transition: 'transform 260ms var(--spring-snappy)',
+                  boxShadow: '0 1px 3px rgba(0, 0, 0, 0.24)',
                 }}
               />
             </span>
           </button>
 
-          {/* Single Authoritative Calibrate Midpoint Trigger */}
+          {/* Single Authoritative Floating Liquid Glass Calibrate Midpoint Pill */}
           <button
             type="button"
+            data-glass="regular"
+            data-glass-host=""
             onClick={onOpenCalibration}
-            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap border border-[var(--border-strong)] bg-[var(--surface-card)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)] hover:border-[var(--sem-brand-border)] hover:text-[var(--sem-brand-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            className="relative inline-flex h-8 cursor-pointer items-center whitespace-nowrap rounded-full px-3 text-[11.5px] font-semibold text-[var(--text-primary)] hover:text-[var(--sem-brand-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
-            <Compass className="h-3.5 w-3.5 shrink-0" />
-            <span>{t('校准中位', 'Calibrate Midpoint')}</span>
+            <KitGlass kind="control" />
+            <span className="relative z-10 inline-flex items-center gap-1.5">
+              <Compass className="h-3.5 w-3.5 shrink-0" />
+              <span>{t('校准中位', 'Calibrate Midpoint')}</span>
+            </span>
           </button>
         </div>
       </div>

@@ -473,7 +473,7 @@ function WeeklyHotspotChartInner({
                       className={[
                         'apple-press inline-flex h-7 min-w-[28px] items-center justify-center rounded-full border px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                         onSelectSpot
-                          ? 'cursor-pointer hover:scale-[1.06] hover:shadow-[var(--elev-1)]'
+                          ? 'cursor-pointer hover:shadow-[var(--elev-1)]'
                           : 'cursor-default',
                         isLiveNext
                           ? 'border-[var(--sem-brand-solid)] bg-[var(--surface-card)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--sem-brand-solid)]'
@@ -670,16 +670,17 @@ function WeeklyHotspotChartInner({
                     }
                     role={onSelectSpot ? 'button' : undefined}
                     tabIndex={onSelectSpot ? 0 : undefined}
-                    className={
+                    className={[
+                      'group',
                       onSelectSpot
-                        ? 'group apple-press cursor-pointer focus-visible:outline-none'
-                        : 'group'
-                    }
+                        ? 'cursor-pointer active:opacity-80 focus-visible:outline-none'
+                        : '',
+                      isAxisDimmed ? 'opacity-[0.56]' : 'opacity-100',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
                     style={{
-                      transformBox: 'fill-box',
-                      transformOrigin: 'center center',
-                      opacity: isAxisDimmed ? 0.56 : 1,
-                      ...(onSelectSpot ? {} : { transition: 'opacity 180ms var(--ease-settle)' }),
+                      transition: 'opacity 160ms var(--ease-settle)',
                     }}
                     aria-label={t(
                       `点位 ${row.spotId} ${localizedName}：清了又堆 ${row.redumpCount} 次，门槛 ${safeRepeatThreshold} 次`,
@@ -693,13 +694,16 @@ function WeeklyHotspotChartInner({
                       )}
                     </title>
 
-                    {/* Subtle Selection / Hover / Keyboard Focus Row Highlight */}
+                    {/* Subtle Selection / Hover / Press / Keyboard Focus Row Highlight */}
                     <rect
                       x={0}
                       y={rowY + 1}
                       width={axisSvgW}
                       height={axisRowH - 2}
                       rx={6}
+                      className={
+                        onSelectSpot ? 'group-active:fill-[var(--surface-control-hover)]' : undefined
+                      }
                       fill={
                         isSelected || isAxisEmphasized ? 'var(--surface-control)' : 'transparent'
                       }
@@ -746,27 +750,20 @@ function WeeklyHotspotChartInner({
                       fill="var(--surface-control)"
                     />
 
-                    {/* Flat Architectural Value Bar (0 stays cleanly empty; outer <g> owns hover spring emphasis) */}
+                    {/* Flat Architectural Value Bar (0 stays cleanly empty; calm 280ms ease-settle mount grow) */}
                     {barW > 0 && (
-                      <g
+                      <path
+                        d={rightRoundedBarPath(plotLeft, barY, barW, axisBarH, 2)}
+                        fill={barFill}
+                        className="svg-bar-grow-x"
                         style={{
                           transformBox: 'fill-box',
                           transformOrigin: 'left center',
-                          transform: isAxisEmphasized ? 'scaleY(1.22)' : 'scaleY(1)',
-                          transition: 'transform 240ms var(--spring-bouncy)',
+                          animationDuration: '280ms',
+                          animationTimingFunction: 'var(--ease-settle)',
+                          animationDelay: `${idx * 35}ms`,
                         }}
-                      >
-                        <path
-                          d={rightRoundedBarPath(plotLeft, barY, barW, axisBarH, 2)}
-                          fill={barFill}
-                          className="svg-bar-grow-x"
-                          style={{
-                            transformBox: 'fill-box',
-                            transformOrigin: 'left center',
-                            animationDelay: `${idx * 45}ms`,
-                          }}
-                        />
-                      </g>
+                      />
                     )}
 
                     {/* Right-Aligned Value Readout */}
@@ -906,13 +903,10 @@ function WeeklyHotspotChartInner({
                         spotHeaderInner
                       )}
 
-                      {/* Fixed-height single line: swaps seamlessly between weekly summary and active day scrub */}
+                      {/* Fixed-height single line: swaps cleanly between weekly summary and active day scrub */}
                       <div className="mt-1 flex h-[20px] items-center text-[11.5px] leading-[20px]">
                         {activeDayIdx !== null ? (
-                          <span
-                            key={`scrub-${row.spotId}-${activeDayIdx}`}
-                            className="score-climb-breath inline-flex origin-left items-center whitespace-nowrap text-[var(--text-primary)]"
-                          >
+                          <span className="inline-flex items-center whitespace-nowrap text-[var(--text-primary)]">
                             <span className="font-medium">{weekdays[activeDayIdx]}</span>
                             <span className="mx-1.5 text-[var(--text-dim)]">·</span>
                             {locale === 'zh' ? (
@@ -1092,16 +1086,12 @@ function WeeklyHotspotChartInner({
                                 />
                               )}
 
-                              {/* Top-Rounded 8px Bar Seated Flush on Baseline (outer <g> owns Apple Health scrub lift + sibling dim) */}
+                              {/* Top-Rounded 8px Bar Seated Flush on Baseline (calm opacity-focus on scrub + 280ms ease-settle mount grow) */}
                               {barH > 0 ? (
                                 <g
                                   style={{
-                                    transformBox: 'fill-box',
-                                    transformOrigin: 'center bottom',
-                                    transform: isActive ? 'scaleY(1.08)' : 'scaleY(1)',
-                                    opacity: isSiblingDimmed ? 0.38 : 1,
-                                    transition:
-                                      'transform 240ms var(--spring-bouncy), opacity 180ms var(--ease-settle)',
+                                    opacity: isSiblingDimmed ? 0.45 : 1,
+                                    transition: 'opacity 160ms var(--ease-settle)',
                                   }}
                                 >
                                   <path
@@ -1112,8 +1102,11 @@ function WeeklyHotspotChartInner({
                                     style={{
                                       transformBox: 'fill-box',
                                       transformOrigin: 'center bottom',
-                                      animationDelay: `${Math.min(rowIdx, 3) * 30 + idx * 25}ms`,
-                                      transition: 'fill 140ms ease, fill-opacity 140ms ease',
+                                      animationDuration: '280ms',
+                                      animationTimingFunction: 'var(--ease-settle)',
+                                      animationDelay: `${Math.min(rowIdx, 3) * 25 + idx * 20}ms`,
+                                      transition:
+                                        'fill 160ms var(--ease-settle), fill-opacity 160ms var(--ease-settle)',
                                     }}
                                   />
                                 </g>
@@ -1139,7 +1132,7 @@ function WeeklyHotspotChartInner({
                                   fontFamily:
                                     locale === 'zh' ? 'var(--font-sans)' : 'var(--font-mono)',
                                   opacity: isSiblingDimmed ? 0.45 : 1,
-                                  transition: 'opacity 180ms var(--ease-settle)',
+                                  transition: 'opacity 160ms var(--ease-settle)',
                                 }}
                               >
                                 {weekdaysShort[idx]}

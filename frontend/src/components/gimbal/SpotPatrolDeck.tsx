@@ -24,7 +24,6 @@ import {
   useLocale,
 } from '../../i18n';
 import { buildInterleavedSchedule } from '../../lib/hazard';
-import { useLiquidGlassSheen } from '../../motion';
 import type {
   ActionResult,
   PresetSpot,
@@ -35,6 +34,7 @@ import type {
 } from '../../types/sentinel';
 import { Collapsible, SegmentedControl, type SegmentedOption } from '../ui';
 import { VisionThresholdsPanel } from './EngineeringDrawer';
+import { SpotManager } from './SpotManager';
 import {
   findNextScheduleIndex,
   getDefaultArucoId,
@@ -48,6 +48,8 @@ export interface SpotPatrolDeckProps {
   onTogglePatrol: (running: boolean) => Promise<ActionResult | void> | void;
   onGotoPreset: (spotId: string) => Promise<ActionResult | void> | void;
   onSavePose: (spotId: string) => Promise<ActionResult | void> | void;
+  onAddSpot?: (name: string, locationCoeff: number) => Promise<ActionResult | void> | void;
+  onDeleteSpot?: (spotId: string) => Promise<ActionResult | void> | void;
   onUpdateThresholds: (patch: Partial<ThresholdConfig>) => Promise<ActionResult | void> | void;
   onUpdateRecognitionConfig?: (
     patch: RecognitionConfigPatch
@@ -144,15 +146,11 @@ function SpotCheckpointCard({
   onSavePose,
 }: SpotCheckpointCardProps) {
   const { t } = useLocale();
-  const cardSheen = useLiquidGlassSheen<HTMLElement>();
 
   return (
     <article
-      ref={cardSheen.ref}
-      onPointerMove={cardSheen.onPointerMove}
-      onPointerLeave={cardSheen.onPointerLeave}
       aria-label={`${preset.id} ${displaySpotName}`}
-      className="squircle-card liquid-glass-interactive relative flex flex-col justify-between gap-2.5 overflow-hidden border bg-[var(--surface-card)] p-3.5"
+      className="squircle-card relative flex flex-col justify-between gap-2.5 overflow-hidden border bg-[var(--surface-card)] p-3.5"
       style={{
         borderColor: isActive
           ? 'var(--sem-brand-solid)'
@@ -374,6 +372,8 @@ export function SpotPatrolDeck({
   onTogglePatrol,
   onGotoPreset,
   onSavePose,
+  onAddSpot,
+  onDeleteSpot,
   onUpdateThresholds,
   onUpdateRecognitionConfig,
 }: SpotPatrolDeckProps) {
@@ -751,7 +751,11 @@ export function SpotPatrolDeck({
           3 Quiet A/B/C Checkpoint Cards (.squircle-card)
           Neutral --surface-card surface, single 1.5px active rim, max 2 semantic accents
          ==================================================================== */}
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+      <div
+        className={`grid grid-cols-1 gap-2.5 ${
+          presets.length === 1 ? 'sm:grid-cols-1' : presets.length === 2 || presets.length === 4 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
+        }`}
+      >
         {presets.map((preset, idx) => {
           const isActive = preset.id === data.active_spot_id;
           const isNextSpot = Boolean(nextSpotId && nextSpotId === preset.id);
@@ -798,6 +802,9 @@ export function SpotPatrolDeck({
           );
         })}
       </div>
+
+      {/* Add / remove patrol spots (1..5) */}
+      <SpotManager presets={presets} onAddSpot={onAddSpot} onDeleteSpot={onDeleteSpot} />
 
       {/* ====================================================================
           Paired Collapsible Utility Drawers:

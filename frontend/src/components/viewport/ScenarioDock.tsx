@@ -72,14 +72,13 @@ export const ScenarioDock = memo(function ScenarioDock({
                 <span className="truncate">{t(item.zhShort, item.enShort)}</span>
               </span>
 
-              {isActive && (
-                <span
-                  key={`led-${item.id}`}
-                  aria-hidden="true"
-                  className="rank-escalation-pop h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: ACTIVE_LED_TOKEN[item.tone] }}
-                />
-              )}
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 shrink-0 rounded-full transition-opacity duration-150 ${
+                  isActive ? 'opacity-100' : 'opacity-0'
+                }`}
+                style={{ backgroundColor: ACTIVE_LED_TOKEN[item.tone] }}
+              />
             </button>
           );
         })}

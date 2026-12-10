@@ -1,15 +1,14 @@
-import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
-import { ImageUp, Moon, Presentation, Radio, Sun, Volume2, VolumeX } from 'lucide-react';
+import { memo, useCallback, useId, useMemo, type MouseEvent } from 'react';
+import { ImageUp, Presentation, Radio, Volume2, VolumeX } from 'lucide-react';
 import { formatFps, formatLatencyMs, useLocale, type Locale } from '../i18n';
-import { useReducedMotion } from '../motion';
 import type { ConnectionMode, SentinelState } from '../types/sentinel';
 import { AdminAuthButton } from './AdminAuth';
-import { SegmentedControl, type SegmentedOption } from './ui';
+import { KitGlass, SegmentedControl, type SegmentedOption } from './ui';
 
 export interface TopBarProps {
   data: SentinelState;
   theme: 'dark' | 'light';
-  onToggleTheme: () => void;
+  onToggleTheme: (e?: MouseEvent<HTMLButtonElement>) => void;
   projectorMode: boolean;
   onToggleProjector: () => void;
   soundMuted?: boolean;
@@ -115,56 +114,24 @@ export const TopBar = memo(function TopBar({
   onToggleSoundMuted,
 }: TopBarProps) {
   const { locale, setLocale, t } = useLocale();
-  const reducedMotion = useReducedMotion();
-  const stageIconRef = useRef<HTMLSpanElement | null>(null);
-  const prevProjectorRef = useRef(projectorMode);
-
-  // Elastic micro-pop on the Stage icon whenever Stage Mode (P) toggles
-  useEffect(() => {
-    if (prevProjectorRef.current === projectorMode) return;
-    prevProjectorRef.current = projectorMode;
-    const icon = stageIconRef.current;
-    if (reducedMotion || !icon || typeof icon.animate !== 'function') return;
-
-    const frames: Keyframe[] = [
-      { transform: 'scale(1)' },
-      { transform: 'scale(1.24)', offset: 0.36 },
-      { transform: 'scale(0.94)', offset: 0.72 },
-      { transform: 'scale(1)' },
-    ];
-    let anim: Animation | undefined;
-    try {
-      anim = icon.animate(frames, {
-        duration: 340,
-        easing: 'cubic-bezier(0.22, 1.28, 0.36, 1)',
-      });
-    } catch {
-      // Ignore WAAPI errors in restricted environments
-    }
-    return () => {
-      anim?.cancel();
-    };
-  }, [projectorMode, reducedMotion]);
+  const themeMaskId = useId();
 
   const conn = CONNECTION_META[data.connection] ?? CONNECTION_META.standalone_demo;
   const connLabel = t(conn.zh, conn.en);
 
   const soundAlertActive = Boolean(data.sound_alert_active);
-  const activeCleanupItems = (data.cleanup_queue ?? []).filter(
-    (item) => item.review_status === 'pending' || item.review_status === 'confirm_correct'
-  );
-  const topActiveHazardScore = activeCleanupItems.reduce(
-    (max, item) => Math.max(max, item.hazard_score),
-    0
-  );
-  const hasActiveObstruction = activeCleanupItems.some((item) =>
-    item.flags.includes('exit_obstruction')
-  );
-  const isHighRiskAlert =
-    soundAlertActive ||
-    topActiveHazardScore > 6.0 ||
-    hasActiveObstruction ||
-    (data.priority === 'P1_FLAMMABLE' && data.v3_state !== 'CLEAR');
+  const isHighRiskAlert = useMemo(() => {
+    if (soundAlertActive) return true;
+    const queue = data.cleanup_queue ?? [];
+    for (let i = 0; i < queue.length; i += 1) {
+      const item = queue[i];
+      if (item.review_status !== 'pending' && item.review_status !== 'confirm_correct') continue;
+      if (item.hazard_score > 6.0 || item.flags.includes('exit_obstruction')) {
+        return true;
+      }
+    }
+    return data.priority === 'P1_FLAMMABLE' && data.v3_state !== 'CLEAR';
+  }, [soundAlertActive, data.cleanup_queue, data.priority, data.v3_state]);
 
   const fpsText = formatFps(data.fps);
   const latencyText = formatLatencyMs(data.latency_ms);
@@ -208,32 +175,16 @@ export const TopBar = memo(function TopBar({
     () =>
       chimeActive
         ? {
-            backgroundColor: 'var(--sem-danger-tint)',
-            border: '1px solid var(--sem-danger-border)',
-            color: 'var(--sem-danger-text)',
+            backgroundColor: 'var(--sem-danger-solid)',
+            color: '#ffffff',
           }
         : undefined,
     [chimeActive]
   );
 
-  const stageStyle = useMemo(
-    () =>
-      projectorMode
-        ? {
-            backgroundColor: 'var(--action-primary-bg)',
-            color: 'var(--action-primary-fg)',
-          }
-        : undefined,
-    [projectorMode]
-  );
-
   return (
     <header className="glass-toolbar sticky top-0 z-40 w-full">
-      <div
-        className={`mx-auto flex h-[52px] items-center justify-between gap-2 px-3 sm:px-5 lg:px-6 ${
-          projectorMode ? 'max-w-[1560px]' : 'max-w-[1440px]'
-        }`}
-      >
+      <div className="relative z-10 mx-auto flex h-[52px] max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-5 lg:px-6">
         {/* Left: True Apple Squircle Emblem + Single-Axis 15px Title + Workspace Switcher */}
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="flex min-w-0 items-center gap-2">
@@ -241,7 +192,7 @@ export const TopBar = memo(function TopBar({
             <h1 className="truncate text-[15px] font-semibold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
               {t('楼道易燃物巡检', 'Corridor Flammable Patrol')}
             </h1>
-            <span className="squircle-xs hidden shrink-0 border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2 py-0.5 text-[10.5px] font-medium tracking-[0.01em] text-[var(--text-secondary)] xl:inline-flex">
+            <span className="squircle-xs hidden shrink-0 border border-[var(--border-subtle)] bg-[var(--surface-card)]/60 px-2 py-0.5 text-[10.5px] font-medium tracking-[0.01em] text-[var(--text-secondary)] shadow-[inset_0_1px_0.5px_var(--glass-rim-top)] xl:inline-flex">
               monster maker
             </span>
           </div>
@@ -262,45 +213,55 @@ export const TopBar = memo(function TopBar({
           </div>
         </div>
 
-        {/* Right: Calm Provenance, Single-Source FPS|ms, 中|EN, Admin, Chime, Stage & Theme */}
+        {/* Right: Floating Liquid Glass Provenance, FPS|ms, 中|EN, Admin, Chime, Stage & Theme */}
         <div className="flex shrink-0 items-center gap-1.5">
-          {/* Neutral Hairline Connection Provenance Chip (6px status dot only) */}
+          {/* Floating Liquid Glass Connection Provenance Pill */}
           <div
-            className="squircle-control inline-flex h-8 shrink-0 items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] lg:px-2.5"
+            data-glass="regular"
+            data-glass-host=""
+            className="relative inline-flex h-8 shrink-0 items-center rounded-full text-[11.5px] font-medium text-[var(--text-secondary)]"
             title={t(conn.zhTip, conn.enTip)}
           >
-            <span className="relative flex h-1.5 w-1.5 shrink-0 items-center justify-center">
-              {conn.beacon && (
+            <KitGlass kind="control" swell={false} pull={false} />
+            <span className="relative z-10 inline-flex items-center gap-1.5 px-2.5">
+              <span className="relative flex h-1.5 w-1.5 shrink-0 items-center justify-center">
+                {conn.beacon && !chimeActive && (
+                  <span
+                    className="animate-sentinel-beacon absolute inline-flex h-full w-full rounded-full"
+                    style={{ backgroundColor: conn.dot }}
+                  />
+                )}
                 <span
-                  className="animate-sentinel-beacon absolute inline-flex h-full w-full rounded-full"
+                  className="relative inline-flex h-1.5 w-1.5 rounded-full"
                   style={{ backgroundColor: conn.dot }}
                 />
-              )}
-              <span
-                className="relative inline-flex h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: conn.dot }}
-              />
+              </span>
+              <span className="hidden whitespace-nowrap lg:inline">{connLabel}</span>
             </span>
-            <span className="hidden whitespace-nowrap lg:inline">{connLabel}</span>
           </div>
 
-          {/* Single-Source Live FPS & Latency Readout (.num-mono strictly on ASCII leaves) */}
+          {/* Floating Liquid Glass FPS & Latency Readout Pill (.num-mono strictly on ASCII leaves) */}
           <div
-            className="squircle-control hidden h-8 shrink-0 items-center gap-2 border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[11.5px] text-[var(--text-secondary)] lg:inline-flex"
+            data-glass="regular"
+            data-glass-host=""
+            className="relative hidden h-8 shrink-0 items-center rounded-full text-[11.5px] text-[var(--text-secondary)] lg:inline-flex"
             title={t(
               '实时采集帧率与视觉推理延迟',
               'Live capture frame rate & vision inference latency'
             )}
           >
-            <span className="num-mono font-medium text-[var(--text-primary)]">{fpsText}</span>
-            <span className="h-3 w-px bg-[var(--border-strong)]" aria-hidden="true" />
-            <span
-              className="num-mono font-medium"
-              style={{
-                color: highLatency ? 'var(--sem-warn-text)' : 'var(--text-primary)',
-              }}
-            >
-              {latencyText}
+            <KitGlass kind="control" swell={false} pull={false} />
+            <span className="relative z-10 inline-flex items-center gap-2 px-2.5">
+              <span className="num-mono font-medium text-[var(--text-primary)]">{fpsText}</span>
+              <span className="h-3 w-px bg-[var(--border-strong)]" aria-hidden="true" />
+              <span
+                className="num-mono font-medium"
+                style={{
+                  color: highLatency ? 'var(--sem-warn-text)' : 'var(--text-primary)',
+                }}
+              >
+                {latencyText}
+              </span>
             </span>
           </div>
 
@@ -315,10 +276,10 @@ export const TopBar = memo(function TopBar({
             title={t('切换中英文界面 (L)', 'Switch language (L)')}
           />
 
-          {/* Admin Sign-In Pill (portaled modal via ModalShell) */}
+          {/* Admin Sign-In Pill (floating Liquid Glass pill + portaled ModalShell) */}
           <AdminAuthButton enabled={data.connection !== 'standalone_demo'} />
 
-          {/* Local Alert Chime Toggle (compositor-only ::after pulse ring) */}
+          {/* Local Alert Chime Floating Liquid Glass Pill */}
           {onToggleSoundMuted && (
             <button
               type="button"
@@ -345,31 +306,36 @@ export const TopBar = memo(function TopBar({
                         'Alert chime ready (rings at ≥2 rounds & score > 6 · M to mute)'
                       )
               }
-              className={`apple-press squircle-control inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap text-[12px] font-medium focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] xl:w-auto xl:px-2.5 ${
+              data-glass={chimeActive ? 'tinted' : 'regular'}
+              data-glass-host=""
+              className={`relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full text-[12px] font-medium focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] xl:w-auto ${
                 chimeActive
                   ? 'animate-sentinel-chime'
-                  : `border border-[var(--border-subtle)] bg-[var(--surface-control)] hover:bg-[var(--surface-control-hover)] ${
-                      soundMuted ? 'text-[var(--text-muted)]' : 'text-[var(--text-primary)]'
-                    }`
+                  : soundMuted
+                    ? 'text-[var(--text-muted)]'
+                    : 'text-[var(--text-primary)]'
               }`}
               style={chimeStyle}
             >
-              {soundMuted ? (
-                <VolumeX className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
-              ) : (
-                <Volume2 className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
-              )}
-              <span className="hidden xl:inline">
-                {soundMuted
-                  ? t('已静音', 'Muted')
-                  : soundAlertActive
-                    ? t('响铃提醒', 'Chime On')
-                    : t('响铃', 'Chime')}
+              <KitGlass kind={chimeActive ? 'accent' : 'control'} />
+              <span className="relative z-10 inline-flex items-center justify-center gap-1.5 xl:px-2.5">
+                {soundMuted ? (
+                  <VolumeX className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+                ) : (
+                  <Volume2 className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+                )}
+                <span className="hidden xl:inline">
+                  {soundMuted
+                    ? t('已静音', 'Muted')
+                    : soundAlertActive
+                      ? t('响铃提醒', 'Chime On')
+                      : t('响铃', 'Chime')}
+                </span>
               </span>
             </button>
           )}
 
-          {/* Stage Presentation Mode Toggle (Machined Obsidian Ink when active) */}
+          {/* Stage Presentation Mode Floating Liquid Glass Pill (keeps KitGlass mounted — zero WebGL teardown on toggle) */}
           <button
             type="button"
             onClick={onToggleProjector}
@@ -380,22 +346,33 @@ export const TopBar = memo(function TopBar({
                 : t('开启演讲大屏模式 (P)', 'Enable Stage Mode (P)')
             }
             title={t('切换演讲大屏模式 (P)', 'Toggle Stage Mode (P)')}
-            className={`apple-press squircle-control inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap text-[12px] font-medium focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:w-auto sm:px-2.5 ${
-              projectorMode
-                ? 'hover:opacity-92'
-                : 'border border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)]'
-            }`}
-            style={stageStyle}
+            data-glass="regular"
+            data-glass-host=""
+            className="relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full text-[12px] font-medium focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:w-auto"
           >
-            <span ref={stageIconRef} className="inline-flex shrink-0 items-center justify-center">
+            <KitGlass kind="control" />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-[1px] z-[5] rounded-full transition-opacity duration-150"
+              style={{
+                backgroundColor: 'var(--action-primary-bg)',
+                opacity: projectorMode ? 1 : 0,
+              }}
+            />
+            <span
+              className="relative z-10 inline-flex items-center justify-center gap-1.5 transition-colors duration-150 sm:px-2.5"
+              style={{
+                color: projectorMode ? 'var(--action-primary-fg)' : 'var(--text-primary)',
+              }}
+            >
               <Presentation className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
-            </span>
-            <span className="hidden sm:inline">
-              {projectorMode ? t('大屏已开', 'Stage On') : t('演讲大屏', 'Stage')}
+              <span className="hidden sm:inline">
+                {projectorMode ? t('大屏已开', 'Stage On') : t('演讲大屏', 'Stage')}
+              </span>
             </span>
           </button>
 
-          {/* Theme Toggle — iOS Control Center Dual-Icon Spring Cross-Morph */}
+          {/* Theme Toggle Floating Liquid Glass Orb — Sun Rays Retract / Crescent Moon Bite Mask */}
           <button
             type="button"
             onClick={onToggleTheme}
@@ -409,28 +386,45 @@ export const TopBar = memo(function TopBar({
                 ? t('切换浅色外观', 'Switch to Light Mode')
                 : t('切换深色外观', 'Switch to Dark Mode')
             }
-            className="apple-press squircle-control relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            data-glass="regular"
+            data-glass-host=""
+            className="theme-toggle relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
-            <span className="relative flex h-4 w-4 items-center justify-center" aria-hidden="true">
-              <Sun
-                className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-[360ms] ${
-                  theme === 'dark'
-                    ? 'rotate-0 scale-100 opacity-100'
-                    : '-rotate-90 scale-0 opacity-0'
-                }`}
-                style={{ transitionTimingFunction: 'var(--spring-bouncy)' }}
-                strokeWidth={2}
+            <KitGlass kind="control" />
+            <svg
+              className="relative z-10 h-4 w-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              aria-hidden="true"
+            >
+              <mask id={themeMaskId}>
+                <rect x="0" y="0" width="24" height="24" fill="white" />
+                <circle className="tt-bite" cx="17" cy="7" r="6" fill="black" />
+              </mask>
+              <circle
+                className="tt-core"
+                cx="12"
+                cy="12"
+                r="5"
+                fill="currentColor"
+                mask={`url(#${themeMaskId})`}
               />
-              <Moon
-                className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-[360ms] ${
-                  theme === 'light'
-                    ? 'rotate-0 scale-100 opacity-100'
-                    : 'rotate-90 scale-0 opacity-0'
-                }`}
-                style={{ transitionTimingFunction: 'var(--spring-bouncy)' }}
-                strokeWidth={2}
-              />
-            </span>
+              <g
+                className="tt-rays"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+              >
+                <line x1="12" y1="2.5" x2="12" y2="4.5" />
+                <line x1="12" y1="19.5" x2="12" y2="21.5" />
+                <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
+                <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
+                <line x1="2.5" y1="12" x2="4.5" y2="12" />
+                <line x1="19.5" y1="12" x2="21.5" y2="12" />
+                <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
+                <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
+              </g>
+            </svg>
           </button>
         </div>
       </div>

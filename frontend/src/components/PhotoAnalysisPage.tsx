@@ -1,25 +1,26 @@
 import {
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import {
   AlertTriangle,
   ChevronDown,
   Flame,
   HelpCircle,
   ImageUp,
-  Moon,
   Pin,
   Radio,
   Shield,
   ShieldCheck,
-  Sun,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -31,7 +32,7 @@ import {
   useLocale,
   type Locale,
 } from '../i18n';
-import { useLiquidGlassSheen, useReducedMotion } from '../motion';
+import { useReducedMotion } from '../motion';
 import { analyzeImage, ApiError } from '../services/api';
 import type {
   PhotoAnalysisItem,
@@ -41,6 +42,7 @@ import type {
 import {
   AnimatedNumber,
   Collapsible,
+  KitGlass,
   SegmentedControl,
   type SegmentedOption,
 } from './ui';
@@ -66,20 +68,8 @@ const LOCATION_COEFF: Record<LocationKey, number> = {
 const ACCEPT = 'image/jpeg,image/png,image/webp,image/bmp';
 const MAX_BYTES = 15 * 1024 * 1024;
 
-const SPRING_BOUNCY_LINEAR =
-  'linear(0, 0.008, 0.032 2%, 0.132 4.3%, 0.278 6.8%, 0.692 14.2%, 0.875 18.6%, 0.992 23.2%, 1.048 28.4%, 1.058 33.2%, 1.036 40.6%, 1.008 51.4%, 0.995 64.2%, 0.999 79.4%, 1)';
-const SPRING_BOUNCY_FALLBACK = 'cubic-bezier(0.34, 1.56, 0.64, 1)';
-
-function getSpringBouncyEasing(): string {
-  if (
-    typeof CSS !== 'undefined' &&
-    typeof CSS.supports === 'function' &&
-    CSS.supports('animation-timing-function', 'linear(0, 1)')
-  ) {
-    return SPRING_BOUNCY_LINEAR;
-  }
-  return SPRING_BOUNCY_FALLBACK;
-}
+/** Critically-damped Apple calm easing (`bounce = 0`, zero overshoot). */
+const EASE_SETTLE = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 const RETICLE_CORNERS: ReadonlyArray<{
   key: string;
@@ -89,26 +79,26 @@ const RETICLE_CORNERS: ReadonlyArray<{
 }> = [
   {
     key: 'tl',
-    dx: -8,
-    dy: -8,
+    dx: -5,
+    dy: -5,
     className: 'top-0 left-0 rounded-tl-[3px] border-t-[2.5px] border-l-[2.5px]',
   },
   {
     key: 'tr',
-    dx: 8,
-    dy: -8,
+    dx: 5,
+    dy: -5,
     className: 'top-0 right-0 rounded-tr-[3px] border-t-[2.5px] border-r-[2.5px]',
   },
   {
     key: 'bl',
-    dx: -8,
-    dy: 8,
+    dx: -5,
+    dy: 5,
     className: 'bottom-0 left-0 rounded-bl-[3px] border-b-[2.5px] border-l-[2.5px]',
   },
   {
     key: 'br',
-    dx: 8,
-    dy: 8,
+    dx: 5,
+    dy: 5,
     className: 'right-0 bottom-0 rounded-br-[3px] border-r-[2.5px] border-b-[2.5px]',
   },
 ];
@@ -121,26 +111,26 @@ const DROPZONE_BRACKETS: ReadonlyArray<{
 }> = [
   {
     key: 'tl',
-    dx: -5,
-    dy: -5,
+    dx: -3,
+    dy: -3,
     className: 'top-3 left-3 rounded-tl-[4px] border-t-[1.5px] border-l-[1.5px]',
   },
   {
     key: 'tr',
-    dx: 5,
-    dy: -5,
+    dx: 3,
+    dy: -3,
     className: 'top-3 right-3 rounded-tr-[4px] border-t-[1.5px] border-r-[1.5px]',
   },
   {
     key: 'bl',
-    dx: -5,
-    dy: 5,
+    dx: -3,
+    dy: 3,
     className: 'bottom-3 left-3 rounded-bl-[4px] border-b-[1.5px] border-l-[1.5px]',
   },
   {
     key: 'br',
-    dx: 5,
-    dy: 5,
+    dx: 3,
+    dy: 3,
     className: 'right-3 bottom-3 rounded-br-[4px] border-r-[1.5px] border-b-[1.5px]',
   },
 ];
@@ -308,8 +298,8 @@ function buildSpotlightClipPath(bbox: [number, number, number, number]): string 
 }
 
 /**
- * Optical lock-on spotlight with 4 spring-snapping corner reticles contained
- * strictly inside the `overflow-hidden` photo stage (compositor-only WAAPI).
+ * Optical lock-on spotlight with 4 critically-damped corner reticles contained
+ * strictly inside the `overflow-hidden` photo stage (compositor-only WAAPI, 0% overshoot).
  */
 function SpotlightLockOverlay({
   item,
@@ -328,7 +318,6 @@ function SpotlightLockOverlay({
 
   useLayoutEffect(() => {
     if (reducedMotion) return;
-    const easing = getSpringBouncyEasing();
     const anims: Animation[] = [];
 
     RETICLE_CORNERS.forEach((corner, idx) => {
@@ -338,15 +327,15 @@ function SpotlightLockOverlay({
         const anim = el.animate(
           [
             {
-              transform: `translate3d(${corner.dx}px, ${corner.dy}px, 0) scale(1.14)`,
-              opacity: 0.35,
+              transform: `translate3d(${corner.dx}px, ${corner.dy}px, 0)`,
+              opacity: 0.45,
             },
             {
-              transform: 'translate3d(0px, 0px, 0) scale(1)',
+              transform: 'translate3d(0px, 0px, 0)',
               opacity: 1,
             },
           ],
-          { duration: 360, easing }
+          { duration: 200, easing: EASE_SETTLE }
         );
         anims.push(anim);
       } catch {
@@ -361,15 +350,15 @@ function SpotlightLockOverlay({
           badge.animate(
             [
               {
-                transform: `translate3d(0, ${flipInside ? '4px' : '-4px'}, 0) scale(0.92)`,
-                opacity: 0.4,
+                transform: `translate3d(0, ${flipInside ? '2px' : '-2px'}, 0)`,
+                opacity: 0.5,
               },
               {
-                transform: 'translate3d(0, 0, 0) scale(1)',
+                transform: 'translate3d(0, 0, 0)',
                 opacity: 1,
               },
             ],
-            { duration: 300, easing }
+            { duration: 200, easing: EASE_SETTLE }
           )
         );
       } catch {
@@ -412,7 +401,6 @@ function SpotlightLockOverlay({
             className={`pointer-events-none absolute h-3.5 w-3.5 max-h-[45%] max-w-[45%] ${corner.className}`}
             style={{
               borderColor: tone.solid,
-              filter: 'drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45))',
             }}
           />
         ))}
@@ -447,30 +435,31 @@ export function PhotoAnalysisPage() {
   const [pinned, setPinned] = useState<number | null>(null);
   const [expandedFormula, setExpandedFormula] = useState<number | null>(null);
 
+  const themeMaskId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const requestRef = useRef(0);
   const dragDepthRef = useRef(0);
-  const themeTimerRef = useRef<number | null>(null);
+  const themeSwitchTokenRef = useRef(0);
+  const ownsThemeSwitchRef = useRef(false);
 
-  const stageSheen = useLiquidGlassSheen<HTMLElement>();
-  const summarySheen = useLiquidGlassSheen<HTMLDivElement>();
-  const guideSheen = useLiquidGlassSheen<HTMLDivElement>();
-  const listSheen = useLiquidGlassSheen<HTMLDivElement>();
-
-  useEffect(() => {
+  const applyThemeToDom = useCallback((next: ThemeMode) => {
     const root = document.documentElement;
-    root.dataset.theme = theme;
-    root.classList.toggle('dark', theme === 'dark');
+    root.dataset.theme = next;
+    root.classList.toggle('dark', next === 'dark');
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (meta) {
-      meta.content = theme === 'dark' ? '#07080d' : '#e4e8f2';
+      meta.content = next === 'dark' ? '#0b1018' : '#e6edf6';
     }
     try {
-      window.localStorage.setItem('sentinel-theme', theme);
+      window.localStorage.setItem('sentinel-theme', next);
     } catch {
       // storage blocked
     }
-  }, [theme]);
+  }, []);
+
+  useEffect(() => {
+    applyThemeToDom(theme);
+  }, [applyThemeToDom, theme]);
 
   useEffect(() => {
     document.title = t('照片分析 · 楼道易燃物巡检', 'Photo Analysis · Corridor Flammable Patrol');
@@ -491,26 +480,94 @@ export function PhotoAnalysisPage() {
 
   useEffect(() => {
     return () => {
-      if (themeTimerRef.current !== null) {
-        window.clearTimeout(themeTimerRef.current);
+      themeSwitchTokenRef.current += 1;
+      if (ownsThemeSwitchRef.current) {
+        ownsThemeSwitchRef.current = false;
+        delete document.documentElement.dataset.themeSwitch;
       }
     };
   }, []);
 
-  const handleToggleTheme = useCallback(() => {
-    const root = document.documentElement;
-    if (!reducedMotion) {
-      root.classList.add('theme-transitioning');
-      if (themeTimerRef.current !== null) {
-        window.clearTimeout(themeTimerRef.current);
+  const handleToggleTheme = useCallback(
+    (event?: ReactMouseEvent<HTMLButtonElement>) => {
+      const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
+      const root = document.documentElement;
+      const doc = document as Document & {
+        startViewTransition?: (cb: () => void) => {
+          ready: Promise<void>;
+          finished: Promise<void>;
+        };
+      };
+
+      if (reducedMotion || typeof doc.startViewTransition !== 'function') {
+        applyThemeToDom(next);
+        setTheme(next);
+        return;
       }
-      themeTimerRef.current = window.setTimeout(() => {
-        root.classList.remove('theme-transitioning');
-        themeTimerRef.current = null;
-      }, 240);
-    }
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  }, [reducedMotion]);
+
+      const rect = event?.currentTarget?.getBoundingClientRect();
+      const x = rect ? rect.left + rect.width / 2 : window.innerWidth - 28;
+      const y = rect ? rect.top + rect.height / 2 : 26;
+      const endRadius = Math.hypot(
+        Math.max(x, window.innerWidth - x),
+        Math.max(y, window.innerHeight - y)
+      );
+
+      const token = ++themeSwitchTokenRef.current;
+      ownsThemeSwitchRef.current = true;
+      root.dataset.themeSwitch = 'prep';
+
+      try {
+        const vt = doc.startViewTransition(() => {
+          root.dataset.themeSwitch = 'swap';
+          applyThemeToDom(next);
+          flushSync(() => {
+            setTheme(next);
+          });
+        });
+
+        vt.ready
+          .then(() => {
+            if (themeSwitchTokenRef.current !== token) return;
+            document.documentElement.animate(
+              {
+                clipPath: [
+                  `circle(0px at ${x}px ${y}px)`,
+                  `circle(${endRadius}px at ${x}px ${y}px)`,
+                ],
+              },
+              {
+                duration: 560,
+                easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                pseudoElement: '::view-transition-new(root)',
+              }
+            );
+          })
+          .catch(() => {
+            // Transition skipped or superseded
+          });
+
+        vt.finished
+          .finally(() => {
+            if (themeSwitchTokenRef.current === token) {
+              ownsThemeSwitchRef.current = false;
+              delete root.dataset.themeSwitch;
+            }
+          })
+          .catch(() => {
+            // Already cleaned up
+          });
+      } catch {
+        if (themeSwitchTokenRef.current === token) {
+          ownsThemeSwitchRef.current = false;
+          delete root.dataset.themeSwitch;
+        }
+        applyThemeToDom(next);
+        setTheme(next);
+      }
+    },
+    [applyThemeToDom, reducedMotion, theme]
+  );
 
   const categoryName = useCallback(
     (c: PhotoCategory) =>
@@ -723,7 +780,7 @@ export function PhotoAnalysisPage() {
               <h1 className="truncate text-[15px] font-semibold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
                 {t('楼道易燃物巡检', 'Corridor Flammable Patrol')}
               </h1>
-              <span className="squircle-xs hidden shrink-0 border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2 py-0.5 text-[10.5px] font-medium tracking-[0.01em] text-[var(--text-secondary)] xl:inline-flex">
+              <span className="squircle-xs hidden shrink-0 border border-[var(--border-subtle)] bg-[var(--surface-card)]/60 px-2 py-0.5 text-[10.5px] font-medium tracking-[0.01em] text-[var(--text-secondary)] shadow-[inset_0_1px_0.5px_var(--glass-rim-top)] xl:inline-flex">
                 monster maker
               </span>
             </div>
@@ -757,6 +814,8 @@ export function PhotoAnalysisPage() {
             <button
               type="button"
               onClick={handleToggleTheme}
+              data-glass="regular"
+              data-glass-host=""
               aria-label={
                 theme === 'dark'
                   ? t('切换至浅色外观', 'Switch to Light mode')
@@ -767,28 +826,43 @@ export function PhotoAnalysisPage() {
                   ? t('切换浅色外观', 'Switch to Light Mode')
                   : t('切换深色外观', 'Switch to Dark Mode')
               }
-              className="apple-press squircle-control relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+              className="theme-toggle relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
             >
-              <span className="relative flex h-4 w-4 items-center justify-center" aria-hidden="true">
-                <Sun
-                  className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-[360ms] ${
-                    theme === 'dark'
-                      ? 'rotate-0 scale-100 opacity-100'
-                      : '-rotate-90 scale-0 opacity-0'
-                  }`}
-                  style={{ transitionTimingFunction: 'var(--spring-bouncy)' }}
-                  strokeWidth={2}
+              <KitGlass kind="control" />
+              <svg
+                className="relative z-10 h-4 w-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <mask id={themeMaskId}>
+                  <rect x="0" y="0" width="24" height="24" fill="white" />
+                  <circle className="tt-bite" cx="17" cy="7" r="6" fill="black" />
+                </mask>
+                <circle
+                  className="tt-core"
+                  cx="12"
+                  cy="12"
+                  r="5"
+                  fill="currentColor"
+                  mask={`url(#${themeMaskId})`}
                 />
-                <Moon
-                  className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-[360ms] ${
-                    theme === 'light'
-                      ? 'rotate-0 scale-100 opacity-100'
-                      : 'rotate-90 scale-0 opacity-0'
-                  }`}
-                  style={{ transitionTimingFunction: 'var(--spring-bouncy)' }}
-                  strokeWidth={2}
-                />
-              </span>
+                <g
+                  className="tt-rays"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                >
+                  <line x1="12" y1="2.5" x2="12" y2="4.5" />
+                  <line x1="12" y1="19.5" x2="12" y2="21.5" />
+                  <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
+                  <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
+                  <line x1="2.5" y1="12" x2="4.5" y2="12" />
+                  <line x1="19.5" y1="12" x2="21.5" y2="12" />
+                  <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
+                  <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
+                </g>
+              </svg>
             </button>
           </div>
         </div>
@@ -812,12 +886,7 @@ export function PhotoAnalysisPage() {
 
         <div className="grid flex-1 grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(360px,1fr)] xl:gap-5">
           {/* Left: Optical Inspection Bench */}
-          <section
-            ref={stageSheen.ref}
-            onPointerMove={stageSheen.onPointerMove}
-            onPointerLeave={stageSheen.onPointerLeave}
-            className="glass-panel liquid-glass-interactive squircle-panel flex min-w-0 flex-col overflow-hidden"
-          >
+          <section className="glass-panel squircle-panel flex min-w-0 flex-col overflow-hidden">
             {/* Control bar: 3 location tiers + Raw/Annotated + Clear + Primary Upload */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5">
               <SegmentedControl<LocationKey>
@@ -931,7 +1000,7 @@ export function PhotoAnalysisPage() {
                     className="block max-h-[68vh] max-w-full select-none object-contain"
                   />
 
-                  {/* Clipped single-layer compositor spotlight + 4 spring lock-on corner reticles */}
+                  {/* Clipped single-layer compositor spotlight + 4 calm lock-on corner reticles */}
                   {activeItem && activeIdx !== null && !busy && (
                     <SpotlightLockOverlay
                       item={activeItem}
@@ -959,43 +1028,43 @@ export function PhotoAnalysisPage() {
                   type="button"
                   onClick={() => inputRef.current?.click()}
                   disabled={busy}
-                  className="squircle-stage group relative flex h-full min-h-[330px] w-full max-w-[560px] cursor-pointer flex-col items-center justify-center gap-3 border border-dashed px-6 py-12 text-center transition-[transform,border-color,background-color] duration-[360ms] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                  className="squircle-stage group relative flex h-full min-h-[330px] w-full max-w-[560px] cursor-pointer flex-col items-center justify-center gap-3 border border-dashed px-6 py-12 text-center transition-[transform,border-color,background-color] duration-[220ms] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                   style={{
                     borderColor: dragging ? 'var(--sem-brand-solid)' : 'var(--border-strong)',
                     backgroundColor: dragging ? 'var(--surface-card)' : 'transparent',
                     boxShadow: dragging
                       ? 'inset 0 0 0 1px var(--sem-brand-border), var(--elev-2)'
                       : 'none',
-                    transform: dragging && !reducedMotion ? 'scale(0.985)' : 'scale(1)',
-                    transitionTimingFunction: 'var(--spring-bouncy)',
+                    transform: dragging && !reducedMotion ? 'scale(0.992)' : 'scale(1)',
+                    transitionTimingFunction: 'var(--ease-settle)',
                   }}
                 >
-                  {/* Magnetic elastic viewfinder corner brackets (+5px outward on drag-over) */}
+                  {/* Calm critically-damped viewfinder corner brackets (+3px outward on drag-over) */}
                   {DROPZONE_BRACKETS.map((bracket) => (
                     <span
                       key={bracket.key}
                       aria-hidden="true"
-                      className={`pointer-events-none absolute h-3.5 w-3.5 transition-[transform,border-color] duration-[380ms] ${bracket.className}`}
+                      className={`pointer-events-none absolute h-3.5 w-3.5 transition-[transform,border-color] duration-[220ms] ${bracket.className}`}
                       style={{
                         borderColor: dragging ? 'var(--sem-brand-solid)' : 'var(--border-strong)',
                         transform:
                           dragging && !reducedMotion
                             ? `translate3d(${bracket.dx}px, ${bracket.dy}px, 0)`
                             : 'translate3d(0px, 0px, 0)',
-                        transitionTimingFunction: 'var(--spring-bouncy)',
+                        transitionTimingFunction: 'var(--ease-settle)',
                       }}
                     />
                   ))}
 
                   <span
-                    className="squircle-control flex h-12 w-12 items-center justify-center border bg-[var(--surface-card)] text-[var(--text-primary)] transition-[transform,border-color] duration-[360ms]"
+                    className="squircle-control flex h-12 w-12 items-center justify-center border bg-[var(--surface-card)] text-[var(--text-primary)] transition-[transform,border-color] duration-[200ms]"
                     style={{
                       borderColor: dragging ? 'var(--sem-brand-border)' : 'var(--border-subtle)',
                       transform:
                         dragging && !reducedMotion
-                          ? 'translate3d(0, -4px, 0) scale(1.06)'
-                          : 'translate3d(0, 0, 0) scale(1)',
-                      transitionTimingFunction: 'var(--spring-bouncy)',
+                          ? 'translate3d(0, -2px, 0)'
+                          : 'translate3d(0, 0, 0)',
+                      transitionTimingFunction: 'var(--ease-settle)',
                       boxShadow: 'var(--elev-1)',
                     }}
                   >
@@ -1078,12 +1147,7 @@ export function PhotoAnalysisPage() {
           {/* Right: Summary & Ranked Item List */}
           <aside className="flex min-w-0 flex-col gap-4">
             {!result && !busy && (
-              <div
-                ref={guideSheen.ref}
-                onPointerMove={guideSheen.onPointerMove}
-                onPointerLeave={guideSheen.onPointerLeave}
-                className="glass-panel liquid-glass-interactive squircle-panel px-5 py-5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]"
-              >
+              <div className="glass-panel squircle-panel px-5 py-5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
                 <p className="type-micro text-[var(--text-muted)]">
                   {t('计分规则', 'SCORING MODEL')}
                 </p>
@@ -1117,10 +1181,7 @@ export function PhotoAnalysisPage() {
 
             {summary && levelTone && result && (
               <div
-                ref={summarySheen.ref}
-                onPointerMove={summarySheen.onPointerMove}
-                onPointerLeave={summarySheen.onPointerLeave}
-                className="glass-panel liquid-glass-interactive squircle-panel stagger-enter overflow-hidden"
+                className="glass-panel squircle-panel stagger-enter overflow-hidden"
                 style={{ '--stagger-i': 0 } as CSSProperties}
               >
                 <div
@@ -1225,10 +1286,10 @@ export function PhotoAnalysisPage() {
                     </div>
                     <div className="relative mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[var(--surface-sunken)]">
                       <div
-                        className="h-full w-full origin-left rounded-full transition-transform duration-[380ms]"
+                        className="h-full w-full origin-left rounded-full transition-transform duration-[240ms]"
                         style={{
                           transform: `scaleX(${Math.max(0, Math.min(1, summary.occupied_pct / 100))})`,
-                          transitionTimingFunction: 'var(--spring-gentle)',
+                          transitionTimingFunction: 'var(--ease-settle)',
                           backgroundColor: summary.obstruction
                             ? TONES.danger.solid
                             : 'var(--action-primary-bg)',
@@ -1349,12 +1410,7 @@ export function PhotoAnalysisPage() {
 
             {/* Ranked Detected Items List */}
             {result && result.items.length > 0 && (
-              <div
-                ref={listSheen.ref}
-                onPointerMove={listSheen.onPointerMove}
-                onPointerLeave={listSheen.onPointerLeave}
-                className="glass-panel liquid-glass-interactive squircle-panel overflow-hidden"
-              >
+              <div className="glass-panel squircle-panel overflow-hidden">
                 <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5">
                   <p className="text-[13px] font-semibold text-[var(--text-primary)]">
                     {t('物品清单（按隐患分排序）', 'Detected Items (Ranked)')}
@@ -1489,10 +1545,10 @@ export function PhotoAnalysisPage() {
                           >
                             <span>{t('公式', 'Formula')}</span>
                             <ChevronDown
-                              className="h-3 w-3 transition-transform duration-[280ms]"
+                              className="h-3 w-3 transition-transform duration-[200ms]"
                               style={{
                                 transform: isExpanded ? 'rotate(180deg)' : 'rotate(0deg)',
-                                transitionTimingFunction: 'var(--spring-snappy)',
+                                transitionTimingFunction: 'var(--ease-settle)',
                               }}
                               aria-hidden="true"
                             />

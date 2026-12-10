@@ -128,10 +128,24 @@ export const CleanupItemCard = memo(function CleanupItemCard({
   const [isEscalating, setIsEscalating] = useState(false);
 
   const mountedRef = useRef(true);
+  const facilityBtnRef = useRef<HTMLButtonElement | null>(null);
+  const confirmFacilityBtnRef = useRef<HTMLButtonElement | null>(null);
+  const facilityFocusIntentRef = useRef<'confirm' | 'restore' | null>(null);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+
+  useEffect(() => {
+    const intent = facilityFocusIntentRef.current;
+    facilityFocusIntentRef.current = null;
+    if (confirmFacility && intent === 'confirm') {
+      confirmFacilityBtnRef.current?.focus();
+    } else if (!confirmFacility && intent === 'restore') {
+      facilityBtnRef.current?.focus();
+    }
+  }, [confirmFacility]);
 
   useEffect(() => {
     if (!confirmFacility) return;
@@ -226,6 +240,27 @@ export const CleanupItemCard = memo(function CleanupItemCard({
   if (isExitBlocked) {
     flagDescriptors.push({ key: 'exit', tone: 'danger', Icon: AlertOctagon, label: t('堵塞通道', 'Blocks Exit') });
   }
+  // Past the handling deadline for its danger level: escalated and ringing again.
+  if (isActive && item.overdue) {
+    flagDescriptors.push({
+      key: 'overdue', tone: 'danger', Icon: Clock, label: t('已超时', 'Overdue'),
+      title: item.deadline
+        ? t(`处置时限 ${formatDateTime(item.deadline)} 已过，已升级提醒`, `Deadline ${formatDateTime(item.deadline)} passed - escalated`)
+        : undefined,
+    });
+  }
+  // Dwell time: someone just put it down vs. long-term dumping.
+  if (isActive && item.persistence && item.persistence.key !== 'lingering') {
+    const longTerm = item.persistence.key === 'long_term';
+    flagDescriptors.push({
+      key: 'persistence', tone: longTerm ? 'warn' : 'info', Icon: longTerm ? Archive : Clock,
+      label: t(longTerm ? '长期堆放' : '短暂物品', longTerm ? 'Long-term' : 'Transient'),
+      title: t(
+        `${item.persistence.zh} · 已停留 ${Math.round(item.persistence.dwell_min)} 分钟`,
+        `${item.persistence.en} · present for ${Math.round(item.persistence.dwell_min)} min`
+      ),
+    });
+  }
   if (item.sound_alert) {
     flagDescriptors.push({
       key: 'chime', tone: 'danger', Icon: Volume2, label: t('响铃', 'Chime'),
@@ -301,14 +336,6 @@ export const CleanupItemCard = memo(function CleanupItemCard({
     </button>
   );
 
-  const row3StateKey = !isActive
-    ? `resolved-${item.review_status}`
-    : isWriteLocked
-      ? 'locked'
-      : confirmFacility
-        ? 'confirm-facility'
-        : 'actions';
-
   return (
     <article
       data-flip-key={item.id}
@@ -342,7 +369,7 @@ export const CleanupItemCard = memo(function CleanupItemCard({
                 : isLowRisk || !isActive
                   ? 'font-medium text-[var(--text-dim)]'
                   : 'font-semibold text-[var(--text-muted)]'
-            } ${isEscalating ? 'rank-escalation-pop' : ''}`}
+            }`}
             aria-label={t(`第 ${displayRank} 位`, `Rank ${displayRank}`)}
           >
             {rankIndexText}
@@ -408,7 +435,7 @@ export const CleanupItemCard = memo(function CleanupItemCard({
 
         {/* Sculptural Proportional Hazard Score */}
         <div
-          className={`flex shrink-0 items-baseline pl-1 text-right ${isEscalating ? 'score-climb-breath' : ''}`}
+          className="flex shrink-0 items-baseline pl-1 text-right"
           style={{ color: scoreColor }}
           title={t(
             `火灾隐患分：${formatHazardScore(item.hazard_score)} 分`,
@@ -477,32 +504,24 @@ export const CleanupItemCard = memo(function CleanupItemCard({
       </div>
 
       {/* ROW 3: 1 Quiet Primary + 3 Ghost Hairline Actions (h-7 / 28px) + Evidence/Formula Trigger */}
-      <div
-        key={row3StateKey}
-        className="mt-2 flex items-center gap-1 pl-[28px] animate-[modal-fade-in_160ms_var(--ease-settle)_both]"
-      >
+      <div className="mt-2 flex items-center gap-1 pl-[28px]">
         {!isActive ? (
-          <>
-            <CleanupResolvedStamp status={item.review_status} />
-            {detailsToggle}
-          </>
+          <CleanupResolvedStamp status={item.review_status} />
         ) : isWriteLocked ? (
-          <>
-            <button
-              type="button"
-              onClick={() =>
-                openSignIn(t('请以管理员身份登录以处置清理项', 'Sign in as admin to manage cleanup items'))
-              }
-              className={`apple-press inline-flex h-7 cursor-pointer items-center gap-1.5 squircle-xs border border-[var(--border-subtle)] bg-transparent px-2.5 text-[11.5px] font-medium text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] ${FOCUS_RING}`}
-            >
-              <Lock className="h-3 w-3 shrink-0" strokeWidth={2.1} />
-              <span>{t('管理员登录后可处置', 'Sign in to manage')}</span>
-            </button>
-            {detailsToggle}
-          </>
+          <button
+            type="button"
+            onClick={() =>
+              openSignIn(t('请以管理员身份登录以处置清理项', 'Sign in as admin to manage cleanup items'))
+            }
+            className={`apple-press inline-flex h-7 cursor-pointer items-center gap-1.5 squircle-xs border border-[var(--border-subtle)] bg-transparent px-2.5 text-[11.5px] font-medium text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] ${FOCUS_RING}`}
+          >
+            <Lock className="h-3 w-3 shrink-0" strokeWidth={2.1} />
+            <span>{t('管理员登录后可处置', 'Sign in to manage')}</span>
+          </button>
         ) : confirmFacility ? (
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <button
+              ref={confirmFacilityBtnRef}
               type="button"
               disabled={isBusy}
               onClick={() => void runAction('new_facility')}
@@ -519,12 +538,14 @@ export const CleanupItemCard = memo(function CleanupItemCard({
             <button
               type="button"
               disabled={isBusy}
-              onClick={() => setConfirmFacility(false)}
+              onClick={() => {
+                facilityFocusIntentRef.current = 'restore';
+                setConfirmFacility(false);
+              }}
               className={`apple-press inline-flex h-7 shrink-0 cursor-pointer items-center justify-center squircle-xs px-2 text-[11.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS_RING}`}
             >
               {t('取消', 'Cancel')}
             </button>
-            {detailsToggle}
           </div>
         ) : (
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
@@ -601,9 +622,13 @@ export const CleanupItemCard = memo(function CleanupItemCard({
 
             {/* Ghost 3: 新设施 / Facility (这是新设施 — 2-click protected) */}
             <button
+              ref={facilityBtnRef}
               type="button"
               disabled={isBusy}
-              onClick={() => setConfirmFacility(true)}
+              onClick={() => {
+                facilityFocusIntentRef.current = 'confirm';
+                setConfirmFacility(true);
+              }}
               className={`apple-press inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-0.5 whitespace-nowrap squircle-xs bg-transparent px-1.5 text-[11.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--sem-brand-tint)] hover:text-[var(--sem-brand-text)] disabled:cursor-not-allowed disabled:opacity-55 ${FOCUS_RING}`}
               title={t(
                 '确认为楼道固定新设施并覆盖该点位基准图（需二次确认）',
@@ -613,10 +638,9 @@ export const CleanupItemCard = memo(function CleanupItemCard({
               <RefreshCw className="h-3 w-3 shrink-0" strokeWidth={2.1} />
               <span>{t('新设施', 'Facility')}</span>
             </button>
-
-            {detailsToggle}
           </div>
         )}
+        {detailsToggle}
       </div>
 
       {/* Expandable Formula Rail + Side-by-Side Hazard & Placer Evidence Pair */}
@@ -672,7 +696,7 @@ export const CleanupItemCard = memo(function CleanupItemCard({
                         alt={t(`${localizedSpot} 现场抓拍`, `${localizedSpot} scene snapshot`)}
                         loading="lazy"
                         onError={() => setFailedSnapUrl(item.snapshot_url)}
-                        className="aspect-[4/3] w-full object-cover transition-transform duration-[260ms] [transition-timing-function:var(--spring-snappy)] group-hover/photo:scale-[1.03]"
+                        className="aspect-[4/3] w-full object-cover transition-transform duration-[220ms] [transition-timing-function:var(--ease-settle)] group-hover/photo:scale-[1.015]"
                       />
                       <figcaption className="pointer-events-none absolute top-1.5 left-1.5 inline-flex max-w-[calc(100%-12px)] items-center gap-1.5 truncate rounded-full bg-[var(--surface-aperture)]/80 px-2 py-[2px] text-[10.5px] font-medium leading-tight text-white ring-1 ring-inset ring-white/15">
                         <span className="truncate">{t('现场抓拍', 'Scene')}</span>
@@ -690,7 +714,7 @@ export const CleanupItemCard = memo(function CleanupItemCard({
                         alt={t('疑似放置者抓拍', 'Possible placer snapshot')}
                         loading="lazy"
                         onError={() => setFailedPlacerUrl(item.person_snapshot_url ?? null)}
-                        className="aspect-[4/3] w-full object-cover transition-transform duration-[260ms] [transition-timing-function:var(--spring-snappy)] group-hover/photo:scale-[1.03]"
+                        className="aspect-[4/3] w-full object-cover transition-transform duration-[220ms] [transition-timing-function:var(--ease-settle)] group-hover/photo:scale-[1.015]"
                       />
                       <figcaption className="pointer-events-none absolute top-1.5 left-1.5 inline-flex max-w-[calc(100%-12px)] items-center gap-1.5 truncate rounded-full bg-[var(--surface-aperture)]/80 px-2 py-[2px] text-[10.5px] font-medium leading-tight text-white ring-1 ring-inset ring-white/15">
                         <span className="truncate">{t('疑似放置者', 'Placer')}</span>

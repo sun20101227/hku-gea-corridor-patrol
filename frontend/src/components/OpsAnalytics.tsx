@@ -39,7 +39,7 @@ import {
   computeRoundCoeff,
   shouldTriggerSoundAlert,
 } from '../lib';
-import { useFlipList, useLiquidGlassSheen } from '../motion';
+import { useFlipList } from '../motion';
 import type {
   CleanupAction,
   CleanupItem,
@@ -52,6 +52,7 @@ import type {
 import { CleanupItemCard } from './IncidentCard';
 import { DangerLevelBadge } from './DangerLevelBadge';
 import { WeeklyHotspotChart } from './WeeklyHotspotChart';
+import { formatSerialPortCompact } from './gimbal/gimbalMath';
 import { AnimatedNumber, SegmentedControl, type SegmentedOption } from './ui';
 
 export interface OpsAnalyticsProps {
@@ -143,7 +144,7 @@ function fileBasename(rawPath: string | null | undefined): string {
   return parts[parts.length - 1] || trimmed;
 }
 
-const ASCII_PRINTABLE_RE = /^[\x20-\x7E]+$/;
+const ASCII_PRINTABLE_RE = /^[\x20-\x7E\u00B7\u2026]+$/;
 
 function isAsciiPrintable(text: string): boolean {
   return text.length > 0 && ASCII_PRINTABLE_RE.test(text);
@@ -325,7 +326,6 @@ function OpsAnalyticsInner({
   const listRef = useRef<HTMLDivElement | null>(null);
   const prevTabIdxRef = useRef<number>(TAB_INDEX.queue);
   const copyTimerRef = useRef<number | null>(null);
-  const glassSheen = useLiquidGlassSheen<HTMLElement>();
 
   // Release initial mount stagger after first entrance (max 5*45ms + 440ms = 665ms) so FLIP reorder runs cleanly
   useEffect(() => {
@@ -464,8 +464,11 @@ function OpsAnalyticsInner({
     [data.connection, sortedCleanupQueue]
   );
 
-  // Guard CSV generation strictly behind Tab 2 (`activeTab === 'history'`)
-  const exportDateStamp = formatLocalDateStamp();
+  // Guard CSV generation & date formatting strictly behind Tab 2 (`activeTab === 'history'`)
+  const exportDateStamp = useMemo(
+    () => (activeTab === 'history' ? formatLocalDateStamp() : ''),
+    [activeTab]
+  );
   const csvFilename =
     csvMode === 'events'
       ? `patrol_state_changes_${exportDateStamp}.csv`
@@ -695,9 +698,9 @@ function OpsAnalyticsInner({
   const detectedServoIdsIsAscii = isAsciiPrintable(detectedServoIds);
   const rawGimbalPort = (data.gimbal.port ?? '').trim();
   const gimbalPortLabel =
-    rawGimbalPort.toLowerCase() === 'sim-bus'
-      ? t('仿真总线', 'Sim Bus')
-      : rawGimbalPort || t('未连接串口', 'No port');
+    !rawGimbalPort && !data.gimbal.simulated
+      ? t('未连接串口', 'No port')
+      : formatSerialPortCompact(rawGimbalPort, data.gimbal.simulated, locale);
   const gimbalPortIsAscii = isAsciiPrintable(gimbalPortLabel);
 
   // Interactive Formula Bench (13.0% occupancy, 10 : 5 : 1 ratio)
@@ -722,10 +725,7 @@ function OpsAnalyticsInner({
 
   return (
     <section
-      ref={glassSheen.ref}
-      onPointerMove={glassSheen.onPointerMove}
-      onPointerLeave={glassSheen.onPointerLeave}
-      className="glass-panel liquid-glass-interactive squircle-panel flex min-h-[380px] flex-col overflow-hidden lg:sticky lg:top-[60px] lg:h-[calc(100dvh-76px)] lg:max-h-[820px]"
+      className="glass-panel squircle-panel flex min-h-[380px] flex-col overflow-hidden lg:sticky lg:top-[60px] lg:h-[calc(100dvh-76px)] lg:max-h-[820px]"
       aria-label={t(
         '全楼统一清理顺序表与评分中心',
         'Unified Building Cleanup Queue and Scoring Console'
@@ -744,16 +744,11 @@ function OpsAnalyticsInner({
               style={{ color: 'var(--sem-danger-text)' }}
               role="status"
             >
-              <span className="relative flex h-2 w-2">
-                <span
-                  className="animate-sentinel-beacon absolute inline-flex h-full w-full rounded-full"
-                  style={{ backgroundColor: 'var(--sem-danger-solid)' }}
-                />
-                <span
-                  className="relative inline-flex h-2 w-2 rounded-full"
-                  style={{ backgroundColor: 'var(--sem-danger-solid)' }}
-                />
-              </span>
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: 'var(--sem-danger-solid)' }}
+              />
               <span>{t('响铃提醒', 'Chime')}</span>
             </span>
           ) : nextSpotId ? (
@@ -1489,7 +1484,10 @@ function OpsAnalyticsInner({
                   <dd className="min-w-0 truncate text-right font-medium text-[var(--text-primary)]">
                     <span>{data.gimbal.connected ? t('在线', 'Online') : t('离线', 'Offline')}</span>
                     <span className="mx-1 text-[var(--text-dim)]">·</span>
-                    <span className={gimbalPortIsAscii ? 'num-mono' : 'font-sans'}>
+                    <span
+                      className={gimbalPortIsAscii ? 'num-mono' : 'font-sans'}
+                      title={rawGimbalPort || undefined}
+                    >
                       {gimbalPortLabel}
                     </span>
                     <span className="mx-1 text-[var(--text-dim)]">·</span>
@@ -1940,18 +1938,11 @@ function PatrolCadenceFooter({
                   ].join(' ')}
                 >
                   {isActiveSlot && (
-                    <span className="relative flex h-1.5 w-1.5 shrink-0">
-                      {(patrolRunning || soundAlertActive) && (
-                        <span
-                          className="animate-sentinel-beacon absolute inline-flex h-full w-full rounded-full"
-                          style={{ backgroundColor: dotColor }}
-                        />
-                      )}
-                      <span
-                        className="relative inline-flex h-1.5 w-1.5 rounded-full"
-                        style={{ backgroundColor: dotColor }}
-                      />
-                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: dotColor }}
+                    />
                   )}
                   <span className={isAsciiPrintable(stopId) ? 'num-mono' : 'font-sans'}>
                     {stopId}

@@ -1,8 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Crosshair, Move, Route, Unlock } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useLocale } from '../i18n';
-import { useLiquidGlassSheen } from '../motion';
 import type {
   ActionResult,
   PidConfig,
@@ -15,6 +14,7 @@ import { Collapsible, SegmentedControl, type SegmentedOption } from './ui';
 import { ServoAxisCard, ServoJogPad } from './gimbal/ControlPrimitives';
 import { PidEngineeringDrawer } from './gimbal/EngineeringDrawer';
 import { GimbalCompass } from './gimbal/GimbalCompass';
+import { PITCH_MAX, PITCH_MIN } from './gimbal/gimbalMath';
 import {
   GimbalCollapsedHeader,
   ServoHealthStrip,
@@ -27,6 +27,8 @@ export interface GimbalHudProps {
   onTogglePatrol: (r: boolean) => Promise<ActionResult | void> | void;
   onGotoPreset: (id: string) => Promise<ActionResult | void> | void;
   onSavePose: (id: string) => Promise<ActionResult | void> | void;
+  onAddSpot?: (name: string, locationCoeff: number) => Promise<ActionResult | void> | void;
+  onDeleteSpot?: (id: string) => Promise<ActionResult | void> | void;
   onMoveGimbal: (yaw?: number, pitch?: number) => Promise<ActionResult | void> | void;
   onJogGimbal: (dy: number, dp: number) => Promise<ActionResult | void> | void;
   onCenterGimbal: () => Promise<ActionResult | void> | void;
@@ -39,6 +41,8 @@ export interface GimbalHudProps {
   onUpdateRecognitionConfig?: (
     patch: RecognitionConfigPatch
   ) => Promise<ActionResult | void> | void;
+  gimbalAimOpen?: boolean;
+  onToggleSideAim?: () => void;
 }
 
 function GimbalHudInner({
@@ -47,6 +51,8 @@ function GimbalHudInner({
   onTogglePatrol,
   onGotoPreset,
   onSavePose,
+  onAddSpot,
+  onDeleteSpot,
   onMoveGimbal,
   onJogGimbal,
   onCenterGimbal,
@@ -55,10 +61,11 @@ function GimbalHudInner({
   onUpdateThresholds,
   onSetTorque,
   onUpdateRecognitionConfig,
+  gimbalAimOpen = false,
+  onToggleSideAim,
 }: GimbalHudProps) {
   const { t } = useLocale();
   const { isWriteLocked, openSignIn } = useAuth();
-  const glassSheen = useLiquidGlassSheen<HTMLElement>();
   const [gimbalOpen, setGimbalOpen] = useState(false);
   const [pidDrawerOpen, setPidDrawerOpen] = useState(false);
 
@@ -95,19 +102,23 @@ function GimbalHudInner({
     void onSetMode(mode);
   };
 
-  const handleLockedControl = () => {
+  const handleLockedControl = useCallback(() => {
     openSignIn(
       t('请登录管理员账号以操控双轴云台', 'Sign in as admin to operate the gimbal')
     );
-  };
+  }, [openSignIn, t]);
+
+  const handleCompassMove = useCallback(
+    (y?: number, p?: number) => {
+      void onMoveGimbal(y, p);
+    },
+    [onMoveGimbal]
+  );
 
   return (
     <section
-      ref={glassSheen.ref}
-      onPointerMove={glassSheen.onPointerMove}
-      onPointerLeave={glassSheen.onPointerLeave}
       aria-label={t('多点位巡查与双轴云台控制台', 'Spot Patrol & Dual-Axis Gimbal Deck')}
-      className="glass-panel squircle-panel liquid-glass-interactive flex flex-col gap-3.5 p-4 sm:p-5"
+      className="glass-panel squircle-panel flex flex-col gap-3.5 p-4 sm:p-5"
     >
       {/* Primary Deck: Spot Patrol, A/B/C Checkpoints, Policy & Vision Thresholds */}
       <SpotPatrolDeck
@@ -116,6 +127,8 @@ function GimbalHudInner({
         onTogglePatrol={onTogglePatrol}
         onGotoPreset={onGotoPreset}
         onSavePose={onSavePose}
+        onAddSpot={onAddSpot}
+        onDeleteSpot={onDeleteSpot}
         onUpdateThresholds={onUpdateThresholds}
         onUpdateRecognitionConfig={onUpdateRecognitionConfig}
       />
@@ -126,6 +139,8 @@ function GimbalHudInner({
           gimbal={gimbal}
           open={gimbalOpen}
           onToggle={() => setGimbalOpen((prev) => !prev)}
+          gimbalAimOpen={gimbalAimOpen}
+          onToggleSideAim={onToggleSideAim}
         />
 
         <Collapsible open={gimbalOpen} innerClassName="pt-3.5">
@@ -177,48 +192,54 @@ function GimbalHudInner({
               onOpenCalibration={onOpenCalibration}
             />
 
-            {/* Braun / Apple Watch Ultra 2-Axis Compass + Servo Axis Cards + Tactile Jog Pad */}
-            <div className="grid grid-cols-1 items-center gap-4 py-1 md:grid-cols-12">
-              <div className="flex justify-center md:col-span-6 lg:col-span-7">
-                <GimbalCompass
-                  yaw={gimbal.yaw}
-                  pitch={gimbal.pitch}
-                  yawDeg={gimbal.yaw_deg}
-                  pitchDeg={gimbal.pitch_deg}
-                  moving={gimbal.moving}
-                  torqueEnabled={gimbal.torque_enabled}
-                  autoPatrolActive={data.patrol_running}
-                  presets={presets}
-                  activeSpotId={data.active_spot_id}
-                  onMoveGimbal={(y, p) => void onMoveGimbal(y, p)}
-                />
-              </div>
-
-              <div className="flex flex-col gap-3 md:col-span-6 lg:col-span-5">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <ServoAxisCard
-                    title={t('偏航', 'Yaw')}
-                    servoId={1}
-                    tick={gimbal.yaw}
-                    deg={gimbal.yaw_deg}
-                    torqueEnabled={gimbal.torque_enabled}
-                  />
-                  <ServoAxisCard
-                    title={t('俯仰', 'Pitch')}
-                    servoId={2}
-                    tick={gimbal.pitch}
-                    deg={gimbal.pitch_deg}
-                    torqueEnabled={gimbal.torque_enabled}
-                  />
+            {/* Container-Query Responsive Layout: side-by-side ONLY >= 640px (0 overflow at 720p/1024/1280×800) */}
+            <div className="[container-type:inline-size] py-1">
+              <div className="grid grid-cols-1 items-center gap-4 @[640px]:grid-cols-[auto_minmax(280px,1fr)]">
+                <div className="flex justify-center">
+                  {gimbalOpen && (
+                    <GimbalCompass
+                      yaw={gimbal.yaw}
+                      pitch={gimbal.pitch}
+                      yawDeg={gimbal.yaw_deg}
+                      pitchDeg={gimbal.pitch_deg}
+                      moving={gimbal.moving}
+                      torqueEnabled={gimbal.torque_enabled}
+                      autoPatrolActive={data.patrol_running}
+                      presets={presets}
+                      activeSpotId={data.active_spot_id}
+                      onMoveGimbal={handleCompassMove}
+                    />
+                  )}
                 </div>
 
-                <ServoJogPad
-                  onJog={(dy, dp) => void onJogGimbal(dy, dp)}
-                  onCenter={() => void onCenterGimbal()}
-                  torqueEnabled={gimbal.torque_enabled}
-                  locked={isWriteLocked}
-                  onLockedAttempt={handleLockedControl}
-                />
+                <div className="flex min-w-0 flex-col gap-3">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <ServoAxisCard
+                      title={t('偏航', 'Yaw')}
+                      servoId={1}
+                      tick={gimbal.yaw}
+                      deg={gimbal.yaw_deg}
+                      torqueEnabled={gimbal.torque_enabled}
+                    />
+                    <ServoAxisCard
+                      title={t('俯仰', 'Pitch')}
+                      servoId={2}
+                      tick={gimbal.pitch}
+                      deg={gimbal.pitch_deg}
+                      torqueEnabled={gimbal.torque_enabled}
+                      minLimit={PITCH_MIN}
+                      maxLimit={PITCH_MAX}
+                    />
+                  </div>
+
+                  <ServoJogPad
+                    onJog={(dy, dp) => void onJogGimbal(dy, dp)}
+                    onCenter={() => void onCenterGimbal()}
+                    torqueEnabled={gimbal.torque_enabled}
+                    locked={isWriteLocked}
+                    onLockedAttempt={handleLockedControl}
+                  />
+                </div>
               </div>
             </div>
 

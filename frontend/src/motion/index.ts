@@ -1,18 +1,14 @@
 import {
-  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
-  type PointerEvent,
   type RefObject,
 } from 'react';
 
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
-const FLIP_ELASTIC_EASING =
-  'linear(0, 0.008, 0.032 2%, 0.132 4.3%, 0.278 6.8%, 0.692 14.2%, 0.875 18.6%, 0.992 23.2%, 1.048 28.4%, 1.058 33.2%, 1.036 40.6%, 1.008 51.4%, 0.995 64.2%, 0.999 79.4%, 1)';
-const FLIP_FALLBACK_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const FLIP_SETTLE_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -117,128 +113,78 @@ export function useReducedMotion(): boolean {
   return reduced;
 }
 
-export interface LiquidGlassSheenBindings<T extends HTMLElement = HTMLElement> {
-  ref: RefObject<T | null>;
-  onPointerMove: (event: PointerEvent<T>) => void;
-  onPointerLeave: (event: PointerEvent<T>) => void;
-}
+function captureFlipPositions(
+  container: HTMLElement
+): { positions: Map<string, ScrollRelativePos>; elements: Map<string, HTMLElement> } {
+  const scrollTop = container.scrollTop;
+  const scrollLeft = container.scrollLeft;
+  const containerRect = container.getBoundingClientRect();
 
-/**
- * Pointer-reactive Liquid Glass specular glare & machined crystal rim hook paired with
- * `.liquid-glass-interactive`. Updates `--mx`, `--my`, `--glass-glare-o`, and `--glass-rim-o`
- * via rAF strictly for fine mouse pointers (zero React re-renders; automatic no-op on touch
- * or `prefers-reduced-motion`).
- */
-export function useLiquidGlassSheen<
-  T extends HTMLElement = HTMLDivElement,
->(): LiquidGlassSheenBindings<T> {
-  const reducedMotion = useReducedMotion();
-  const ref = useRef<T | null>(null);
-  const rafRef = useRef<number | null>(null);
-  const pendingRef = useRef<{ target: HTMLElement; x: number; y: number } | null>(null);
+  const nodes = container.querySelectorAll<HTMLElement>('[data-flip-key]');
+  const positions = new Map<string, ScrollRelativePos>();
+  const elements = new Map<string, HTMLElement>();
 
-  useEffect(() => {
-    if (reducedMotion && ref.current) {
-      ref.current.style.setProperty('--glass-glare-o', '0');
-      ref.current.style.setProperty('--glass-rim-o', '0');
-    }
-  }, [reducedMotion]);
+  nodes.forEach((el) => {
+    const key = el.dataset.flipKey;
+    if (!key) return;
+    const rect = el.getBoundingClientRect();
+    positions.set(key, {
+      left: rect.left - containerRect.left + scrollLeft,
+      top: rect.top - containerRect.top + scrollTop,
+    });
+    elements.set(key, el);
+  });
 
-  useEffect(() => {
-    return () => {
-      if (rafRef.current !== null) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
-  }, []);
-
-  const onPointerMove = useCallback(
-    (event: PointerEvent<T>) => {
-      if (reducedMotion || event.pointerType !== 'mouse') return;
-      const target = ref.current ?? event.currentTarget;
-      if (!target) return;
-
-      const rect = target.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-
-      pendingRef.current = {
-        target,
-        x: event.clientX - rect.left,
-        y: event.clientY - rect.top,
-      };
-
-      if (rafRef.current === null) {
-        rafRef.current = window.requestAnimationFrame(() => {
-          rafRef.current = null;
-          const next = pendingRef.current;
-          if (!next) return;
-          next.target.style.setProperty('--mx', `${Math.round(next.x)}px`);
-          next.target.style.setProperty('--my', `${Math.round(next.y)}px`);
-          next.target.style.setProperty('--glass-glare-o', '1');
-          next.target.style.setProperty('--glass-rim-o', '1');
-        });
-      }
-    },
-    [reducedMotion]
-  );
-
-  const onPointerLeave = useCallback((event: PointerEvent<T>) => {
-    if (rafRef.current !== null) {
-      window.cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    pendingRef.current = null;
-    const target = ref.current ?? event.currentTarget;
-    if (target) {
-      target.style.setProperty('--glass-glare-o', '0');
-      target.style.setProperty('--glass-rim-o', '0');
-    }
-  }, []);
-
-  return { ref, onPointerMove, onPointerLeave };
+  return { positions, elements };
 }
 
 /**
  * Zero-idle-cost, scroll-safe compositor-threaded WAAPI FLIP animation for reordered lists.
- * Records container-scroll-compensated coordinates (`rect - containerRect + scrollTop/scrollLeft`)
- * and adds juicy mid-flight elastic elevation (`scale(1.016)` at 34%) so climbing rows visibly
- * float and overtake into Rank #1. Tag items inside `containerRef` with `data-flip-key={key}`.
+ * Cancels active animations BEFORE measuring layout coordinates, refreshes steady-state
+ * snapshots via `ResizeObserver` when collapsible items change height without reordering,
+ * and slides rows cleanly via critically-damped `translate3d` (`320ms cubic-bezier(0.22, 1, 0.36, 1)`).
  */
 export function useFlipList(
   keys: readonly string[],
   containerRef: RefObject<HTMLElement | null>,
-  durationMs = 480
+  durationMs = 320
 ): void {
   const reducedMotion = useReducedMotion();
   const prevPosRef = useRef<Map<string, ScrollRelativePos>>(new Map());
   const prevSigRef = useRef<string | null>(null);
-  const runningAnimsRef = useRef<WeakMap<HTMLElement, Animation>>(new WeakMap());
+  const runningAnimsRef = useRef<Set<Animation>>(new Set());
 
   const keysSig = keys.join('\u001f');
+
+  // Refresh steady-state snapshot positions whenever child heights change (e.g. Collapsible toggle)
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+
+    const ro = new ResizeObserver(() => {
+      if (runningAnimsRef.current.size > 0) return;
+      const current = containerRef.current;
+      if (!current) return;
+      const { positions } = captureFlipPositions(current);
+      if (positions.size > 0) {
+        prevPosRef.current = positions;
+      }
+    });
+
+    ro.observe(container);
+    container.querySelectorAll<HTMLElement>('[data-flip-key]').forEach((el) => ro.observe(el));
+    return () => ro.disconnect();
+  }, [keysSig, containerRef]);
 
   useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    const scrollTop = container.scrollTop;
-    const scrollLeft = container.scrollLeft;
-    const containerRect = container.getBoundingClientRect();
+    // Cancel any in-flight WAAPI transforms BEFORE measuring true final layout rects
+    runningAnimsRef.current.forEach((anim) => anim.cancel());
+    runningAnimsRef.current.clear();
 
-    const nodes = container.querySelectorAll<HTMLElement>('[data-flip-key]');
-    const nextPos = new Map<string, ScrollRelativePos>();
-    const elementsByKey = new Map<string, HTMLElement>();
-
-    nodes.forEach((el) => {
-      const key = el.dataset.flipKey;
-      if (!key) return;
-      const rect = el.getBoundingClientRect();
-      nextPos.set(key, {
-        left: rect.left - containerRect.left + scrollLeft,
-        top: rect.top - containerRect.top + scrollTop,
-      });
-      elementsByKey.set(key, el);
-    });
+    const { positions: nextPos, elements: elementsByKey } = captureFlipPositions(container);
 
     const hadPrev = prevSigRef.current !== null;
     const orderChanged = hadPrev && prevSigRef.current !== keysSig;
@@ -253,36 +199,24 @@ export function useFlipList(
         const dy = prev.top - next.top;
         if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
 
-        const prevAnim = runningAnimsRef.current.get(el);
-        if (prevAnim) {
-          prevAnim.cancel();
-        }
-
         const keyframes: Keyframe[] = [
-          { transform: `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(1)` },
-          {
-            transform: `translate3d(${(dx * 0.34).toFixed(2)}px, ${(dy * 0.34).toFixed(2)}px, 0) scale(1.016)`,
-            offset: 0.34,
-          },
-          { transform: 'translate3d(0, 0, 0) scale(1)' },
+          { transform: `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0)` },
+          { transform: 'translate3d(0, 0, 0)' },
         ];
 
         try {
           const anim = el.animate(keyframes, {
             duration: durationMs,
-            easing: FLIP_ELASTIC_EASING,
+            easing: FLIP_SETTLE_EASING,
           });
-          runningAnimsRef.current.set(el, anim);
+          runningAnimsRef.current.add(anim);
+          const cleanup = () => {
+            runningAnimsRef.current.delete(anim);
+          };
+          anim.onfinish = cleanup;
+          anim.oncancel = cleanup;
         } catch {
-          try {
-            const anim = el.animate(keyframes, {
-              duration: durationMs,
-              easing: FLIP_FALLBACK_EASING,
-            });
-            runningAnimsRef.current.set(el, anim);
-          } catch {
-            // Gracefully ignore WAAPI errors in restricted environments
-          }
+          // Gracefully ignore WAAPI errors in restricted environments
         }
       });
     }

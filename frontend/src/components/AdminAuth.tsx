@@ -22,9 +22,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { localizeBackendError, useLocale } from '../i18n';
-import { useLiquidGlassSheen, useReducedMotion } from '../motion';
+import { useReducedMotion } from '../motion';
 import type { ActionError } from '../types/sentinel';
-import { ModalShell } from './ui';
+import { KitGlass, ModalShell } from './ui';
 
 const POPOVER_EXIT_MS = 150;
 
@@ -73,8 +73,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const popoverSheen = useLiquidGlassSheen<HTMLDivElement>();
-  const popoverRef = popoverSheen.ref;
+  const popoverRef = useRef<HTMLDivElement | null>(null);
 
   // Reset transient form state when modal closes
   useEffect(() => {
@@ -352,21 +351,26 @@ export const AdminAuthButton = memo(function AdminAuthButton({
               '已以管理员身份登录 · 点击管理会话',
               'Signed in as admin · Click to manage session'
             )}
-            className="apple-press squircle-control inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:px-3"
+            data-glass="regular"
+            data-glass-host=""
+            className="relative inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full text-[12px] font-medium text-[var(--text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
-            <span
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: 'var(--sem-clear-solid)' }}
-              aria-hidden="true"
-            />
-            <span className="hidden sm:inline">{t('管理员', 'Admin')}</span>
-            <ChevronDown
-              className={`hidden h-3 w-3 shrink-0 text-[var(--text-secondary)] transition-transform duration-150 sm:inline ${
-                logoutMenuOpen ? 'rotate-180' : ''
-              }`}
-              strokeWidth={2}
-              aria-hidden="true"
-            />
+            <KitGlass kind="control" />
+            <span className="relative z-10 inline-flex items-center gap-1.5 px-2.5 sm:px-3">
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: 'var(--sem-clear-solid)' }}
+                aria-hidden="true"
+              />
+              <span className="hidden sm:inline">{t('管理员', 'Admin')}</span>
+              <ChevronDown
+                className={`hidden h-3 w-3 shrink-0 text-[var(--text-secondary)] transition-transform duration-150 sm:inline ${
+                  logoutMenuOpen ? 'rotate-180' : ''
+                }`}
+                strokeWidth={2}
+                aria-hidden="true"
+              />
+            </span>
           </button>
         ) : (
           <button
@@ -377,20 +381,25 @@ export const AdminAuthButton = memo(function AdminAuthButton({
               '只读模式：登录后才能控制云台、巡查与基准图',
               'Read-only: sign in to control gimbal, patrol & baselines'
             )}
-            className="apple-press squircle-control inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:px-3"
+            data-glass="regular"
+            data-glass-host=""
+            className="relative inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full text-[12px] font-medium text-[var(--text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
-            <span
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: 'var(--sem-warn-solid)' }}
-              aria-hidden="true"
-            />
-            <Lock
-              className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
-              strokeWidth={2}
-              aria-hidden="true"
-            />
-            <span className="hidden xl:inline">{t('只读 · 登录', 'Read-only · Sign in')}</span>
-            <span className="hidden sm:inline xl:hidden">{t('登录', 'Sign in')}</span>
+            <KitGlass kind="control" />
+            <span className="relative z-10 inline-flex items-center gap-1.5 px-2.5 sm:px-3">
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: 'var(--sem-warn-solid)' }}
+                aria-hidden="true"
+              />
+              <Lock
+                className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+                strokeWidth={2}
+                aria-hidden="true"
+              />
+              <span className="hidden xl:inline">{t('只读 · 登录', 'Read-only · Sign in')}</span>
+              <span className="hidden sm:inline xl:hidden">{t('登录', 'Sign in')}</span>
+            </span>
           </button>
         )}
       </div>
@@ -402,12 +411,10 @@ export const AdminAuthButton = memo(function AdminAuthButton({
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            ref={popoverSheen.ref}
-            onPointerMove={popoverSheen.onPointerMove}
-            onPointerLeave={popoverSheen.onPointerLeave}
+            ref={popoverRef}
             role="dialog"
             aria-label={t('管理员会话确认', 'Admin session menu')}
-            className={`glass-elevated liquid-glass-interactive squircle-card fixed z-[65] w-[252px] origin-top-right p-3.5 text-left ${
+            className={`glass-elevated squircle-card fixed z-[65] w-[252px] origin-top-right p-3.5 text-left ${
               logoutMenuExiting ? 'popover-spring-exit' : 'popover-spring-enter'
             }`}
             style={{

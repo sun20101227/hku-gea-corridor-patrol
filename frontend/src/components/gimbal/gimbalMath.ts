@@ -17,6 +17,8 @@ import type {
 export { SERVO_CENTER, SERVO_MAX, SERVO_MIN, clamp, formatSignedDeg, ticksToDeg };
 
 export const PITCH_SPAN = 1024; // ±1024 ticks = ±90°
+export const PITCH_MIN = SERVO_CENTER - PITCH_SPAN; // 1024 (-90°)
+export const PITCH_MAX = SERVO_CENTER + PITCH_SPAN; // 3072 (+90°)
 export const JOG_STEP = 80;
 export const SOFT_LIMIT_MARGIN = 160;
 
@@ -50,8 +52,10 @@ export interface PadProjection {
 }
 
 /**
- * Polar-clamped projection of (yaw, pitch) ticks into a circular aim pad.
- * Guarantees the live indicator dot NEVER escapes the circular radius `maxRadius`.
+ * Zero-deviation Polar Azimuth-Elevation projection of (yaw, pitch) ticks into the circular aim pad.
+ * - Angle θ matches outer 360° azimuth dial EXACTLY (0° = 12 o'clock, +90° = 3 o'clock, ±180° = 6 o'clock, -90° = 9 o'clock).
+ * - Radius r encodes Pitch elevation: +90° zenith -> r = 0 (center), 0° horizon -> r = 0.5 * maxRadius, -90° nadir -> r = maxRadius.
+ * Guarantees 0.00° directional deviation between the inner aiming loupe and the outer azimuth pointer.
  */
 export function projectPoseToPad(
   yaw: number,
@@ -60,23 +64,19 @@ export function projectPoseToPad(
   cy: number,
   maxRadius: number
 ): PadProjection {
-  let normX = clamp((yaw - SERVO_CENTER) / SERVO_CENTER, -1, 1);
-  let normY = clamp((pitch - SERVO_CENTER) / PITCH_SPAN, -1, 1);
-  const mag = Math.hypot(normX, normY);
-  let clamped = false;
-  if (mag > 1) {
-    normX /= mag;
-    normY /= mag;
-    clamped = true;
-  }
-  const dx = normX * maxRadius;
-  const dy = -normY * maxRadius;
+  const yawDeg = clamp(((yaw - SERVO_CENTER) / SERVO_CENTER) * 180, -180, 180);
+  const rawPitchDeg = ((pitch - SERVO_CENTER) / PITCH_SPAN) * 90;
+  const pitchDeg = clamp(rawPitchDeg, -90, 90);
+  const rad = ((yawDeg - 90) * Math.PI) / 180;
+  const r = clamp((90 - pitchDeg) / 180, 0, 1) * maxRadius;
+  const dx = r * Math.cos(rad);
+  const dy = r * Math.sin(rad);
   return {
     x: cx + dx,
     y: cy + dy,
     dx,
     dy,
-    clamped,
+    clamped: Math.abs(rawPitchDeg) > 90,
   };
 }
 
@@ -85,33 +85,52 @@ export interface PadTargetTicks {
   y: number;
   yaw: number;
   pitch: number;
+  yawDeg: number;
+  pitchDeg: number;
 }
 
 /**
- * Inverse mapping from SVG offset (dx, dy) relative to pad center back to STS3215 ticks.
- * Clamps pointer coordinates inside the circle `maxRadius`.
+ * Prevents accidental 359° physical servo whip when dragging continuously across the
+ * 6 o'clock ±180° single-turn stop seam (ticks 4095 <-> 0).
+ */
+export function clampDragSeam(prevYawDeg: number, nextYawDeg: number): number {
+  if (Math.abs(nextYawDeg - prevYawDeg) > 180) {
+    return prevYawDeg >= 0 ? 180 : -180;
+  }
+  return nextYawDeg;
+}
+
+/**
+ * Inverse Polar Azimuth-Elevation mapping from SVG offset (rawDx, rawDy) relative to pad center
+ * back to STS3215 (yaw, pitch) ticks.
+ * Preserves `fallbackYawDeg` near the zenith pole (`r < 2.5`) so dragging near center NEVER
+ * teleports yaw by up to 180°.
  */
 export function padOffsetToTicks(
   rawDx: number,
   rawDy: number,
   cx: number,
   cy: number,
-  maxRadius: number
+  maxRadius: number,
+  fallbackYawDeg = 0
 ): PadTargetTicks {
-  let dx = rawDx;
-  let dy = rawDy;
-  const dist = Math.hypot(dx, dy);
-  if (dist > maxRadius && dist > 0) {
-    dx = (dx / dist) * maxRadius;
-    dy = (dy / dist) * maxRadius;
-  }
-  const normX = clamp(dx / maxRadius, -1, 1);
-  const normY = clamp(-dy / maxRadius, -1, 1);
+  const rawDist = Math.hypot(rawDx, rawDy);
+  const r = Math.min(rawDist, maxRadius);
+  const scale = rawDist > 0 ? r / rawDist : 0;
+  const dx = rawDx * scale;
+  const dy = rawDy * scale;
+  const pitchDeg = clamp(90 - (r / maxRadius) * 180, -90, 90);
+  const yawDeg =
+    r < 2.5
+      ? clamp(fallbackYawDeg, -180, 180)
+      : clamp((Math.atan2(dx, -dy) * 180) / Math.PI, -180, 180);
   return {
     x: cx + dx,
     y: cy + dy,
-    yaw: Math.round(clamp(SERVO_CENTER + normX * SERVO_CENTER, SERVO_MIN, SERVO_MAX)),
-    pitch: Math.round(clamp(SERVO_CENTER + normY * PITCH_SPAN, SERVO_MIN, SERVO_MAX)),
+    yaw: Math.round(clamp(SERVO_CENTER + (yawDeg / 180) * SERVO_CENTER, SERVO_MIN, SERVO_MAX)),
+    pitch: Math.round(clamp(SERVO_CENTER + (pitchDeg / 90) * PITCH_SPAN, PITCH_MIN, PITCH_MAX)),
+    yawDeg,
+    pitchDeg,
   };
 }
 
@@ -378,6 +397,37 @@ export function formatSerialPort(
     return locale === 'zh' ? '仿真总线' : 'Sim Bus';
   }
   return raw;
+}
+
+/**
+ * Compact Apple-HIG serial bridge chip label (e.g. `/dev/serial/by-id/usb-Silicon_Labs_CP2102...`
+ * -> `CP2102 · USB`, `/dev/ttyUSB0` -> `ttyUSB0`). Keep full raw path in `title` tooltip.
+ */
+export function formatSerialPortCompact(
+  port: string | undefined,
+  simulated: boolean,
+  locale: Locale
+): string {
+  const raw = (port ?? '').trim();
+  if (!raw || raw.toUpperCase() === 'SIM-BUS' || (simulated && raw.toLowerCase().includes('sim'))) {
+    return locale === 'zh' ? '仿真总线' : 'Sim Bus';
+  }
+  const lower = raw.toLowerCase();
+  const cpMatch = raw.match(/cp210\d/i);
+  if (cpMatch) return `${cpMatch[0].toUpperCase()} · USB`;
+  if (lower.includes('silicon_labs') || lower.includes('cp210')) return 'CP2102 · USB';
+  const chMatch = raw.match(/ch(?:34\d|9102)/i);
+  if (chMatch) return `${chMatch[0].toUpperCase()} · USB`;
+  if (lower.includes('wch') || lower.includes('1a86')) return 'CH340 · USB';
+  if (lower.includes('ftdi') || lower.includes('ft232')) return 'FTDI · USB';
+  if (lower.includes('espressif') || lower.includes('esp32') || lower.includes('usb_jtag')) {
+    return 'ESP32 · USB';
+  }
+  if (lower.includes('pl2303') || lower.includes('prolific')) return 'PL2303 · USB';
+
+  const stripped = raw.replace(/^\/dev\//i, '');
+  const base = stripped.includes('/') ? stripped.slice(stripped.lastIndexOf('/') + 1) : stripped;
+  return base.length > 18 ? `${base.slice(0, 15)}…` : base;
 }
 
 export function formatTickOffset(tick: number, locale: Locale): string {

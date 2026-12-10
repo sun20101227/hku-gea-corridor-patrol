@@ -12,7 +12,7 @@ import {
 import { RefreshCw, VideoOff } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { localizeBackendError, useLocale } from '../i18n';
-import { useLiquidGlassSheen, useReducedMotion } from '../motion';
+import { useReducedMotion } from '../motion';
 import type {
   ActionResult,
   OverlayMode,
@@ -43,6 +43,9 @@ export interface VisionViewportProps {
   onGotoPreset?: (id: string) => Promise<ActionResult | void> | ActionResult | void;
   onTogglePatrol?: (running: boolean) => Promise<ActionResult | void> | ActionResult | void;
   onAdvanceRound?: () => Promise<ActionResult | void> | ActionResult | void;
+  /** Side-by-side collapsible Live Gimbal Aim Studio state (collapsed by default). */
+  gimbalAimOpen?: boolean;
+  onToggleGimbalAim?: () => void;
   /** Backend link is down and reconnecting: pause the stream until it is back. */
   linkLost?: boolean;
 }
@@ -63,22 +66,19 @@ export const VisionViewport = memo(function VisionViewport({
   onSelectScenario,
   onGotoPreset,
   onAdvanceRound,
+  gimbalAimOpen = false,
+  onToggleGimbalAim,
   linkLost = false,
 }: VisionViewportProps) {
   const { locale, t } = useLocale();
   const { isWriteLocked, openSignIn } = useAuth();
   const reducedMotion = useReducedMotion();
-  const glassSheen = useLiquidGlassSheen<HTMLDivElement>();
 
   const housingRef = useRef<HTMLDivElement | null>(null);
   const apertureRef = useRef<HTMLDivElement | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
   const shutterTimerRef = useRef<number | null>(null);
-  const breathTimerRef = useRef<number | null>(null);
-  const contractTimerRef = useRef<number | null>(null);
   const lockFlashTimerRef = useRef<number | null>(null);
-  const focusSnapTimerRef = useRef<number | null>(null);
-  const focusSweepTimerRef = useRef<number | null>(null);
   const errorTimerRef = useRef<number | null>(null);
   const prevLockKeyRef = useRef<string | null>(null);
 
@@ -87,12 +87,7 @@ export const VisionViewport = memo(function VisionViewport({
   const [capturedFeedback, setCapturedFeedback] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [shutterVisible, setShutterVisible] = useState(false);
-  const [shutterContracting, setShutterContracting] = useState(false);
-  const [shutterBreathActive, setShutterBreathActive] = useState(false);
   const [focusLockFlash, setFocusLockFlash] = useState(false);
-  const [focusSnapping, setFocusSnapping] = useState(false);
-  const [focusSweepSeq, setFocusSweepSeq] = useState(0);
-  const [focusSweepVisible, setFocusSweepVisible] = useState(false);
   const [showVernierFlanks, setShowVernierFlanks] = useState(false);
 
   const [advancingRound, setAdvancingRound] = useState(false);
@@ -133,8 +128,7 @@ export const VisionViewport = memo(function VisionViewport({
   const spotStable = (data.spot_match?.stable ?? true) && !data.gimbal.moving;
   const recognizedSpotId = data.spot_match?.recognized_spot_id ?? null;
 
-  // Leica / iPhone LiDAR autofocus sweep + synchronized elastic Rangefinder snap-in
-  // fires whenever spot ID or active scenario changes and locks in
+  // Quiet Apple Pro Camera focus-lock color/opacity settle whenever spot or scenario locks in
   useEffect(() => {
     const lockedTargetId = recognizedSpotId ?? data.active_spot_id;
     const lockKey =
@@ -147,27 +141,12 @@ export const VisionViewport = memo(function VisionViewport({
     if (prevKey === null || !lockKey || lockKey === prevKey || reducedMotion) return;
 
     setFocusLockFlash(true);
-    setFocusSnapping(true);
-    setFocusSweepSeq((n) => n + 1);
-    setFocusSweepVisible(true);
-
-    if (focusSnapTimerRef.current !== null) window.clearTimeout(focusSnapTimerRef.current);
-    focusSnapTimerRef.current = window.setTimeout(() => {
-      setFocusSnapping(false);
-      focusSnapTimerRef.current = null;
-    }, 55);
 
     if (lockFlashTimerRef.current !== null) window.clearTimeout(lockFlashTimerRef.current);
     lockFlashTimerRef.current = window.setTimeout(() => {
       setFocusLockFlash(false);
       lockFlashTimerRef.current = null;
-    }, 420);
-
-    if (focusSweepTimerRef.current !== null) window.clearTimeout(focusSweepTimerRef.current);
-    focusSweepTimerRef.current = window.setTimeout(() => {
-      setFocusSweepVisible(false);
-      focusSweepTimerRef.current = null;
-    }, 440);
+    }, 360);
   }, [data.active_spot_id, data.sim_scenario, isAbstention, recognizedSpotId, reducedMotion, spotStable]);
 
   // Show quiet anodized vernier flanks ONLY when short viewports leave >= 72px per side
@@ -284,41 +263,23 @@ export const VisionViewport = memo(function VisionViewport({
     return () => {
       if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
       if (shutterTimerRef.current !== null) window.clearTimeout(shutterTimerRef.current);
-      if (breathTimerRef.current !== null) window.clearTimeout(breathTimerRef.current);
-      if (contractTimerRef.current !== null) window.clearTimeout(contractTimerRef.current);
       if (lockFlashTimerRef.current !== null) window.clearTimeout(lockFlashTimerRef.current);
-      if (focusSnapTimerRef.current !== null) window.clearTimeout(focusSnapTimerRef.current);
-      if (focusSweepTimerRef.current !== null) window.clearTimeout(focusSweepTimerRef.current);
       if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
     };
   }, []);
 
-  // Optical shutter cadence: .shutter-iris-breath + 90ms bracket contraction + 220ms soft flash curtain
+  // Calm optical shutter feedback: subtle white translucent curtain (zero aperture scaling)
   const triggerShutterSuccess = useCallback(() => {
     setCapturedFeedback(true);
     if (!reducedMotion) {
       setCaptureFlash((n) => n + 1);
-      setShutterContracting(true);
       setShutterVisible(true);
-      setShutterBreathActive(true);
-
-      if (contractTimerRef.current !== null) window.clearTimeout(contractTimerRef.current);
-      contractTimerRef.current = window.setTimeout(() => {
-        setShutterContracting(false);
-        contractTimerRef.current = null;
-      }, 90);
 
       if (shutterTimerRef.current !== null) window.clearTimeout(shutterTimerRef.current);
       shutterTimerRef.current = window.setTimeout(() => {
         setShutterVisible(false);
         shutterTimerRef.current = null;
-      }, 220);
-
-      if (breathTimerRef.current !== null) window.clearTimeout(breathTimerRef.current);
-      breathTimerRef.current = window.setTimeout(() => {
-        setShutterBreathActive(false);
-        breathTimerRef.current = null;
-      }, 380);
+      }, 180);
     }
 
     if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
@@ -429,20 +390,12 @@ export const VisionViewport = memo(function VisionViewport({
     if (!diffAvailable && overlay === 'diff') onOverlayChange('hud');
   }, [diffAvailable, overlay, onOverlayChange]);
 
-  // Rangefinder focus-lock corner bracket offset/color (pure compositor transform + opacity)
-  const bracketOffset = shutterContracting
-    ? -2
-    : focusSnapping
-      ? 5
-      : isAbstention
-        ? 3
-        : !spotStable
-          ? 4
-          : 0;
+  // Calm critically-damped Rangefinder corner brackets (0% overshoot, pure compositor transform + opacity)
+  const bracketOffset = isAbstention || !spotStable ? 2 : 0;
   const bracketOpacity = focusLockFlash
-    ? 0.92
+    ? 0.85
     : isAbstention
-      ? 0.85
+      ? 0.82
       : !spotStable
         ? 0.45
         : 0.24;
@@ -458,11 +411,7 @@ export const VisionViewport = memo(function VisionViewport({
     transform: `translate3d(${dx * bracketOffset}px, ${dy * bracketOffset}px, 0)`,
     transition: reducedMotion
       ? 'opacity 120ms ease'
-      : focusSnapping
-        ? 'transform 55ms var(--ease-exit), opacity 90ms ease, border-color 120ms ease'
-        : shutterContracting
-          ? 'transform 90ms var(--ease-settle), opacity 120ms ease, border-color 180ms ease'
-          : 'transform 360ms var(--spring-bouncy), opacity 220ms var(--ease-settle), border-color 220ms var(--ease-settle)',
+      : 'transform 200ms var(--ease-settle), opacity 200ms var(--ease-settle), border-color 200ms var(--ease-settle)',
   });
 
   // Zero-pillar-box height-coupled 4:3 aperture matching App.tsx (fits ScenarioDock above 1440×900 fold)
@@ -471,12 +420,7 @@ export const VisionViewport = memo(function VisionViewport({
     : 'min(100%, calc(clamp(240px, calc(100svh - 306px), 560px) * 4 / 3))';
 
   return (
-    <div
-      ref={glassSheen.ref}
-      onPointerMove={glassSheen.onPointerMove}
-      onPointerLeave={glassSheen.onPointerLeave}
-      className="glass-panel liquid-glass-interactive squircle-panel relative overflow-hidden"
-    >
+    <div className="glass-panel squircle-panel relative overflow-hidden">
       {/* Single crisp 2px top edge accent ONLY on active P1 danger (no triple red rim) */}
       <div
         aria-hidden="true"
@@ -550,19 +494,8 @@ export const VisionViewport = memo(function VisionViewport({
           <div
             ref={apertureRef}
             style={{ width: apertureWidthStyle }}
-            className={`relative aspect-[4/3] shrink-0 overflow-hidden bg-[var(--surface-aperture)] ring-1 ring-inset ring-white/10 ${
-              shutterBreathActive && !reducedMotion ? 'shutter-iris-breath' : ''
-            }`}
+            className="relative aspect-[4/3] shrink-0 overflow-hidden bg-[var(--surface-aperture)] ring-1 ring-inset ring-white/10"
           >
-            {/* Leica / iPhone LiDAR One-Shot Autofocus Sweep (420ms GPU translate3d + opacity) */}
-            {focusSweepVisible && !reducedMotion && (
-              <div
-                key={focusSweepSeq}
-                aria-hidden="true"
-                className="focus-sweep-line pointer-events-none absolute inset-0 z-10 overflow-hidden"
-              />
-            )}
-
             {/* Rangefinder Focus-Lock 8×8px Corner Brackets (compositor translate3d + opacity) */}
             <div aria-hidden="true" className="pointer-events-none absolute inset-2.5 z-10">
               <span
@@ -633,13 +566,13 @@ export const VisionViewport = memo(function VisionViewport({
               </Suspense>
             )}
 
-            {/* Soft translucent white optical shutter flash curtain (disabled under reduced-motion) */}
+            {/* Subtle white translucent optical shutter flash curtain (disabled under reduced-motion) */}
             {!reducedMotion && (
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 z-10 bg-white"
                 style={{
-                  opacity: shutterVisible ? (isLiveStreamActive ? 0.28 : 0.14) : 0,
+                  opacity: shutterVisible ? 0.18 : 0,
                   transition: 'opacity 180ms var(--ease-settle)',
                 }}
               />
@@ -648,10 +581,10 @@ export const VisionViewport = memo(function VisionViewport({
         </div>
       </div>
 
-      {/* 3) Single-Row 34px Bottom EXIF Telemetry Strip (Pi 5 overflow-safe) */}
+      {/* 3) Single-Row 28px Bottom EXIF Telemetry Strip (Pi 5 overflow-safe) */}
       <ViewportTelemetryRail data={data} />
 
-      {/* 4) Slim 46px Control Bar */}
+      {/* 4) Slim 42px Control Bar */}
       <ViewportControlBar
         overlay={overlay}
         onOverlayChange={onOverlayChange}
@@ -665,6 +598,8 @@ export const VisionViewport = memo(function VisionViewport({
         capturedFeedback={capturedFeedback}
         captureError={captureError}
         onCaptureRefClick={handleCaptureClick}
+        gimbalAimOpen={gimbalAimOpen}
+        onToggleGimbalAim={onToggleGimbalAim}
       />
 
       {/* 5) 2×4 Optical Test-Pattern Matrix (demo / backend_sim only — zero clipping) */}
