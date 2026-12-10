@@ -199,6 +199,9 @@ class USBCameraStream(BaseCamera):
         self._cap: Any = None
         self._cap_lock = threading.Lock()
         self._frame_lock = threading.Lock()
+        # Signalled whenever a new sensor frame lands, so consumers can block
+        # (releasing the GIL) instead of busy-polling for frame_seq changes.
+        self._frame_cond = threading.Condition(self._frame_lock)
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -221,6 +224,14 @@ class USBCameraStream(BaseCamera):
     @property
     def frame_seq(self) -> int:
         with self._frame_lock:
+            return self._frame_seq
+
+    def wait_for_new_frame(self, last_seq: int | None, timeout: float) -> int:
+        """Block until ``frame_seq`` differs from ``last_seq`` (or timeout); returns the current seq."""
+        with self._frame_cond:
+            if last_seq is None or self._frame_seq != last_seq:
+                return self._frame_seq
+            self._frame_cond.wait(timeout=max(0.0, float(timeout)))
             return self._frame_seq
 
     @property
@@ -469,6 +480,7 @@ class USBCameraStream(BaseCamera):
             with self._frame_lock:
                 self._latest_frame = initial_frame
                 self._frame_seq += 1
+                self._frame_cond.notify_all()
                 self._latest_ts = now
                 self._fps_timestamps.clear()
                 self._fps_timestamps.append(now)
@@ -511,6 +523,7 @@ class USBCameraStream(BaseCamera):
                     with self._frame_lock:
                         self._latest_frame = initial_frame
                         self._frame_seq += 1
+                        self._frame_cond.notify_all()
                         self._latest_ts = now
                         self._fps_timestamps.clear()
                         self._fps_timestamps.append(now)
@@ -538,6 +551,7 @@ class USBCameraStream(BaseCamera):
                         with self._frame_lock:
                             self._latest_frame = frame
                             self._frame_seq += 1
+                            self._frame_cond.notify_all()
                             self._latest_ts = now
                             self._fps_timestamps.append(now)
                         consecutive_failures = 0

@@ -120,6 +120,10 @@ class Settings:
     # Exit obstruction: any object (any class) covering at least this % of an
     # exit spot's safety polygon on two real revisits raises an alert.
     obstruction_min_pct: float = 15.0
+    # Vertical look-around at each patrol spot: after the dwell the gimbal tilts
+    # +/- this many servo ticks (~0.088 deg/tick) before moving on. 0 disables it.
+    pitch_sweep_ticks: int = 300
+    pitch_sweep_hold_sec: float = 0.8
 
     # Persistent storage root (`data/refs`, `data/alerts`, `data/negatives`, `data/logs`)
     data_dir: Path = field(default_factory=_default_data_dir)
@@ -243,6 +247,12 @@ class Settings:
             round_min_interval_sec=max(
                 0.0,
                 _parse_float(env.get("SENTINEL_ROUND_MIN_INTERVAL_SEC"), cls.round_min_interval_sec),
+            ),
+            pitch_sweep_ticks=max(
+                0, min(1000, _parse_int(env.get("SENTINEL_PITCH_SWEEP"), cls.pitch_sweep_ticks))
+            ),
+            pitch_sweep_hold_sec=max(
+                0.0, _parse_float(env.get("SENTINEL_PITCH_SWEEP_HOLD_SEC"), cls.pitch_sweep_hold_sec)
             ),
             obstruction_min_pct=max(
                 0.0,

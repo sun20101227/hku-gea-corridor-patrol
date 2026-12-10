@@ -924,6 +924,34 @@ class TestGate3PatrolSchedule(unittest.TestCase):
                     self.assertEqual(sched.count(p.id), 2, msg=str(sched))
 
 
+    def test_pitch_sweep_tilts_up_then_down_then_moves_on(self) -> None:
+        from types import SimpleNamespace
+
+        from backend.core.patrol_engine import PatrolEngine
+        from backend.core.storage import PresetSpot
+
+        cur = PresetSpot(id="A", name="A", floor="3F", yaw=1500, pitch=2100, location_coeff=3.0)
+        fake = PatrolEngine.__new__(PatrolEngine)
+        fake._pitch_sweep_ticks, fake._pitch_sweep_hold_sec = 300, 0.5
+        fake._sweep_plan, fake._sweeping, fake._sweep_step_at = None, False, 0.0
+        fake.gimbal = SimpleNamespace(pitch_limits=(1000, 3000))
+        fake._cached_pose = SimpleNamespace(moving=False)
+        step = PatrolEngine._next_sweep_step_locked
+        self.assertEqual(step(fake, cur, 10.0), 2400)
+        self.assertTrue(fake._sweeping)
+        self.assertEqual(step(fake, cur, 10.2), "wait")  # holding the up pose
+        self.assertEqual(step(fake, cur, 10.6), 1800)
+        fake._cached_pose = SimpleNamespace(moving=True)
+        self.assertEqual(step(fake, cur, 11.5), "wait")  # still travelling
+        fake._cached_pose = SimpleNamespace(moving=False)
+        self.assertEqual(step(fake, cur, 11.7), "wait")  # hold timer restarts after the move
+        self.assertIsNone(step(fake, cur, 12.1))  # done: patrol may advance
+        # Soft limits clamp the look-around; a disabled sweep never blocks the patrol.
+        fake._sweep_plan, fake.gimbal = None, SimpleNamespace(pitch_limits=(2090, 2110))
+        self.assertIsNone(step(fake, cur, 20.0))
+        fake._pitch_sweep_ticks, fake._sweep_plan = 0, None
+        self.assertIsNone(step(fake, cur, 30.0))
+
 
 class TestGate3PatrolModelClasses(unittest.TestCase):
     def test_helmet_model_is_not_accepted_as_patrol_model(self) -> None:

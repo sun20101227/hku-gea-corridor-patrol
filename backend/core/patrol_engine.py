@@ -366,6 +366,13 @@ class PatrolEngine:
         self._round_min_interval_sec = max(0.0, float(_cfg(None, "round_min_interval_sec", 30.0)))
         # Evacuation obstruction threshold (% of safety polygon) for exit spots; 2x elsewhere.
         self._obstruction_min_pct = _clamp_float(float(_cfg(None, "obstruction_min_pct", 15.0)), 1.0, 100.0)
+        # Vertical look-around after each spot's dwell (0 = off). Without a settings
+        # object (unit tests) it defaults to off so patrol timing stays deterministic.
+        self._pitch_sweep_ticks = int(max(0, min(1000, int(_cfg(None, "pitch_sweep_ticks", 0) or 0))))
+        self._pitch_sweep_hold_sec = max(0.0, float(_cfg(None, "pitch_sweep_hold_sec", 0.8) or 0.0))
+        self._sweep_plan: list[int] | None = None  # pending pitch targets; None = not started
+        self._sweep_step_at = 0.0
+        self._sweeping = False
         # Uncovered diff blob must be stationary for this many checks before it counts as "unknown".
         self._unknown_min_streak = 3
         self._settle_sec = max(0.0, float(settle_sec))
@@ -789,7 +796,9 @@ class PatrolEngine:
                 self._cached_pose = self.gimbal.get_pose()
             except Exception as exc:  # pragma: no cover - driver already logs
                 logger.debug("Pose poll failed: %s", exc)
-            self._stop_event.wait(timeout=0.03)
+            # ~10 Hz is plenty (move_to/manual commands update the cache directly)
+            # and leaves the serial bus free for motion commands.
+            self._stop_event.wait(timeout=0.1)
 
     def _fast_pose(self) -> ServoPose:
         """Non-blocking pose for the capture path; falls back to a direct read before start()."""
@@ -815,9 +824,16 @@ class PatrolEngine:
                 and not self._camera_disconnected
                 and self._camera_lost_since is None
             ):
+                # Sleep until the camera thread publishes the next frame (GIL released).
+                # Busy-polling here starved the asyncio loop (GIL convoy): /api/health
+                # took 200 ms and the MJPEG stream fell to ~2 FPS.
+                waiter = getattr(self.camera, "wait_for_new_frame", None)
+                if callable(waiter):
+                    waiter(cam_seq, timeout=frame_period * 2)
+                else:
+                    self._stop_event.wait(timeout=frame_period / 2)
                 self._maybe_advance_patrol(time.monotonic())
                 self._maybe_wake_analyzer(time.monotonic())
-                self._stop_event.wait(timeout=0.004)
                 continue
             ok, frame = self._read_camera_frame()
             now = time.monotonic()
@@ -883,6 +899,24 @@ class PatrolEngine:
                 if (now - self._spot_entered_at) < dwell:
                     return
 
+                sweep_step = self._next_sweep_step_locked(cur, now)
+                if sweep_step == "wait":
+                    return
+                if isinstance(sweep_step, int) and cur is not None:
+                    sweep_pose: tuple[int, int] | None = (cur.yaw, sweep_step)
+                else:
+                    sweep_pose = None
+
+            if sweep_pose is not None:
+                pose = self.gimbal.move_to(
+                    yaw=sweep_pose[0], pitch=sweep_pose[1], speed=PATROL_SPEED, acc=PATROL_ACC
+                )
+                self._cached_pose = pose
+                self._sync_camera_pose(pose.yaw, pose.pitch)
+                self._notify_listeners()
+                return
+
+            with self._lock:
                 if not self._patrol_schedule:
                     self._rebuild_patrol_schedule_locked(reset_cursor=True)
                 next_idx = (self._schedule_cursor + 1) % len(self._patrol_schedule)
@@ -893,6 +927,8 @@ class PatrolEngine:
                 if next_preset is None:
                     return
 
+                self._sweep_plan = None
+                self._sweeping = False
                 left_spot = next_preset.id != self._active_spot_id
                 self._active_spot_id = next_preset.id
                 self._spot_entered_at = now
@@ -914,10 +950,47 @@ class PatrolEngine:
             self._sync_camera_pose(pose.yaw, pose.pitch)
             self._notify_listeners()
 
+    def _next_sweep_step_locked(self, cur: PresetSpot | None, now: float) -> int | str | None:
+        """Vertical look-around state machine (caller holds ``_lock``).
+
+        Returns a pitch target to move to, ``"wait"`` while a sweep pose is being
+        reached/held, or ``None`` when the sweep is finished (or disabled) and the
+        patrol may move on to the next spot.
+        """
+        if self._pitch_sweep_ticks <= 0 or cur is None:
+            return None
+        if self._sweep_plan is None:
+            lo, hi = self.gimbal.pitch_limits if hasattr(self.gimbal, "pitch_limits") else (0, 4095)
+            targets = []
+            for t in (cur.pitch + self._pitch_sweep_ticks, cur.pitch - self._pitch_sweep_ticks):
+                t = int(max(lo, min(hi, t)))
+                if abs(t - cur.pitch) >= 20:
+                    targets.append(t)
+            if not targets:
+                return None
+            self._sweep_plan = targets
+            self._sweeping = True
+            self._sweep_step_at = now
+            return self._sweep_plan.pop(0)
+        if self._fast_pose().moving:
+            self._sweep_step_at = now  # hold timer starts once the gimbal has stopped
+            return "wait"
+        if (now - self._sweep_step_at) < self._pitch_sweep_hold_sec:
+            return "wait"
+        if self._sweep_plan:
+            self._sweep_step_at = now
+            return self._sweep_plan.pop(0)
+        return None  # sweep done: advance (the next spot move resets the plan)
+
     def _maybe_wake_analyzer(self, now: float) -> None:
         with self._lock:
             if self._latest_frame is None or self._camera_disconnected:
                 return
+            if self._sweeping:
+                if self._patrol_running and self._mode == "patrol":
+                    return  # off-pose look-around frames are not inspected
+                self._sweeping = False
+                self._sweep_plan = None
             if self._mode == "track":
                 if (now - self._last_track_at) >= 0.06:
                     self._analysis_wakeup.set()
@@ -1969,6 +2042,9 @@ class PatrolEngine:
                 self._patrol_running = False
             pose = fn()
         self._cached_pose = pose
+        with self._lock:
+            self._sweeping = False
+            self._sweep_plan = None
         self._sync_camera_pose(pose.yaw, pose.pitch)
         now = time.monotonic()
         with self._lock:
@@ -2006,7 +2082,8 @@ class PatrolEngine:
                     self._patrol_running = False
                 self.pid.reset()
             ok = bool(self.gimbal.set_torque(flag))
-            pose = self.gimbal.get_pose()
+            pose = self.gimbal.get_pose(force=True) if self._supports_kwarg(self.gimbal.get_pose, "force") else self.gimbal.get_pose()
+            self._cached_pose = pose  # interlock checks read the cache: never let it lag a torque change
             eff_torque = bool(pose.torque_enabled)
             with self._lock:
                 self._torque_enabled = eff_torque
@@ -2023,6 +2100,7 @@ class PatrolEngine:
         token = confirm if confirm is not None else confirm_token
         result = self.gimbal.calibrate_midpoint(axis=axis, confirm_token=token)
         pose = self.gimbal.get_pose()
+        self._cached_pose = pose
         self._sync_camera_pose(pose.yaw, pose.pitch)
         with self._lock:
             self._settle_until = time.monotonic() + self._settle_sec

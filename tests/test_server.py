@@ -1207,7 +1207,7 @@ class TestRealEngineIntegration(unittest.TestCase):
 
     def test_real_patrol_engine_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = Settings(data_dir=Path(tmp) / "data", force_sim=True)
+            cfg = Settings(data_dir=Path(tmp) / "data", force_sim=True, pitch_sweep_ticks=0)
             app = create_app(settings=cfg)
             with TestClient(app) as client:
                 _login_admin(app, client)
@@ -1317,7 +1317,7 @@ class TestRealEngineIntegration(unittest.TestCase):
         import time
 
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = Settings(data_dir=Path(tmp) / "data", force_sim=True)
+            cfg = Settings(data_dir=Path(tmp) / "data", force_sim=True, pitch_sweep_ticks=0)
             app = create_app(settings=cfg)
             with TestClient(app) as client:
                 _login_admin(app, client)

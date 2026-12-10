@@ -281,6 +281,13 @@ def build_arg_parser(defaults: Settings) -> argparse.ArgumentParser:
         help="Minimum seconds between two counted patrol rounds at one spot (default 30).",
     )
     parser.add_argument(
+        "--pitch-sweep",
+        dest="pitch_sweep_ticks",
+        type=int,
+        default=None,
+        help="Vertical look-around at each patrol spot, +/- servo ticks (default 300, 0 = off).",
+    )
+    parser.add_argument(
         "--serial",
         "--serial-port",
         dest="serial_port",
@@ -431,6 +438,7 @@ def _export_env(settings: Settings) -> None:
     os.environ["SENTINEL_ALLOW_NO_MODEL"] = "1" if settings.allow_no_model else "0"
     os.environ["SENTINEL_ROUND_MIN_INTERVAL_SEC"] = str(settings.round_min_interval_sec)
     os.environ["SENTINEL_OBSTRUCTION_MIN_PCT"] = str(settings.obstruction_min_pct)
+    os.environ["SENTINEL_PITCH_SWEEP"] = str(settings.pitch_sweep_ticks)
     os.environ["SENTINEL_DATA_DIR"] = str(settings.data_dir)
     os.environ["SENTINEL_CHECK_INTERVAL_SEC"] = str(settings.check_interval_sec)
     os.environ["SENTINEL_EBIKE_CONF"] = str(settings.ebike_conf)
@@ -542,6 +550,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         force_sim=bool(args.sim),
         allow_no_model=True if args.allow_no_model else None,
         round_min_interval_sec=args.round_min_interval_sec,
+        pitch_sweep_ticks=args.pitch_sweep_ticks,
         data_dir=args.data_dir,
         check_interval_sec=args.check_interval_sec,
         ebike_conf=args.ebike_conf,
