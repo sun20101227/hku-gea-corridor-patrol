@@ -332,9 +332,22 @@ function ToastBadge({ kind, tone }: { kind: ToastKind; tone: ToastTone }) {
   );
 }
 
+const LINK_BANNER_DELAY_MS = 3000;
+
 export function App() {
   const { locale, toggleLocale, t, spotLabel } = useLocale();
   const { data, overlay, setOverlay, streamUrl, actions, linkLost } = useSentinel();
+  // The banner waits a moment: a link that comes back within LINK_BANNER_DELAY_MS
+  // (a tab back from the background, a hotspot hiccup) never flashes "disconnected".
+  const [linkBanner, setLinkBanner] = useState(false);
+  useEffect(() => {
+    if (!linkLost) {
+      setLinkBanner(false);
+      return;
+    }
+    const id = window.setTimeout(() => setLinkBanner(true), LINK_BANNER_DELAY_MS);
+    return () => window.clearTimeout(id);
+  }, [linkLost]);
   const { isWriteLocked, modalOpen: authModalOpen, openSignIn } = useAuth();
   const reducedMotion = useReducedMotion();
 
@@ -1463,7 +1476,7 @@ export function App() {
           </div>
         </Collapsible>
 
-        <Collapsible open={linkLost}>
+        <Collapsible open={linkBanner}>
           <div className="pb-3">
             <div
               role="status"

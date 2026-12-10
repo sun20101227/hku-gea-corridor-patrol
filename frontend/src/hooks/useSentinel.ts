@@ -937,8 +937,11 @@ export function useSentinel(): SentinelController {
       if (document.visibilityState === 'hidden') return;
       // A throttled background tab can come back with a dead socket that never
       // reported a disconnect: treat it as lost and reconnect right away.
+      // Reconnect it quietly: the banner shows only if the backend really cannot be reached.
       if (backendConnectedRef.current && socketRef.current && !socketRef.current.isConnected()) {
-        handleBackendLost();
+        socketRef.current.stop();
+        socketRef.current = null;
+        backendConnectedRef.current = false;
       }
       if (!backendConnectedRef.current) {
         probeAttemptRef.current = 0;

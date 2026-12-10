@@ -32,6 +32,9 @@ import { ViewportTelemetryRail } from './viewport/ViewportTelemetryRail';
 
 const LazyCorridorCanvas = lazy(() => import('./CorridorCanvas'));
 
+/** How long a background tab keeps its MJPEG stream before closing it. */
+const STREAM_HIDDEN_GRACE_MS = 60_000;
+
 export interface VisionViewportProps {
   data: SentinelState;
   streamUrl: string | null;
@@ -168,30 +171,53 @@ export const VisionViewport = memo(function VisionViewport({
     return () => ro.disconnect();
   }, [projectorMode]);
 
-  // Drop MJPEG stream while background tab is hidden (saves Pi 5 encoder) and reopen on return
+  // A tab in the background keeps its stream for STREAM_HIDDEN_GRACE_MS (switching away for a
+  // moment costs nothing on return), then drops it to spare the Pi's encoder. Returning never
+  // reloads a stream that still runs: the stall watchdog below checks it at once instead.
   const [pageVisible, setPageVisible] = useState(
     () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
   );
+  const quickCheckRef = useRef<() => void>(() => {});
   useEffect(() => {
-    const onVisibility = () => {
-      const visible = document.visibilityState !== 'hidden';
-      setPageVisible(visible);
-      if (visible) setStreamRetryNonce((n) => n + 1);
+    let hideTimer: number | null = null;
+    const clearHide = () => {
+      if (hideTimer !== null) {
+        window.clearTimeout(hideTimer);
+        hideTimer = null;
+      }
     };
-    // A covered window or a tab Chrome froze never fires visibilitychange, so
-    // also reopen the stream on resume / pageshow / focus.
-    const onResume = () => setStreamRetryNonce((n) => n + 1);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        clearHide();
+        hideTimer = window.setTimeout(() => {
+          hideTimer = null;
+          if (document.visibilityState === 'hidden') setPageVisible(false);
+        }, STREAM_HIDDEN_GRACE_MS);
+        return;
+      }
+      clearHide();
+      setPageVisible(true);
+      quickCheckRef.current();
+    };
+    // A covered window or a tab Chrome froze never fires visibilitychange: check the
+    // stream on resume / pageshow / focus too (it is reopened only if it is stuck).
+    const onResume = () => quickCheckRef.current();
     document.addEventListener('visibilitychange', onVisibility);
     document.addEventListener('resume', onResume);
     window.addEventListener('pageshow', onResume);
     window.addEventListener('focus', onResume);
     return () => {
+      clearHide();
       document.removeEventListener('visibilitychange', onVisibility);
       document.removeEventListener('resume', onResume);
       window.removeEventListener('pageshow', onResume);
       window.removeEventListener('focus', onResume);
     };
   }, []);
+
+  // The last real camera frame, shown while the stream is closed or reopening instead of
+  // the simulated corridor drawing (which made a real camera look like a demo).
+  const [lastFrame, setLastFrame] = useState<string | null>(null);
 
   // Stall watchdog: a stalled MJPEG <img> fires no error and just shows black or a
   // frozen frame. Every 2 s sample a 16x12 thumbnail; if there is no picture or it
@@ -217,7 +243,8 @@ export const VisionViewport = memo(function VisionViewport({
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     let lastSig = '';
     let sameSince = performance.now();
-    const timerId = window.setInterval(() => {
+    const still = document.createElement('canvas');
+    const sample = () => {
       const img = streamImgRef.current;
       if (!img || !ctx || document.visibilityState === 'hidden') {
         sameSince = performance.now();
@@ -239,13 +266,45 @@ export const VisionViewport = memo(function VisionViewport({
       if (sig !== lastSig) {
         lastSig = sig;
         sameSince = now;
+        // Keep a copy of the newest real frame (one small JPEG every 2 s).
+        if (sig !== 'empty' && img.naturalWidth > 0) {
+          try {
+            still.width = img.naturalWidth;
+            still.height = img.naturalHeight;
+            still.getContext('2d')?.drawImage(img, 0, 0);
+            setLastFrame(still.toDataURL('image/jpeg', 0.8));
+          } catch {
+            // tainted or not decodable: keep the previous copy
+          }
+        }
       } else if (now - sameSince > 6000) {
         sameSince = now;
         lastSig = '';
         setStreamRetryNonce((n) => n + 1);
       }
-    }, 2000);
-    return () => window.clearInterval(timerId);
+    };
+    const timerId = window.setInterval(sample, 2000);
+    // Back in front: sample now and 1.5 s later; a picture that did not change is stuck.
+    let quickTimer: number | null = null;
+    quickCheckRef.current = () => {
+      sample();
+      const before = lastSig;
+      if (quickTimer !== null) window.clearTimeout(quickTimer);
+      quickTimer = window.setTimeout(() => {
+        quickTimer = null;
+        sample();
+        if (lastSig === before) {
+          sameSince = performance.now();
+          lastSig = '';
+          setStreamRetryNonce((n) => n + 1);
+        }
+      }, 1500);
+    };
+    return () => {
+      window.clearInterval(timerId);
+      if (quickTimer !== null) window.clearTimeout(quickTimer);
+      quickCheckRef.current = () => {};
+    };
   }, [pageVisible, linkLost]);
 
   useEffect(() => {
@@ -530,16 +589,37 @@ export const VisionViewport = memo(function VisionViewport({
 
             {/* Live 640×480 MJPEG | Honest Hardware Offline Plate | Lazy CorridorCanvas */}
             {isLiveStreamActive && effectiveStreamSrc ? (
+              <div
+                className="relative h-full w-full bg-[var(--surface-aperture)]"
+                style={
+                  lastFrame
+                    ? {
+                        backgroundImage: `url(${lastFrame})`,
+                        backgroundSize: 'contain',
+                        backgroundPosition: 'center',
+                        backgroundRepeat: 'no-repeat',
+                      }
+                    : undefined
+                }
+              >
+                {/* Transparent until its first frame arrives: the last frame shows through. */}
+                <img
+                  ref={streamImgRef}
+                  key={effectiveStreamSrc}
+                  src={effectiveStreamSrc}
+                  alt={t(
+                    `楼道易燃物巡检实时画面（${data.active_spot_id}）`,
+                    `Corridor flammable patrol live feed (${data.active_spot_id})`
+                  )}
+                  className="h-full w-full select-none object-contain"
+                  onError={() => setStreamError(true)}
+                />
+              </div>
+            ) : lastFrame && data.connection === 'live_hardware' && !isHardwareStreamOffline ? (
               <img
-                ref={streamImgRef}
-                key={effectiveStreamSrc}
-                src={effectiveStreamSrc}
-                alt={t(
-                  `楼道易燃物巡检实时画面（${data.active_spot_id}）`,
-                  `Corridor flammable patrol live feed (${data.active_spot_id})`
-                )}
+                src={lastFrame}
+                alt={t('最后一帧画面（恢复中）', 'Last frame (resuming)')}
                 className="h-full w-full select-none bg-[var(--surface-aperture)] object-contain"
-                onError={() => setStreamError(true)}
               />
             ) : isHardwareStreamOffline ? (
               <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[var(--surface-aperture)] px-6 text-center text-[#F4F4F5]">
