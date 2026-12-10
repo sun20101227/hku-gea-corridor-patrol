@@ -197,6 +197,18 @@ export const VisionViewport = memo(function VisionViewport({
   // frozen frame. Every 2 s sample a 16x12 thumbnail; if there is no picture or it
   // has not changed for 6 s (live camera noise always changes it), reconnect.
   const streamImgRef = useRef<HTMLImageElement | null>(null);
+  // The real camera streams its full 16:9 view; the simulator is 4:3. Size the
+  // aperture to the frames actually received instead of cropping or letterboxing.
+  const [frameAspect, setFrameAspect] = useState(4 / 3);
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const img = streamImgRef.current;
+      if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+      const a = img.naturalWidth / img.naturalHeight;
+      setFrameAspect((prev) => (Math.abs(prev - a) > 0.01 ? a : prev));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
   useEffect(() => {
     if (!pageVisible || linkLost) return;
     const canvas = document.createElement('canvas');
@@ -414,10 +426,10 @@ export const VisionViewport = memo(function VisionViewport({
       : 'transform 200ms var(--ease-settle), opacity 200ms var(--ease-settle), border-color 200ms var(--ease-settle)',
   });
 
-  // Zero-pillar-box height-coupled 4:3 aperture matching App.tsx (fits ScenarioDock above 1440×900 fold)
+  // Zero-pillar-box height-coupled aperture at the stream's own aspect (4:3 sim, 16:9 camera)
   const apertureWidthStyle = projectorMode
-    ? 'min(100%, calc(clamp(320px, calc(100svh - 184px), 740px) * 4 / 3))'
-    : 'min(100%, calc(clamp(240px, calc(100svh - 306px), 560px) * 4 / 3))';
+    ? `min(100%, calc(clamp(320px, calc(100svh - 184px), 740px) * ${frameAspect.toFixed(4)}))`
+    : `min(100%, calc(clamp(240px, calc(100svh - 306px), 560px) * ${frameAspect.toFixed(4)}))`;
 
   return (
     <div className="glass-panel squircle-panel relative overflow-hidden">
@@ -493,8 +505,8 @@ export const VisionViewport = memo(function VisionViewport({
 
           <div
             ref={apertureRef}
-            style={{ width: apertureWidthStyle }}
-            className="relative aspect-[4/3] shrink-0 overflow-hidden bg-[var(--surface-aperture)] ring-1 ring-inset ring-white/10"
+            style={{ width: apertureWidthStyle, aspectRatio: String(frameAspect) }}
+            className="relative shrink-0 overflow-hidden bg-[var(--surface-aperture)] ring-1 ring-inset ring-white/10"
           >
             {/* Rangefinder Focus-Lock 8×8px Corner Brackets (compositor translate3d + opacity) */}
             <div aria-hidden="true" className="pointer-events-none absolute inset-2.5 z-10">
