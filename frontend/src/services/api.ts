@@ -192,15 +192,41 @@ export function fetchAuthMe(): Promise<AuthInfo> {
 const PHOTO_ANALYSIS_TIMEOUT_MS = 60000;
 
 /** Upload one corridor photo for stand-alone analysis (no login, no state change). */
+/** Downscale a photo in the browser (EXIF orientation kept) to a JPEG of <= maxSide px. */
+async function shrinkForUpload(file: File, maxSide: number): Promise<File> {
+  if (typeof createImageBitmap !== 'function' || file.size < 400_000) return file;
+  try {
+    const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+    if (scale >= 1 && file.type === 'image/jpeg') {
+      bitmap.close();
+      return file;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.88));
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' });
+  } catch {
+    return file; // unsupported format in this browser: send as is
+  }
+}
+
 export async function analyzeImage(
   file: File,
   locationCoeff: number,
   conf?: number
 ): Promise<PhotoAnalysisResult> {
+  // Phone photos are 3-10 MB; over a phone hotspot the upload, not the 0.3 s
+  // analysis, is what timed out. The model sees <= 640 px, so send <= 1600 px.
+  const upload = await shrinkForUpload(file, 1600);
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), PHOTO_ANALYSIS_TIMEOUT_MS);
   const form = new FormData();
-  form.append('file', file, file.name);
+  form.append('file', upload, upload.name);
   form.append('location_coeff', String(locationCoeff));
   if (conf !== undefined) form.append('conf', String(conf));
   try {
