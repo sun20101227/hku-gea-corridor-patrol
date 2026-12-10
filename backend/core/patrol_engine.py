@@ -328,7 +328,7 @@ class PatrolEngine:
         dwell_sec: float = 6.0,
         settle_sec: float = 1.2,
         cleared_grace_sec: float = 5.0,
-        target_fps: float = 18.0,
+        target_fps: float = 30.0,
         jpeg_quality: int = 82,
     ) -> None:
         self.gimbal = gimbal
@@ -370,7 +370,9 @@ class PatrolEngine:
         self._unknown_min_streak = 3
         self._settle_sec = max(0.0, float(settle_sec))
         self._cleared_grace_sec = max(0.0, float(cleared_grace_sec))
-        self._target_fps = _clamp_float(float(target_fps), 5.0, 30.0)
+        self._target_fps = _clamp_float(float(target_fps), 5.0, 60.0)
+        self._last_camera_seq: int | None = None
+        self._last_camera_seq_at: float = 0.0
         self._jpeg_quality = max(40, min(98, int(jpeg_quality)))
 
         # Concurrency primitives (strict lock order: _inspection_lock -> _motion_lock -> _lock)
@@ -778,9 +780,34 @@ class PatrolEngine:
             pose = self.gimbal.get_pose()
             self._sync_camera_pose(pose.yaw, pose.pitch)
 
+            # Real USB cameras expose frame_seq: skip ticks with no new sensor frame,
+            # so FPS reflects real frames and no work is wasted on duplicates.
+            cam_seq = getattr(self.camera, "frame_seq", None)
+            if (
+                isinstance(cam_seq, int)
+                and cam_seq == self._last_camera_seq
+                and (tick_start - self._last_camera_seq_at) < 0.5
+                and not self._camera_disconnected
+                and self._camera_lost_since is None
+            ):
+                self._maybe_advance_patrol(time.monotonic())
+                self._maybe_wake_analyzer(time.monotonic())
+                self._stop_event.wait(timeout=0.004)
+                continue
             ok, frame = self._read_camera_frame()
             now = time.monotonic()
+            duplicate = isinstance(cam_seq, int) and cam_seq == self._last_camera_seq
+            if ok and frame is not None and duplicate and not self._camera_disconnected:
+                # Camera stalled (<= stale timeout): keep the loop alive for patrol/analysis,
+                # but do not count the repeated frame as captured.
+                self._maybe_advance_patrol(now)
+                self._maybe_wake_analyzer(now)
+                self._stop_event.wait(timeout=frame_period)
+                continue
             if ok and frame is not None:
+                if isinstance(cam_seq, int):
+                    self._last_camera_seq = cam_seq
+                    self._last_camera_seq_at = now
                 if self._camera_lost_since is not None or self._camera_disconnected:
                     self._handle_camera_recovered(frame, now)
                 try:

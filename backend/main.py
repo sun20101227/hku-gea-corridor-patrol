@@ -250,6 +250,13 @@ def build_arg_parser(defaults: Settings) -> argparse.ArgumentParser:
         help="Force Simulation Mode (synthetic corridor camera + virtual STS3215 gimbal).",
     )
     parser.add_argument(
+        "--cam-fps",
+        dest="camera_fps",
+        type=int,
+        default=None,
+        help="Requested camera frame rate (default 30; the kit's SIGMA-W420 maxes out at 30).",
+    )
+    parser.add_argument(
         "--set-admin-password",
         dest="set_admin_password",
         action="store_true",
@@ -413,6 +420,7 @@ def _export_env(settings: Settings) -> None:
     os.environ["SENTINEL_CAM_INDEX"] = str(settings.camera_index)
     os.environ["SENTINEL_FRAME_WIDTH"] = str(settings.frame_width)
     os.environ["SENTINEL_FRAME_HEIGHT"] = str(settings.frame_height)
+    os.environ["SENTINEL_CAMERA_FPS"] = str(settings.camera_fps)
     os.environ["SENTINEL_MODEL"] = settings.ebike_model_path
     os.environ["SENTINEL_PEOPLE_MODEL"] = settings.people_model_path
     if settings.yolo_imgsz is not None:
@@ -527,6 +535,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         camera_index=args.camera_index,
         frame_width=args.width,
         frame_height=args.height,
+        camera_fps=args.camera_fps,
         ebike_model_path=args.ebike_model_path,
         people_model_path=args.people_model_path,
         yolo_imgsz=args.yolo_imgsz,

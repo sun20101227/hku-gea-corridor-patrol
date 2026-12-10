@@ -28,7 +28,7 @@ import cv2
 import numpy as np
 
 from .baseline_diff import AnalysisResult, Detection, bbox_to_pixels, normalize_bbox
-from .taxonomy import classify_label, unmapped_model_classes
+from .taxonomy import classify_label, missing_patrol_classes, unmapped_model_classes
 
 if TYPE_CHECKING:
     from backend.hardware.camera_capture import BaseCamera
@@ -220,6 +220,13 @@ class UltralyticsYoloDetector(BaseYoloDetector):
             else [str(v) for v in names] if isinstance(names, (list, tuple)) else []
         )
         unmapped = unmapped_model_classes(names) if names is not None else []
+        missing = missing_patrol_classes(names) if self._ebike_model is not None else []
+        if missing:
+            raise ValueError(
+                f"Model {self._ebike_model_path} has classes {self.class_names} but cannot output "
+                f"{missing}. This is not the 2-class patrol model (e.g. it is the workshop helmet "
+                "model). Train/copy the flammable / non_flammable best.pt (docs/DATASET_GUIDE.md)."
+            )
         if unmapped:
             raise ValueError(
                 f"Model {self._ebike_model_path} has class names the backend does not recognise: "

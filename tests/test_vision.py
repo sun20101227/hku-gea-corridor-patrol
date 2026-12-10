@@ -922,3 +922,15 @@ class TestGate3PatrolSchedule(unittest.TestCase):
             for p in presets:
                 if p.repeat_dumping and len(presets) > 2:
                     self.assertEqual(sched.count(p.id), 2, msg=str(sched))
+
+
+
+class TestGate3PatrolModelClasses(unittest.TestCase):
+    def test_helmet_model_is_not_accepted_as_patrol_model(self) -> None:
+        from backend.vision.taxonomy import missing_patrol_classes
+
+        self.assertEqual(missing_patrol_classes({0: "head", 1: "helmet"}), ["flammable", "non_flammable"])
+        self.assertEqual(missing_patrol_classes({0: "flammable", 1: "non_flammable"}), [])
+        self.assertEqual(missing_patrol_classes({0: "0易燃物", 1: "1不易燃物"}), [])
+        self.assertEqual(missing_patrol_classes({0: "0", 1: "1"}), [])
+        self.assertEqual(missing_patrol_classes({0: "flammable"}), ["non_flammable"])

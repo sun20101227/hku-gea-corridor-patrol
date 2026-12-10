@@ -96,6 +96,9 @@ class Settings:
     camera_index: int = 0
     frame_width: int = 640
     frame_height: int = 480
+    # Requested sensor frame rate; also paces the engine loop and the MJPEG stream.
+    # SIGMA-W420 (official kit camera) tops out at 30 FPS in every mode.
+    camera_fps: int = 30
 
     # YOLO model weights & inference resolution (`None` -> auto 416 on ARM/Pi 5, 640 on x86)
     ebike_model_path: str = "best.pt"
@@ -230,6 +233,7 @@ class Settings:
             camera_index=_parse_int(env.get("SENTINEL_CAM_INDEX"), cls.camera_index),
             frame_width=_parse_int(env.get("SENTINEL_FRAME_WIDTH"), cls.frame_width),
             frame_height=_parse_int(env.get("SENTINEL_FRAME_HEIGHT"), cls.frame_height),
+            camera_fps=max(1, min(120, _parse_int(env.get("SENTINEL_CAMERA_FPS"), cls.camera_fps))),
             ebike_model_path=ebike_model,
             people_model_path=env.get("SENTINEL_PEOPLE_MODEL", cls.people_model_path),
             yolo_imgsz=_parse_optional_int(imgsz_raw, cls.yolo_imgsz),

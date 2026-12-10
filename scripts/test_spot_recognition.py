@@ -107,6 +107,7 @@ def _read_fresh(camera: BaseCamera) -> np.ndarray | None:
     return None
 
 def run_live_benchmark(camera: BaseCamera, refs: dict[str, SpotRef], poses: dict[str, tuple[int, int]], mode: str = "auto", gimbal: BaseGimbalDriver | None = None, settle_sec: float = 1.2, interactive: bool = True, gui: bool = False, input_fn: Callable[[str], str] = input) -> dict[str, Any]:
+    for _s in (sys.stdout, sys.stderr): getattr(_s, "reconfigure", lambda **_k: None)(encoding="utf-8", errors="replace")  # also when called without main()
     plan, samples, use_gui, shot_idx = ["A"] * 5 + ["B"] * 5 + ["C"] * 5 + ["UNKNOWN"] * 3, [], (gui and interactive and gimbal is None), {"A": 0, "B": 0, "C": 0}
     try:
         for idx, expected in enumerate(plan, 1):

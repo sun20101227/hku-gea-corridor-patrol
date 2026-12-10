@@ -184,6 +184,7 @@ def _build_engine(settings: Settings) -> Any:
         width=settings.frame_width,
         height=settings.frame_height,
         force_sim=settings.force_sim,
+        fps=int(getattr(settings, "camera_fps", 30)),
     )
     analyzer = BaselineDiffAnalyzer(
         min_brightness=settings.min_brightness,
@@ -261,6 +262,7 @@ def _build_engine(settings: Settings) -> Any:
             "enable_align": settings.enable_align,
             "recognition_mode": settings.recognition_mode,
             "repeat_threshold": settings.repeat_threshold,
+            "target_fps": float(getattr(settings, "camera_fps", 30)),
         },
     )
     return engine
@@ -610,7 +612,9 @@ def create_app(
         ),
     ) -> StreamingResponse:
         eng = _require_engine()
-        frame_interval = 1.0 / _STREAM_TARGET_FPS
+        # Pace the MJPEG stream at the camera rate (was a fixed 18 FPS).
+        stream_fps = max(_STREAM_TARGET_FPS, float(getattr(cfg, "camera_fps", 30) or 30))
+        frame_interval = 1.0 / min(60.0, stream_fps)
 
         async def _mjpeg_generator() -> AsyncIterator[bytes]:
             loop = asyncio.get_running_loop()

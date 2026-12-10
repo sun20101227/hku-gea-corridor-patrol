@@ -830,3 +830,50 @@ class TestHardwarePackageExports(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestUsbCameraFrameRateAndAspect(unittest.TestCase):
+    """Camera FPS fix: 2 V4L2 buffers (1 buffer halved the rate on Pi 5) and no stretching."""
+
+    def test_buffer_count_is_not_one(self) -> None:
+        from backend.hardware import camera_capture
+
+        self.assertGreaterEqual(camera_capture.V4L2_BUFFER_COUNT, 2)
+
+    def test_800x480_native_frame_is_centre_cropped_not_squashed(self) -> None:
+        import numpy as np
+
+        from backend.hardware.camera_capture import USBCameraStream
+
+        cam = USBCameraStream(index=0, width=640, height=480)
+        native = np.zeros((480, 800, 3), dtype=np.uint8)
+        native[:, :80] = (0, 0, 255)    # left 80 px red
+        native[:, 720:] = (255, 0, 0)   # right 80 px blue
+        native[:, 80:720] = (0, 255, 0) # centre 640 px green
+        out = cam._normalize_frame(native)
+        self.assertEqual(out.shape, (480, 640, 3))
+        self.assertEqual(cam.native_size, (800, 480))
+        # Exactly the centre 640 px survive: no red/blue edges, nothing resampled
+        self.assertTrue((out == (0, 255, 0)).all())
+
+    def test_640x360_native_frame_keeps_aspect(self) -> None:
+        import numpy as np
+
+        from backend.hardware.camera_capture import USBCameraStream
+
+        cam = USBCameraStream(index=0, width=640, height=480)
+        native = np.zeros((360, 640, 3), dtype=np.uint8)
+        native[:, 320:] = 255
+        out = cam._normalize_frame(native)
+        self.assertEqual(out.shape, (480, 640, 3))
+        # 16:9 -> 4:3 crops the sides (480 px kept), so the bright/dark split stays centred
+        self.assertLess(int(out[:, 300].mean()), 30)
+        self.assertGreater(int(out[:, 340].mean()), 225)
+
+    def test_engine_default_loop_rate_follows_camera(self) -> None:
+        import inspect
+
+        from backend.core.patrol_engine import PatrolEngine
+
+        default = inspect.signature(PatrolEngine.__init__).parameters["target_fps"].default
+        self.assertGreaterEqual(default, 30.0)

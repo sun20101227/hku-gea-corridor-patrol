@@ -34,6 +34,9 @@ except ImportError:  # pragma: no cover - optional dependency fallback
 
 logger = logging.getLogger(__name__)
 
+# V4L2 driver buffers for USBCameraStream (see _configure_capture for why not 1).
+V4L2_BUFFER_COUNT = 2
+
 VALID_SCENARIOS: tuple[str, ...] = (
     # Guide 6 V3 primary scenarios (Flammable Corridor Patrol)
     "clear",
@@ -206,10 +209,24 @@ class USBCameraStream(BaseCamera):
         self._latest_frame: np.ndarray | None = None
         self._latest_ts: float = 0.0
         self._fps_timestamps: deque[float] = deque(maxlen=30)
+        # Increments once per new sensor frame so consumers can skip duplicates.
+        self._frame_seq: int = 0
+        self._native_size: tuple[int, int] | None = None
+        self._negotiated_fps: float = 0.0
 
     @property
     def is_simulated(self) -> bool:
         return False
+
+    @property
+    def frame_seq(self) -> int:
+        with self._frame_lock:
+            return self._frame_seq
+
+    @property
+    def native_size(self) -> tuple[int, int] | None:
+        """Resolution the camera actually delivers before crop/resize."""
+        return self._native_size
 
     @property
     def is_connected(self) -> bool:
@@ -254,12 +271,16 @@ class USBCameraStream(BaseCamera):
                 cap.set(cv2.CAP_PROP_FOURCC, float(fourcc))
             except Exception as exc:
                 logger.debug("MJPG FourCC negotiation skipped: %s", exc)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        # 2 V4L2 buffers, not 1: with a single buffer the sensor has nowhere to write
+        # while we hold the previous frame, so every other frame is dropped
+        # (measured on Pi 5 + SIGMA-W420: 1 buffer = 15-20 FPS, 2 buffers = 30 FPS).
+        # The capture thread drains continuously, so latency stays <= 1 frame.
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, V4L2_BUFFER_COUNT)
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(self._width))
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self._height))
         cap.set(cv2.CAP_PROP_FPS, float(self._target_fps))
         # Re-assert buffer size after resolution/FourCC negotiation (required by V4L2)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, V4L2_BUFFER_COUNT)
 
     def _candidate_indices(self) -> list[int]:
         """Return ordered device indices: active/requested, Linux by-id, then 0..15."""
@@ -364,6 +385,16 @@ class USBCameraStream(BaseCamera):
                     self._active_index = cam_idx
                     self._backend_name = label
                     self._pixel_format = self._decode_fourcc(cap)
+                    try:
+                        self._negotiated_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+                    except Exception:
+                        self._negotiated_fps = 0.0
+                    logger.info(
+                        "USBCameraStream negotiated native %s @ %.1f FPS (requested %dx%d @ %d), output %dx%d.",
+                        "x".join(str(v) for v in (self._native_size or (0, 0))),
+                        self._negotiated_fps, self._width, self._height, self._target_fps,
+                        self._width, self._height,
+                    )
                     if cam_idx != self._index:
                         logger.info(
                             "USBCameraStream primary index %d unavailable; locked onto "
@@ -390,9 +421,24 @@ class USBCameraStream(BaseCamera):
             frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
 
         h, w = frame.shape[:2]
+        self._native_size = (w, h)
         if (w != self._width or h != self._height) and cv2 is not None:
-            interp = cv2.INTER_AREA if (w > self._width or h > self._height) else cv2.INTER_LINEAR
-            frame = cv2.resize(frame, (self._width, self._height), interpolation=interp)
+            # Centre-crop to the target aspect ratio first, so objects are never
+            # stretched (e.g. SIGMA-W420 has no 640x480 mode and delivers 800x480;
+            # resizing that straight to 640x480 squashed everything by 20%).
+            target_ar = self._width / float(self._height)
+            if w / float(h) > target_ar + 1e-3:
+                crop_w = int(round(h * target_ar))
+                x0 = (w - crop_w) // 2
+                frame = frame[:, x0 : x0 + crop_w]
+            elif w / float(h) < target_ar - 1e-3:
+                crop_h = int(round(w / target_ar))
+                y0 = (h - crop_h) // 2
+                frame = frame[y0 : y0 + crop_h, :]
+            ch, cw = frame.shape[:2]
+            if cw != self._width or ch != self._height:
+                interp = cv2.INTER_AREA if (cw > self._width or ch > self._height) else cv2.INTER_LINEAR
+                frame = cv2.resize(frame, (self._width, self._height), interpolation=interp)
 
         if frame.dtype != np.uint8:
             frame = np.clip(frame, 0, 255).astype(np.uint8)
@@ -422,6 +468,7 @@ class USBCameraStream(BaseCamera):
             now = time.monotonic()
             with self._frame_lock:
                 self._latest_frame = initial_frame
+                self._frame_seq += 1
                 self._latest_ts = now
                 self._fps_timestamps.clear()
                 self._fps_timestamps.append(now)
@@ -463,6 +510,7 @@ class USBCameraStream(BaseCamera):
                     now = time.monotonic()
                     with self._frame_lock:
                         self._latest_frame = initial_frame
+                        self._frame_seq += 1
                         self._latest_ts = now
                         self._fps_timestamps.clear()
                         self._fps_timestamps.append(now)
@@ -489,6 +537,7 @@ class USBCameraStream(BaseCamera):
                         now = time.monotonic()
                         with self._frame_lock:
                             self._latest_frame = frame
+                            self._frame_seq += 1
                             self._latest_ts = now
                             self._fps_timestamps.append(now)
                         consecutive_failures = 0
@@ -2688,6 +2737,7 @@ def create_camera(
     width: int = 640,
     height: int = 480,
     force_sim: bool = False,
+    fps: int = 30,
 ) -> BaseCamera:
     """Create and start a live USB camera stream, falling back seamlessly to simulation.
 
@@ -2702,7 +2752,7 @@ def create_camera(
         started ``SyntheticCorridorCamera``.
     """
     if not force_sim and cv2 is not None:
-        usb_cam = USBCameraStream(index=index, width=width, height=height)
+        usb_cam = USBCameraStream(index=index, width=width, height=height, target_fps=fps)
         if usb_cam.start():
             logger.info("Camera initialized in REAL USB hardware mode (index=%d).", index)
             return usb_cam

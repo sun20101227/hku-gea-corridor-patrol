@@ -105,6 +105,24 @@ def unmapped_model_classes(names: object) -> list[str]:
     return [v for v in values if classify_label(v)[0] == "unknown"]
 
 
+def missing_patrol_classes(names: object) -> list[str]:
+    """Patrol categories (``flammable`` / ``non_flammable``) the main model cannot output.
+
+    A model that loads fine but only knows e.g. ``head`` / ``helmet`` (the workshop
+    helmet model) would never detect clutter, so it must not count as "the model".
+    """
+    if isinstance(names, dict):
+        values = [str(v) for v in names.values()]
+    elif isinstance(names, (list, tuple)):
+        values = [str(v) for v in names]
+    else:
+        return [FLAMMABLE, NON_FLAMMABLE]
+    if len(values) == 2 and {v.strip() for v in values} == {"0", "1"}:
+        return []
+    cats = {classify_label(v)[0] for v in values}
+    return [c for c in (FLAMMABLE, NON_FLAMMABLE) if c not in cats]
+
+
 # ---------------------------------------------------------------------------
 # Dataset remapping: source dataset class name -> 0 / 1 / None (drop)
 # Keep consistent with docs/DATASET_GUIDE.md and Slide 8 class examples.
