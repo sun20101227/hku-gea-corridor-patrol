@@ -40,6 +40,14 @@ export const ViewportTelemetryRail = memo(function ViewportTelemetryRail({
   const alignOk = data.quality.alignment_ok && data.quality.alignment_score >= 0.65;
   const alignPct = Math.round(data.quality.alignment_score * 100);
   const patrolRound = Math.max(1, data.patrol_round ?? 1);
+  const live = data.live_detection;
+  const liveDets = live?.detections ?? [];
+  const liveCounts = {
+    total: liveDets.filter((d) => d.category !== 'person').length,
+    flammable: liveDets.filter((d) => d.category === 'flammable').length,
+    non_flammable: liveDets.filter((d) => d.category === 'non_flammable').length,
+    unknown: liveDets.filter((d) => d.category === 'unknown').length,
+  };
 
   const modeDotColor =
     data.mode === 'track'
@@ -97,9 +105,40 @@ export const ViewportTelemetryRail = memo(function ViewportTelemetryRail({
           <span>{formatModeLabel(data.mode, data.patrol_running, locale)}</span>
         </span>
         <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
-        <span className="telemetry-num">
+        <span className="telemetry-num" title={t('摄像头采集帧率 · 巡检分析耗时', 'Camera capture FPS · inspection latency')}>
           {formatFps(data.fps)} · {formatLatencyMs(data.latency_ms)}
         </span>
+        {live?.enabled && (
+          <>
+            <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
+            <span
+              className="telemetry-num inline-flex items-center gap-1.5"
+              title={t(
+                '实时全画面检测（仅显示，不计分；计分要先认出点位）',
+                'Live full-frame detection (display only; scoring needs a matched spot)'
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: live.fps > 0 ? 'var(--sem-clear-solid)' : 'var(--sem-review-solid)' }}
+              />
+              <span className="text-[var(--text-muted)]">{t('检测', 'Detect')}</span>
+              <span className="font-semibold text-[var(--text-primary)]">
+                {live.fps.toFixed(1)} FPS · {Math.round(live.infer_ms)} ms
+              </span>
+              {liveCounts.total > 0 && (
+                <span className="text-[var(--text-secondary)]">
+                  ·{' '}
+                  {t(
+                    `易燃 ${liveCounts.flammable} / 不易燃 ${liveCounts.non_flammable} / 认不出 ${liveCounts.unknown}`,
+                    `Flam ${liveCounts.flammable} / Non ${liveCounts.non_flammable} / Unk ${liveCounts.unknown}`
+                  )}
+                </span>
+              )}
+            </span>
+          </>
+        )}
       </div>
     </div>
   );

@@ -5,6 +5,7 @@ import type {
   GimbalTelemetry,
   IncidentRecord,
   OverlayMode,
+  PhotoAnalysisResult,
   PidConfig,
   RecognitionMode,
   ReviewAction,
@@ -185,6 +186,43 @@ export function fetchAuthMe(): Promise<AuthInfo> {
     method: 'GET',
     timeoutMs: STATUS_PROBE_TIMEOUT_MS,
   });
+}
+
+const PHOTO_ANALYSIS_TIMEOUT_MS = 60000;
+
+/** Upload one corridor photo for stand-alone analysis (no login, no state change). */
+export async function analyzeImage(
+  file: File,
+  locationCoeff: number,
+  conf?: number
+): Promise<PhotoAnalysisResult> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), PHOTO_ANALYSIS_TIMEOUT_MS);
+  const form = new FormData();
+  form.append('file', file, file.name);
+  form.append('location_coeff', String(locationCoeff));
+  if (conf !== undefined) form.append('conf', String(conf));
+  try {
+    const res = await fetch('/api/analyze/image', {
+      method: 'POST',
+      body: form,
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = (await res.json()) as Record<string, unknown>;
+    } catch {
+      // non-JSON error body
+    }
+    if (!res.ok) {
+      const detail = typeof payload.detail === 'string' ? payload.detail : `HTTP ${res.status}`;
+      throw new ApiError(detail, res.status);
+    }
+    return payload as unknown as PhotoAnalysisResult;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 export async function postLogin(

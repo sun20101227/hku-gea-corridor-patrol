@@ -225,9 +225,66 @@ export interface DetectorStatus {
   fallback_reason?: string | null;
 }
 
+/**
+ * Live full-frame detection overlay (display only). The backend runs the patrol
+ * model back-to-back on the newest frame and already draws these boxes into the
+ * HUD MJPEG stream; scoring still needs a matched spot.
+ */
+export interface LiveDetectionStatus {
+  enabled: boolean;
+  fps: number;
+  infer_ms: number;
+  detections: DetectionBox[];
+}
+
+/** POST /api/analyze/image — stand-alone photo analysis (independent of live patrol). */
+export type PhotoCategory = 'flammable' | 'non_flammable' | 'unknown';
+
+export interface PhotoAnalysisItem {
+  label: string;
+  category: PhotoCategory;
+  confidence: number;
+  bbox: [number, number, number, number]; // normalized 0..1
+  occupancy_pct: number;
+  flammable_coeff: number;
+  location_coeff: number;
+  round_coeff: number;
+  hazard_score: number;
+  high_score: boolean;
+  obstruction: boolean;
+  needs_human: boolean;
+}
+
+export interface PhotoAnalysisResult {
+  ok: true;
+  filename: string | null;
+  width: number;
+  height: number;
+  location_coeff: number;
+  infer_ms: number;
+  is_simulated: boolean;
+  people_excluded: number;
+  formula: string;
+  annotated_jpeg_base64: string | null;
+  summary: {
+    item_count: number;
+    counts: Record<PhotoCategory, number>;
+    max_hazard_score: number;
+    total_hazard_score: number;
+    occupied_pct: number;
+    high_score: boolean;
+    obstruction: boolean;
+    needs_human: boolean;
+    obstruction_threshold_pct: number;
+    level: 'high' | 'medium' | 'low' | 'clear';
+  };
+  items: PhotoAnalysisItem[];
+}
+
 export interface SentinelState {
   connection: ConnectionMode;
   detector?: DetectorStatus;
+  live_detection?: LiveDetectionStatus;
   mode: SystemMode;
   patrol_running: boolean;
   active_spot_id: string;

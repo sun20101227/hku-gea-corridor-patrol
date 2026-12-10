@@ -324,7 +324,6 @@ export function App() {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const prevSoundAlertRef = useRef<boolean>(false);
   const prevAlertRoundRef = useRef<number>(0);
-  const isEditingZoneRef = useRef<boolean>(false);
 
   // Latest-state ref keeps callbacks & global keydown handler completely stable across 5-20Hz ticks
   const latestRef = useRef({
@@ -593,10 +592,6 @@ export function App() {
     setCalibrationOpen(false);
   }, []);
 
-  const handleEditingZoneChange = useCallback((editing: boolean) => {
-    isEditingZoneRef.current = editing;
-  }, []);
-
   const handleCaptureReference = useCallback(async (): Promise<ActionResult> => {
     const snap = latestRef.current;
     if (snap.isWriteLocked) {
@@ -715,25 +710,6 @@ export function App() {
           en: `Repeat-dumping threshold set to ${patch.repeat_threshold}×`,
         });
       }
-      return res;
-    },
-    [actions, pushToast, reportActionFailure]
-  );
-
-  const handleUpdateZone = useCallback(
-    async (spotId: string, zone: [number, number, number, number]): Promise<ActionResult> => {
-      const res = await actions.updateZone(spotId, zone);
-      if (!res.ok) {
-        reportActionFailure(res);
-        return res;
-      }
-
-      pushToast({
-        kind: 'zone',
-        tone: 'success',
-        zh: `安全区边界已保存 · ${spotId}`,
-        en: `Safety zone saved · ${spotId}`,
-      });
       return res;
     },
     [actions, pushToast, reportActionFailure]
@@ -951,7 +927,7 @@ export function App() {
 
       const snap = latestRef.current;
       const modalActive =
-        isAnyModalOpen() || snap.calibrationOpen || snap.authModalOpen || isEditingZoneRef.current;
+        isAnyModalOpen() || snap.calibrationOpen || snap.authModalOpen;
 
       if (event.key === 'Escape') {
         // Let active modals or ROI editor handle Escape without bleeding into Stage Mode
@@ -1096,11 +1072,8 @@ export function App() {
               projectorMode={projectorMode}
               onCaptureRef={handleCaptureReference}
               onSelectScenario={handleSelectScenario}
-              onUpdateZone={handleUpdateZone}
               onGotoPreset={handleGotoPreset}
-              onTogglePatrol={handleTogglePatrol}
               onAdvanceRound={handleAdvanceRound}
-              onEditingZoneChange={handleEditingZoneChange}
             />
           </section>
 

@@ -238,7 +238,7 @@ export const CleanupItemCard = memo(function CleanupItemCard({
           <div
             className="relative h-1.5 min-w-[54px] flex-1 overflow-hidden rounded-full bg-[var(--surface-sunken)]"
             title={t(
-              `占通道面积 ${formatOccupancyPct(occPct)}（通道堵塞判定线 ≥${markPct}%）`,
+              `占画面面积 ${formatOccupancyPct(occPct)}（通道堵塞判定线 ≥${markPct}%）`,
               `Corridor occupancy ${formatOccupancyPct(occPct)} (obstruction mark ≥${markPct}%)`
             )}
           >
@@ -292,7 +292,7 @@ export const CleanupItemCard = memo(function CleanupItemCard({
           <div className="mt-2 flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-2">
             <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
               <span className="text-[var(--text-muted)]">
-                {t('易燃 × 占通道% × 位置 × 轮数 ÷ 10', 'Flammable × Occ% × Loc × Round ÷ 10')}
+                {t('易燃 × 占画面% × 位置 × 轮数 ÷ 10', 'Flammable × Occ% × Loc × Round ÷ 10')}
               </span>
               <span className="font-mono font-semibold text-[var(--text-primary)]">
                 {item.flammable_coeff.toFixed(1)} × {formatOccupancyPct(occPct)} ×{' '}

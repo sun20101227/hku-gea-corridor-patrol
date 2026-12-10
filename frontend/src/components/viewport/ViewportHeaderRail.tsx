@@ -9,7 +9,6 @@ import {
   ShieldQuestion,
 } from 'lucide-react';
 import { formatHazardScore, formatOccupancyPct, useLocale } from '../../i18n';
-import type { ZoneTuple } from '../../lib';
 import type { CleanupItem, PresetSpot, SentinelState } from '../../types/sentinel';
 import { AnimatedNumber } from '../ui';
 import {
@@ -27,9 +26,6 @@ export interface ViewportHeaderRailProps {
   statusUI: StatusPresentation;
   spotMatchChip: SpotMatchChip;
   projectorMode: boolean;
-  isEditingZone: boolean;
-  draftZone: ZoneTuple | null;
-  zoneAreaPct: number;
   streamOffline: boolean;
   onRetryStream: () => void;
   onGotoPreset?: (id: string) => void;
@@ -72,9 +68,6 @@ export const ViewportHeaderRail = memo(function ViewportHeaderRail({
   statusUI,
   spotMatchChip,
   projectorMode,
-  isEditingZone,
-  draftZone,
-  zoneAreaPct,
   streamOffline,
   onRetryStream,
   onGotoPreset,
@@ -163,28 +156,8 @@ export const ViewportHeaderRail = memo(function ViewportHeaderRail({
 
       {/* Right Cluster: ROI Readout / Stage Jumper / Spot Match / Animated Score / Next-Stop / Stream Health */}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {/* Live ROI Area Readout while editing Safety Zone */}
-        {isEditingZone && draftZone && (
-          <div
-            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium"
-            style={{
-              backgroundColor: 'var(--sem-brand-tint)',
-              color: 'var(--sem-brand-text)',
-              borderColor: 'var(--sem-brand-border)',
-            }}
-          >
-            <span>{t('安全区面积', 'Zone Area')}</span>
-            <span className="telemetry-num font-semibold">{formatOccupancyPct(zoneAreaPct)}</span>
-            <span className="hidden text-[var(--text-muted)] md:inline">·</span>
-            <span className="telemetry-num hidden text-[var(--text-secondary)] md:inline">
-              {Math.round(draftZone[0] * 100)}%,{Math.round(draftZone[1] * 100)}% →{' '}
-              {Math.round(draftZone[2] * 100)}%,{Math.round(draftZone[3] * 100)}%
-            </span>
-          </div>
-        )}
-
         {/* Compact A / B / C Spot Jumper ONLY in Stage Mode (no duplicate strip in standard mode) */}
-        {projectorMode && !isEditingZone && data.presets.length > 0 && onGotoPreset && (
+        {projectorMode && data.presets.length > 0 && onGotoPreset && (
           <div
             role="group"
             aria-label={t('演讲模式点位切换', 'Stage mode spot switcher')}
@@ -227,7 +200,7 @@ export const ViewportHeaderRail = memo(function ViewportHeaderRail({
         )}
 
         {/* Active Spot + Match Method Chip */}
-        {!isEditingZone && (
+        {(
           <div className="inline-flex items-center gap-1.5">
             <span className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
               <span className="font-mono">{isUnknownSpot ? '?' : data.active_spot_id}</span>
@@ -249,7 +222,7 @@ export const ViewportHeaderRail = memo(function ViewportHeaderRail({
         )}
 
         {/* Animated Hazard Score / Occupancy Badge */}
-        {!isEditingZone && (
+        {(
           <div
             className="inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5"
             style={{
@@ -268,7 +241,7 @@ export const ViewportHeaderRail = memo(function ViewportHeaderRail({
             }}
           >
             <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-              {showScore ? t('隐患分', 'Score') : t('占通道', 'Occ')}
+              {showScore ? t('隐患分', 'Score') : t('占画面', 'Occ')}
             </span>
             <AnimatedNumber
               value={numericValue}
@@ -287,7 +260,7 @@ export const ViewportHeaderRail = memo(function ViewportHeaderRail({
         )}
 
         {/* Clickable Next-Stop Guidance Pill */}
-        {!isEditingZone && nextSpot && (
+        {nextSpot && (
           <button
             type="button"
             onClick={() => onGotoPreset?.(nextSpot.id)}

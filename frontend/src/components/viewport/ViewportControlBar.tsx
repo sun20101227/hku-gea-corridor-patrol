@@ -3,15 +3,12 @@ import {
   AlertCircle,
   Camera,
   Check,
-  Crop,
   Eye,
   FastForward,
   Flame,
   Loader2,
   Lock,
-  RotateCcw,
   Scan,
-  X,
 } from 'lucide-react';
 import { useLocale } from '../../i18n';
 import type { OverlayMode } from '../../types/sentinel';
@@ -26,15 +23,6 @@ export interface ViewportControlBarProps {
   canAdvanceRound: boolean;
   advancingRound: boolean;
   onAdvanceRoundClick: () => void;
-  // Zone editor
-  isEditingZone: boolean;
-  savingZone: boolean;
-  zoneSavedFeedback: boolean;
-  zoneError: string | null;
-  onStartEditZone: () => void;
-  onResetZone: () => void;
-  onCancelEditZone: () => void;
-  onSaveZone: () => void;
   // Capture baseline
   capturingRef: boolean;
   capturedFeedback: boolean;
@@ -50,14 +38,6 @@ export const ViewportControlBar = memo(function ViewportControlBar({
   canAdvanceRound,
   advancingRound,
   onAdvanceRoundClick,
-  isEditingZone,
-  savingZone,
-  zoneSavedFeedback,
-  zoneError,
-  onStartEditZone,
-  onResetZone,
-  onCancelEditZone,
-  onSaveZone,
   capturingRef,
   capturedFeedback,
   captureError,
@@ -86,7 +66,7 @@ export const ViewportControlBar = memo(function ViewportControlBar({
     [t]
   );
 
-  const activeError = isEditingZone ? zoneError : captureError;
+  const activeError = captureError;
 
   return (
     <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 sm:px-4">
@@ -101,53 +81,9 @@ export const ViewportControlBar = memo(function ViewportControlBar({
           ariaLabel={t('视觉叠加模式', 'Vision overlay mode')}
         />
 
-        {/* Right: ROI Edit Controls OR Primary Action Cluster (>= 36px hit targets) */}
-        {isEditingZone ? (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onResetZone}
-              disabled={savingZone}
-              className="motion-press inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-3 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)] disabled:opacity-50"
-            >
-              <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
-              <span>{t('重置', 'Reset')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onCancelEditZone}
-              disabled={savingZone}
-              className="motion-press inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-3 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-control-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)] disabled:opacity-50"
-            >
-              <X className="h-3.5 w-3.5" strokeWidth={2.2} />
-              <span>{t('取消', 'Cancel')}</span>
-              <kbd className="rounded bg-[var(--surface-sunken)] px-1 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                Esc
-              </kbd>
-            </button>
-
-            <button
-              type="button"
-              disabled={savingZone}
-              onClick={onSaveZone}
-              className="motion-press inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-[12.5px] font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)] disabled:opacity-65"
-              style={{ backgroundColor: 'var(--sem-brand-solid)' }}
-            >
-              {savingZone ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Check className="h-3.5 w-3.5" strokeWidth={2.4} />
-              )}
-              <span>{savingZone ? t('保存中…', 'Saving…') : t('保存区域', 'Save Zone')}</span>
-              {!savingZone && (
-                <kbd className="hidden rounded bg-white/20 px-1 py-0.5 font-mono text-[10px] text-white sm:inline">
-                  ↵
-                </kbd>
-              )}
-            </button>
-          </div>
-        ) : (
+        {/* Right: Primary Action Cluster (>= 36px hit targets). The whole frame is
+            inspected, so there is no safety-zone editor any more. */}
+        {(
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             {/* AA-Compliant +1 Patrol Round Action */}
             {canAdvanceRound && (
@@ -179,42 +115,6 @@ export const ViewportControlBar = memo(function ViewportControlBar({
                 </span>
               </button>
             )}
-
-            {/* Interactive Safety Zone Editor Toggle */}
-            <button
-              type="button"
-              onClick={onStartEditZone}
-              className="motion-press inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[12px] font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)]"
-              style={
-                zoneSavedFeedback
-                  ? {
-                      backgroundColor: 'var(--sem-clear-tint)',
-                      color: 'var(--sem-clear-text)',
-                      borderColor: 'var(--sem-clear-border)',
-                    }
-                  : {
-                      backgroundColor: 'var(--surface-control)',
-                      color: 'var(--text-primary)',
-                      borderColor: 'var(--border-subtle)',
-                    }
-              }
-            >
-              {zoneSavedFeedback ? (
-                <>
-                  <Check className="h-3.5 w-3.5" strokeWidth={2.4} />
-                  <span>{t('区域已保存', 'Zone Saved')}</span>
-                </>
-              ) : (
-                <>
-                  {isWriteLocked ? (
-                    <Lock className="h-3 w-3 text-[var(--text-muted)]" />
-                  ) : (
-                    <Crop className="h-3.5 w-3.5" strokeWidth={2} />
-                  )}
-                  <span>{t('编辑区域', 'Edit Zone')}</span>
-                </>
-              )}
-            </button>
 
             {/* Primary Capture Baseline (R) CTA */}
             <button

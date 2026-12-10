@@ -11,7 +11,6 @@ import {
 import { RefreshCw, VideoOff } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { localizeBackendError, useLocale } from '../i18n';
-import { DEFAULT_ZONE, type ZoneTuple } from '../lib';
 import { useReducedMotion } from '../motion';
 import type {
   ActionResult,
@@ -19,7 +18,6 @@ import type {
   SentinelState,
   SimScenario,
 } from '../types/sentinel';
-import { RoiEditorOverlay } from './viewport/RoiEditorOverlay';
 import { ScenarioDock } from './viewport/ScenarioDock';
 import {
   formatSpotMatchChip,
@@ -27,7 +25,6 @@ import {
   getToneTokens,
   resolveStatusPresentation,
 } from './viewport/statusPresentation';
-import { useZoneEditor } from './viewport/useZoneEditor';
 import { ViewportControlBar } from './viewport/ViewportControlBar';
 import { ViewportHeaderRail } from './viewport/ViewportHeaderRail';
 import { ViewportTelemetryRail } from './viewport/ViewportTelemetryRail';
@@ -42,32 +39,15 @@ export interface VisionViewportProps {
   projectorMode: boolean;
   onCaptureRef: () => Promise<ActionResult | void> | ActionResult | void;
   onSelectScenario: (s: SimScenario) => Promise<ActionResult | void> | ActionResult | void;
-  onUpdateZone?: (
-    spotId: string,
-    zone: [number, number, number, number]
-  ) => Promise<ActionResult | void> | ActionResult | void;
   onGotoPreset?: (id: string) => Promise<ActionResult | void> | ActionResult | void;
   onTogglePatrol?: (running: boolean) => Promise<ActionResult | void> | ActionResult | void;
   onAdvanceRound?: () => Promise<ActionResult | void> | ActionResult | void;
-  onEditingZoneChange?: (editing: boolean) => void;
 }
 
-function buildEffectiveStreamUrl(
-  baseUrl: string | null,
-  forceRawOverlay: boolean,
-  retryNonce: number
-): string | null {
+function buildEffectiveStreamUrl(baseUrl: string | null, retryNonce: number): string | null {
   if (!baseUrl) return null;
 
   let next = baseUrl;
-  if (forceRawOverlay) {
-    if (/[?&]overlay=[^&]*/.test(next)) {
-      next = next.replace(/([?&]overlay=)[^&]*/, '$1raw');
-    } else {
-      next = `${next}${next.includes('?') ? '&' : '?'}overlay=raw`;
-    }
-  }
-
   if (retryNonce > 0) {
     next = `${next}${next.includes('?') ? '&' : '?'}_r=${retryNonce}`;
   }
@@ -82,11 +62,8 @@ export const VisionViewport = memo(function VisionViewport({
   projectorMode,
   onCaptureRef,
   onSelectScenario,
-  onUpdateZone,
   onGotoPreset,
-  onTogglePatrol,
   onAdvanceRound,
-  onEditingZoneChange,
 }: VisionViewportProps) {
   const { locale, t } = useLocale();
   const { isWriteLocked, openSignIn } = useAuth();
@@ -118,21 +95,7 @@ export const VisionViewport = memo(function VisionViewport({
   }, [data.next_spot_id, data.presets]);
 
   const activeTopItem = useMemo(() => getActiveTopItem(data), [data]);
-  const activeSpotZone: ZoneTuple = activeSpot?.zone ?? DEFAULT_ZONE;
   const patrolRound = Math.max(1, data.patrol_round ?? 1);
-
-  const zoneEditor = useZoneEditor({
-    apertureRef,
-    activeSpotId: data.active_spot_id,
-    savedZone: activeSpotZone,
-    patrolRunning: data.patrol_running,
-    isWriteLocked,
-    locale,
-    openSignIn,
-    onTogglePatrol,
-    onUpdateZone,
-    onEditingZoneChange,
-  });
 
   const statusUI = useMemo(
     () => resolveStatusPresentation(data, activeTopItem, locale),
@@ -146,16 +109,15 @@ export const VisionViewport = memo(function VisionViewport({
 
   const toneTokens = getToneTokens(statusUI.tone);
 
-  // Auto-switch MJPEG to `overlay=raw` while ROI editor is open (eliminates double ROI boxes)
   const effectiveStreamSrc = useMemo(
-    () => buildEffectiveStreamUrl(streamUrl, zoneEditor.isEditing, streamRetryNonce),
-    [streamUrl, zoneEditor.isEditing, streamRetryNonce]
+    () => buildEffectiveStreamUrl(streamUrl, streamRetryNonce),
+    [streamUrl, streamRetryNonce]
   );
 
   // Reset MJPEG error cleanly whenever URL or overlay changes
   useEffect(() => {
     setStreamError(false);
-  }, [streamUrl, overlay, zoneEditor.isEditing, streamRetryNonce]);
+  }, [streamUrl, overlay, streamRetryNonce]);
 
   // Preserve 2.5s MJPEG auto-reconnect until live frames resume
   useEffect(() => {
@@ -310,9 +272,6 @@ export const VisionViewport = memo(function VisionViewport({
         statusUI={statusUI}
         spotMatchChip={spotMatchChip}
         projectorMode={projectorMode}
-        isEditingZone={zoneEditor.isEditing}
-        draftZone={zoneEditor.draftZone}
-        zoneAreaPct={zoneEditor.areaPct}
         streamOffline={Boolean(effectiveStreamSrc && streamError)}
         onRetryStream={handleRetryStream}
         onGotoPreset={onGotoPreset ? handleGotoPreset : undefined}
@@ -375,8 +334,6 @@ export const VisionViewport = memo(function VisionViewport({
                 data={data}
                 overlay={overlay}
                 captureFlash={captureFlash}
-                zoneOverride={zoneEditor.isEditing ? zoneEditor.draftZone : null}
-                editingZone={zoneEditor.isEditing}
               />
             </Suspense>
           )}
@@ -391,18 +348,6 @@ export const VisionViewport = memo(function VisionViewport({
             }`}
           />
 
-          {/* Precision Optical ROI Editor aligned 1:1 to exact 4:3 aperture */}
-          {zoneEditor.isEditing && zoneEditor.draftZone && (
-            <RoiEditorOverlay
-              draftZone={zoneEditor.draftZone}
-              savedZone={activeSpotZone}
-              isDragging={zoneEditor.isDragging}
-              onPointerDown={zoneEditor.handlePointerDown}
-              onPointerMove={zoneEditor.handlePointerMove}
-              onPointerUp={zoneEditor.handlePointerUp}
-              onKeyDown={zoneEditor.handleKeyDown}
-            />
-          )}
         </div>
       </div>
 
@@ -418,14 +363,6 @@ export const VisionViewport = memo(function VisionViewport({
         canAdvanceRound={Boolean(onAdvanceRound)}
         advancingRound={advancingRound}
         onAdvanceRoundClick={handleAdvanceRoundClick}
-        isEditingZone={zoneEditor.isEditing}
-        savingZone={zoneEditor.saving}
-        zoneSavedFeedback={zoneEditor.savedFeedback}
-        zoneError={zoneEditor.errorMessage}
-        onStartEditZone={zoneEditor.startEdit}
-        onResetZone={zoneEditor.resetDraft}
-        onCancelEditZone={zoneEditor.cancelEdit}
-        onSaveZone={() => void zoneEditor.saveZone()}
         capturingRef={capturingRef}
         capturedFeedback={capturedFeedback}
         captureError={captureError}

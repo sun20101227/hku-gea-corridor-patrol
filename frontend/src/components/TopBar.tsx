@@ -1,5 +1,5 @@
 import { memo, useMemo } from 'react';
-import { Moon, Presentation, Sun, Volume2, VolumeX } from 'lucide-react';
+import { ImageUp, Moon, Presentation, Sun, Volume2, VolumeX } from 'lucide-react';
 import { formatFps, formatLatencyMs, useLocale, type Locale } from '../i18n';
 import type { ConnectionMode, SentinelState } from '../types/sentinel';
 import { AdminAuthButton } from './AdminAuth';
@@ -311,6 +311,17 @@ export const TopBar = memo(function TopBar({
               </span>
             </button>
           )}
+
+          {/* Stand-alone photo analysis page (independent of live patrol) */}
+          <a
+            href="#/analyze"
+            title={t('上传照片分析隐患', 'Upload a photo for hazard analysis')}
+            aria-label={t('照片分析', 'Photo Analysis')}
+            className="motion-press inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--surface-control)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)] sm:w-auto sm:px-2.5"
+          >
+            <ImageUp className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+            <span className="hidden sm:inline">{t('照片分析', 'Photo')}</span>
+          </a>
 
           {/* Stage Presentation Mode Toggle */}
           <button

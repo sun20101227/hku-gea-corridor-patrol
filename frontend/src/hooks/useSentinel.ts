@@ -388,6 +388,11 @@ function reuseArray<T>(prev: T[] | undefined, next: T[] | undefined): T[] | unde
 
 function reuseUnchangedSlices(prev: SentinelState, next: SentinelState): SentinelState {
   const detector = reuseObject(prev.detector, next.detector);
+  // Small payload (a handful of boxes): a JSON comparison is cheap and exact.
+  const live_detection =
+    JSON.stringify(prev.live_detection ?? null) === JSON.stringify(next.live_detection ?? null)
+      ? prev.live_detection
+      : next.live_detection;
   const gimbal = reuseObject(prev.gimbal, next.gimbal);
   const quality = reuseObject(prev.quality, next.quality);
   const spot_match = reuseObject(prev.spot_match, next.spot_match);
@@ -424,6 +429,7 @@ function reuseUnchangedSlices(prev: SentinelState, next: SentinelState): Sentine
     prev.recognition_mode === next.recognition_mode &&
     prev.sound_alert_active === next.sound_alert_active &&
     detector === prev.detector &&
+    live_detection === prev.live_detection &&
     gimbal === prev.gimbal &&
     quality === prev.quality &&
     spot_match === prev.spot_match &&
@@ -442,6 +448,7 @@ function reuseUnchangedSlices(prev: SentinelState, next: SentinelState): Sentine
   return {
     ...next,
     detector,
+    live_detection,
     gimbal,
     quality,
     spot_match,

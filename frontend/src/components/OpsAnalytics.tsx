@@ -972,7 +972,7 @@ function OpsAnalyticsInner({
                           <th className="px-2 py-1.5 font-medium">{t('时间', 'Time')}</th>
                           <th className="px-2 py-1.5 font-medium">{t('点位', 'Spot')}</th>
                           <th className="px-2 py-1.5 font-medium">{t('类别', 'Class')}</th>
-                          <th className="px-2 py-1.5 text-right font-medium">{t('占通道', 'Occ')}</th>
+                          <th className="px-2 py-1.5 text-right font-medium">{t('占画面', 'Occ')}</th>
                           <th className="px-2 py-1.5 text-right font-medium">{t('轮数', 'Rd')}</th>
                           <th className="px-2 py-1.5 text-right font-medium">{t('隐患分', 'Score')}</th>
                         </tr>
@@ -1113,7 +1113,7 @@ function OpsAnalyticsInner({
 
               <div className="mt-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-2.5 py-2 text-center font-mono text-[11px] font-semibold text-[var(--text-primary)]">
                 {t(
-                  '隐患分 = 易燃系数 × 占通道% × 位置系数 × 放置轮数系数 ÷ 10',
+                  '隐患分 = 易燃系数 × 占画面% × 位置系数 × 放置轮数系数 ÷ 10',
                   'Score = Flammable × Occ% × Location × Round ÷ 10'
                 )}
               </div>
@@ -1253,7 +1253,7 @@ function OpsAnalyticsInner({
                     {t('双轨响铃触发条件：', 'Dual Alert Chime Rule: ')}
                   </strong>
                   {t(
-                    `① 连续 ≥ ${SOUND_ALERT_MIN_ROUNDS} 轮且隐患分 > ${SOUND_ALERT_MIN_SCORE.toFixed(1)} 分；② 逃生阻塞：任意类别在楼梯口 / 出口占通道 ≥ ${EXIT_OBSTRUCTION_THRESHOLD_PCT}%（其余点位 ≥ ${OTHER_OBSTRUCTION_THRESHOLD_PCT}%）且连续 ≥ ${SOUND_ALERT_MIN_ROUNDS} 轮。`,
+                    `① 连续 ≥ ${SOUND_ALERT_MIN_ROUNDS} 轮且隐患分 > ${SOUND_ALERT_MIN_SCORE.toFixed(1)} 分；② 逃生阻塞：任意类别在楼梯口 / 出口占画面 ≥ ${EXIT_OBSTRUCTION_THRESHOLD_PCT}%（其余点位 ≥ ${OTHER_OBSTRUCTION_THRESHOLD_PCT}%）且连续 ≥ ${SOUND_ALERT_MIN_ROUNDS} 轮。`,
                     `(1) ≥ ${SOUND_ALERT_MIN_ROUNDS} rounds & score > ${SOUND_ALERT_MIN_SCORE.toFixed(1)} pts; or (2) Exit Obstruction: any class occupying ≥ ${EXIT_OBSTRUCTION_THRESHOLD_PCT}% at stairwell/exit (≥ ${OTHER_OBSTRUCTION_THRESHOLD_PCT}% elsewhere) for ≥ ${SOUND_ALERT_MIN_ROUNDS} rounds.`
                   )}
                 </div>

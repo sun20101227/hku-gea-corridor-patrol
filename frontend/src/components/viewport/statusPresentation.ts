@@ -305,7 +305,7 @@ export function resolveStatusPresentation(
               : 'Unknown · Needs Human',
       subtitle:
         locale === 'zh'
-          ? `基准差分兜底（占通道 ${occText}）· 系数 1.0 · 需人看`
+          ? `基准差分兜底（占画面 ${occText}）· 系数 1.0 · 需人看`
           : `Baseline diff fallback (${occText} occ) · Coeff 1.0 · Needs Human`,
       tone: isExitObstruction ? 'danger' : 'warn',
       pulse: true,
@@ -337,7 +337,7 @@ export function resolveStatusPresentation(
                 : `1 Non-Flammable · ${scoreText} pts`,
           subtitle:
             locale === 'zh'
-              ? `第 ${topItem.rounds_present} 轮 · 占通道 ${occText} · 0.2 × ${locText} × ${roundText}`
+              ? `第 ${topItem.rounds_present} 轮 · 占画面 ${occText} · 0.2 × ${locText} × ${roundText}`
               : `Round ${topItem.rounds_present} · ${occText} occ · 0.2 × ${locText} × ${roundText}`,
           tone: isExitObstruction ? 'danger' : 'info',
           pulse: isExitObstruction,
@@ -352,7 +352,7 @@ export function resolveStatusPresentation(
             : `0 Flammable · ${scoreText} pts`,
         subtitle:
           locale === 'zh'
-            ? `第 ${topItem.rounds_present} 轮 · 占通道 ${occText} · 2.0 × ${locText} × ${roundText}`
+            ? `第 ${topItem.rounds_present} 轮 · 占画面 ${occText} · 2.0 × ${locText} × ${roundText}`
             : `Round ${topItem.rounds_present} · ${occText} occ · 2.0 × ${locText} × ${roundText}`,
         tone: 'danger',
         pulse: true,
@@ -361,7 +361,7 @@ export function resolveStatusPresentation(
     }
 
     return {
-      headline: locale === 'zh' ? '安全区有堆放物' : 'Obstruction Detected',
+      headline: locale === 'zh' ? '画面中有堆放物' : 'Obstruction Detected',
       subtitle:
         locale === 'zh'
           ? '已纳入全楼统一清理顺序表'
@@ -417,7 +417,7 @@ export function resolveStatusPresentation(
     headline: locale === 'zh' ? '通道畅通' : 'Clear',
     subtitle:
       locale === 'zh'
-        ? `安全区无堆积 · 第 ${patrolRound} 轮巡查`
+        ? `画面无堆积 · 第 ${patrolRound} 轮巡查`
         : `Safe zone unobstructed · Round ${patrolRound}`,
     tone: 'clear',
     pulse: false,
