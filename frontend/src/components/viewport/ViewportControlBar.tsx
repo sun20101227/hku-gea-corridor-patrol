@@ -1,4 +1,5 @@
-import { memo, useMemo } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Camera,
@@ -49,6 +50,16 @@ export const ViewportControlBar = memo(function ViewportControlBar({
   onToggleGimbalAim,
 }: ViewportControlBarProps) {
   const { t } = useLocale();
+  // Hover help for "Capture Ref": a fixed-position popover portalled to <body>
+  // so the video panel's overflow clipping cannot cut it off.
+  const [refHelpPos, setRefHelpPos] = useState<{ top: number; right: number } | null>(null);
+  const refHelpOpen = refHelpPos !== null;
+  const refHelpBadge = useRef<HTMLSpanElement | null>(null);
+  const showRefHelp = () => {
+    const r = refHelpBadge.current?.getBoundingClientRect();
+    if (r) setRefHelpPos({ top: r.bottom + 8, right: Math.max(8, window.innerWidth - r.right - 4) });
+  };
+  const hideRefHelp = () => setRefHelpPos(null);
 
   const overlayOptions = useMemo<ReadonlyArray<SegmentedOption<OverlayMode>>>(
     () => [
@@ -186,6 +197,7 @@ export const ViewportControlBar = memo(function ViewportControlBar({
             </button>
           )}
 
+          <span className="relative inline-flex">
           {/* Primary Liquid Glass CTA (`Capture Ref R`, keeps KitGlass mounted — 0 WebGL teardown) */}
           <button
             type="button"
@@ -247,6 +259,52 @@ export const ViewportControlBar = memo(function ViewportControlBar({
               )}
             </span>
           </button>
+          <span
+            tabIndex={0}
+            aria-label={t('基准图怎么用', 'How baselines work')}
+            aria-describedby={refHelpOpen ? 'ref-help-pop' : undefined}
+            ref={refHelpBadge}
+            onMouseEnter={showRefHelp}
+            onMouseLeave={hideRefHelp}
+            onFocus={showRefHelp}
+            onBlur={hideRefHelp}
+            className="absolute -right-1.5 -top-1.5 z-20 inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] text-[10px] font-bold leading-none text-[var(--text-muted)] shadow-sm hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+          >
+            ?
+          </span>
+          {refHelpPos &&
+            createPortal(
+  <div role="tooltip" id="ref-help-pop" style={{ position: 'fixed', top: refHelpPos.top, right: refHelpPos.right }}
+              className="squircle-xs z-[1000] flex w-[min(340px,80vw)] flex-col gap-1.5 border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2.5 text-left text-[11.5px] font-normal leading-relaxed text-[var(--text-secondary)] shadow-lg">
+              <span className="font-semibold text-[var(--text-primary)]">{t('基准图是什么', 'What a baseline is')}</span>
+              <span>
+                {t(
+                  '某个点位"清空时"的一张照片。之后每次巡到这里都和它比一比：多出来、但模型说不出是什么的东西，会标成"认不出，需人看"；它也帮系统认出镜头对着的是哪个点位。',
+                  'A photo of a spot while it is clear. Each later visit is compared with it: anything new the model cannot name is flagged "unknown, needs a human"; it also helps tell which spot the camera faces.'
+                )}
+              </span>
+              <span>
+                {t(
+                  '不采也能用：系统按云台位置认点位，易燃物 / 不易燃物照常识别和计分，只是少了"画面变化"这一层检查。',
+                  'Optional: without one, spots are recognised by gimbal position and items are still detected and scored; only the change check is missing.'
+                )}
+              </span>
+              <span className="mt-1 font-semibold text-[var(--text-primary)]">{t('怎么采', 'How to capture')}</span>
+              <ol className="flex flex-col gap-0.5">
+                <li>{t('1. 在下方点位卡片上点「巡检」，让云台转到这个点位并停稳。', '1. Press "Patrol" on the spot card below so the gimbal goes there and settles.')}</li>
+                <li>{t('2. 确认画面里没有杂物、灯是亮的、画面不糊。', '2. Make sure the view is clear of items, lit and sharp.')}</li>
+                <li>{t('3. 点「采基准图」（或按 R），一个点位采一次就行；场地布置变了再重采。', '3. Press "Capture Ref" (or R). Once per spot; recapture when the layout changes.')}</li>
+              </ol>
+              <span className="mt-1 text-[11px] text-[var(--text-muted)]">
+                {t(
+                  '这些情况会被拒绝：云台还在转、镜头不在点位上、画面太暗或太糊、这个点位还有没清理的隐患（先清掉再采）。需要管理员登录。',
+                  'Rejected when: the gimbal is moving, the camera is not at a spot, the view is too dark or blurry, or the spot still has open hazards (clear them first). Admin sign-in required.'
+                )}
+              </span>
+            </div>,
+              document.body
+            )}
+          </span>
         </div>
       </div>
 

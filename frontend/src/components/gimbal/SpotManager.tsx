@@ -4,6 +4,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useLocale } from '../../i18n';
 import type { ActionResult, PresetSpot } from '../../types/sentinel';
 import { Collapsible } from '../ui';
+import { OPEN_ADD_SPOT_EVENT } from '../LiveComposition';
 
 /** Matches backend/core/storage.py MIN_PRESETS / MAX_PRESETS / PRESET_IDS. */
 export const MIN_SPOTS = 1;
@@ -52,6 +53,7 @@ function SpotManagerImpl({ presets, gimbalYaw, gimbalPitch, onAddSpot, onDeleteS
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
   const count = presets.length;
   const canAdd = count < MAX_SPOTS;
@@ -82,6 +84,22 @@ function SpotManagerImpl({ presets, gimbalYaw, gimbalPitch, onAddSpot, onDeleteS
     const timer = window.setTimeout(() => setConfirmDeleteId(null), 6000);
     return () => window.clearTimeout(timer);
   }, [canDelete, confirmDeleteId, isWriteLocked, presets]);
+
+  // "Add this view as a spot" from the cleanup panel: open the add panel and bring it into view.
+  useEffect(() => {
+    const onRequest = () => {
+      if (isWriteLocked) {
+        openSignIn(t('请登录管理员账号以添加点位', 'Sign in as admin to add a spot'));
+        return;
+      }
+      if (!canAdd) return;
+      setConfirmDeleteId(null);
+      setPanel('add');
+      window.setTimeout(() => rootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60);
+    };
+    window.addEventListener(OPEN_ADD_SPOT_EVENT, onRequest);
+    return () => window.removeEventListener(OPEN_ADD_SPOT_EVENT, onRequest);
+  }, [canAdd, isWriteLocked, openSignIn, t]);
 
   if (!onAddSpot && !onDeleteSpot) return null;
 
@@ -124,7 +142,7 @@ function SpotManagerImpl({ presets, gimbalYaw, gimbalPitch, onAddSpot, onDeleteS
     'num-mono mt-px inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--action-primary-bg)] text-[10px] font-semibold text-[var(--action-primary-fg)]';
 
   return (
-    <div className="squircle-card flex flex-col border border-[var(--border-subtle)] bg-[var(--surface-card)]/65 px-3 py-2.5">
+    <div ref={rootRef} className="squircle-card flex flex-col border border-[var(--border-subtle)] bg-[var(--surface-card)]/65 px-3 py-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[12px] font-medium text-[var(--text-secondary)]">
           {t('巡查点位 ', 'Patrol spots ')}

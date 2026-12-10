@@ -43,6 +43,7 @@ import { useFlipList } from '../motion';
 import type {
   CleanupAction,
   CleanupItem,
+  DetectionBox,
   FlammableCategory,
   IncidentRecord,
   PatrolStateV3,
@@ -50,6 +51,7 @@ import type {
   SentinelState,
 } from '../types/sentinel';
 import { CleanupItemCard } from './IncidentCard';
+import { AddSpotGuide, LiveComposition } from './LiveComposition';
 import { DangerLevelBadge } from './DangerLevelBadge';
 import { WeeklyHotspotChart } from './WeeklyHotspotChart';
 import { formatSerialPortCompact } from './gimbal/gimbalMath';
@@ -878,6 +880,7 @@ function OpsAnalyticsInner({
                   totalCount={counts.all}
                   v3State={effectiveEmptyState}
                   qualityReason={data.quality?.reason}
+                  liveDetections={data.live_detection?.detections ?? data.detections ?? []}
                   onResetFilter={() => handleFilterChange('all')}
                 />
               </div>
@@ -1655,6 +1658,7 @@ interface QueueEmptyStateProps {
   totalCount: number;
   v3State: PatrolStateV3;
   qualityReason?: string | null;
+  liveDetections?: DetectionBox[];
   onResetFilter: () => void;
 }
 
@@ -1664,6 +1668,7 @@ function QueueEmptyState({
   totalCount,
   v3State,
   qualityReason,
+  liveDetections = [],
   onResetFilter,
 }: QueueEmptyStateProps) {
   const { locale, t } = useLocale();
@@ -1753,25 +1758,28 @@ function QueueEmptyState({
 
   if (v3State === 'UNKNOWN_SPOT') {
     return (
-      <div className="flex flex-col items-center justify-center py-6 text-center">
-        <div
-          className="flex h-10 w-10 items-center justify-center rounded-full"
-          style={{
-            backgroundColor: 'var(--sem-review-tint)',
-            color: 'var(--sem-review-text)',
-          }}
-        >
-          <HelpCircle className="h-5 w-5" strokeWidth={1.9} />
+      <div className="flex w-full flex-col items-stretch gap-3 py-2">
+        <div className="flex items-start gap-2.5 text-left">
+          <div
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+            style={{ backgroundColor: 'var(--sem-review-tint)', color: 'var(--sem-review-text)' }}
+          >
+            <HelpCircle className="h-4 w-4" strokeWidth={1.9} />
+          </div>
+          <div className="flex flex-col">
+            <h3 className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+              {t('这里还不是巡查点位', 'This view is not a patrol spot yet')}
+            </h3>
+            <p className="text-[12px] leading-relaxed text-[var(--text-secondary)]">
+              {t(
+                '下面照常显示画面里的易燃物和不易燃物，但不会计分、也不会进清理表，要先把这里添加为点位。',
+                'Items in view are still shown below, but they are not scored or listed for cleanup until this view is added as a spot.'
+              )}
+            </p>
+          </div>
         </div>
-        <h3 className="mt-2.5 text-[13.5px] font-semibold text-[var(--text-primary)]">
-          {t('不认识这个地方', 'Unknown Spot')}
-        </h3>
-        <p className="mt-1 max-w-[260px] text-[12px] leading-relaxed text-[var(--text-secondary)]">
-          {t(
-            '当前视角未匹配到已登记点位（A / B / C），暂不生成清理顺序记录。',
-            'Current camera view does not match registered spots (A / B / C); no cleanup item recorded.'
-          )}
-        </p>
+        <LiveComposition detections={liveDetections} />
+        <AddSpotGuide />
       </div>
     );
   }
@@ -1793,8 +1801,8 @@ function QueueEmptyState({
         </h3>
         <p className="mt-1 max-w-[260px] text-[12px] leading-relaxed text-[var(--text-secondary)]">
           {t(
-            '请在空通道状态下先按 R 键或点击“采集基准图”，系统方可开启差分与隐患评分。',
-            'Press R or click Capture Baseline on an empty corridor to enable diffing and hazard scoring.'
+            '这个点位还没有"清空时"的照片。物品照常识别计分；想多一层"画面变化"检查：等点位清空、云台停稳后，点画面上方的「采基准图」（或按 R），旁边的 ? 有详细说明。',
+            'This spot has no clear-state photo yet. Items are still detected and scored; for the extra change check, wait until the spot is clear and the gimbal has settled, then press "Capture Ref" (or R) above the video. The ? next to it explains more.'
           )}
         </p>
       </div>
