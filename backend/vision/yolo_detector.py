@@ -16,11 +16,15 @@ Implements Section 2.4 of the HKU GEA Corridor Sentinel architecture contract:
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import platform
 import random
 import threading
 import time
+import urllib.error
+import urllib.request
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Sequence
@@ -261,6 +265,81 @@ class _OrtYoloModel:
         return detections
 
 
+class _RemoteNpuModel:
+    """Offload the main model to an NPU co-processor (Orange Pi 5 Plus, RK3588).
+
+    Same interface as ``_OrtYoloModel``. Each frame is JPEG-encoded and POSTed to
+    ``tools/orangepi/npu_server.py``, which runs the RKNN conversion of the same
+    model and returns ``[x1, y1, x2, y2, class_id, score]`` rows (normalised).
+    Class names, input size and the fixed threshold come from the local ONNX
+    file, which also serves as the CPU fallback: on any error or timeout the
+    frame is run locally and the remote side is skipped for ``backoff`` seconds.
+    """
+
+    def __init__(self, url: str, local: "_OrtYoloModel", timeout: float = 3.0, backoff: float = 10.0) -> None:
+        self.url = url.rstrip("/")
+        self.local = local
+        self.names = local.names
+        self.imgsz = local.imgsz
+        self.fixed_conf = getattr(local, "fixed_conf", None)
+        self.timeout = float(timeout)
+        self.backoff = float(backoff)
+        self._skip_until = 0.0
+        self.last_backend = "none"
+        self.last_remote_ms: float | None = None
+        self.last_error: str | None = None
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "url": self.url,
+            "active": self.last_backend == "npu",
+            "last_backend": self.last_backend,
+            "remote_ms": self.last_remote_ms,
+            "last_error": self.last_error,
+        }
+
+    def detect(
+        self, frame_bgr: np.ndarray, conf: float, iou: float = 0.5, classes: list[int] | None = None
+    ) -> list[Detection]:
+        now = time.monotonic()
+        if now >= self._skip_until:
+            try:
+                return self._remote(frame_bgr, conf, iou, classes)
+            except Exception as exc:  # noqa: BLE001 - any failure falls back to the CPU
+                self._skip_until = now + self.backoff
+                if self.last_error != str(exc):
+                    logger.warning("NPU co-processor %s unavailable (%s); CPU fallback for %.0fs.",
+                                   self.url, exc, self.backoff)
+                self.last_error = str(exc)
+        self.last_backend = "cpu"
+        return self.local.detect(frame_bgr, conf, iou, classes)
+
+    def _remote(self, frame_bgr: np.ndarray, conf: float, iou: float, classes: list[int] | None) -> list[Detection]:
+        fixed = self.fixed_conf
+        if fixed is not None:
+            conf = fixed
+        ok, enc = cv2.imencode(".jpg", frame_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        if not ok:
+            raise RuntimeError("JPEG encode failed")
+        query = f"?conf={conf:.4f}&iou={iou:.3f}" + (f"&classes={','.join(map(str, classes))}" if classes else "")
+        req = urllib.request.Request(self.url + "/detect" + query, data=enc.tobytes(),
+                                     headers={"Content-Type": "image/jpeg"}, method="POST")
+        t0 = time.perf_counter()
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310 - operator-configured URL
+            payload = json.loads(resp.read().decode("utf-8"))
+        self.last_remote_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        h, w = frame_bgr.shape[:2]
+        out: list[Detection] = []
+        for x1, y1, x2, y2, cid, score in payload.get("dets", []):
+            category, label = _classify_label(self.names.get(int(cid), str(int(cid))))
+            out.append(Detection(label=label, confidence=round(float(score), 4),
+                                 bbox=normalize_bbox([float(x1), float(y1), float(x2), float(y2)], w, h),
+                                 category=category, in_zone=False))
+        self.last_backend = "npu"
+        self.last_error = None
+        return out
+
+
 def _ascii_safe(text: str) -> str:
     """Strip non-ASCII characters (e.g. bilingual CJK suffix) for cv2 Hershey fonts."""
     if not text:
@@ -334,11 +413,16 @@ class UltralyticsYoloDetector(BaseYoloDetector):
                         ebike_file, fixed, fixed, self.imgsz)
             self.imgsz = fixed
         # .onnx main model: run it through onnxruntime directly (2x faster on Pi 5).
-        self._ort_model: _OrtYoloModel | None = None
+        self._ort_model: _OrtYoloModel | _RemoteNpuModel | None = None
         if ebike_file is not None and ebike_file.suffix.lower() == ".onnx":
             try:
                 self._ort_model = _OrtYoloModel(ebike_file)
                 self.imgsz = self._ort_model.imgsz
+                npu_url = os.environ.get("SENTINEL_NPU_URL", "").strip()
+                if npu_url:
+                    self._ort_model = _RemoteNpuModel(
+                        npu_url, self._ort_model, timeout=float(os.environ.get("SENTINEL_NPU_TIMEOUT", "3")))
+                    logger.info("Main model offloaded to NPU co-processor %s (CPU fallback: %s).", npu_url, ebike_file)
             except Exception as exc:
                 logger.warning("onnxruntime fast path unavailable (%s); using Ultralytics.", exc)
         self._ebike_model: Any = (
@@ -436,6 +520,7 @@ class UltralyticsYoloDetector(BaseYoloDetector):
             "class_names": list(self.class_names),
             "imgsz": self.imgsz,
             "model_conf": getattr(self._ort_model, "fixed_conf", None),
+            "npu": self._ort_model.status() if isinstance(self._ort_model, _RemoteNpuModel) else None,
             "fallback_reason": None,
         }
 
