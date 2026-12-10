@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -361,6 +363,25 @@ class TestBenchmarkBaselineDiffTool(unittest.TestCase):
             rc = bench_main(["--ref", str(ref_path), "--clear-dir", str(clear_dir), "--out", str(md_out)])
             self.assertEqual(rc, 0)
             self.assertTrue(md_out.is_file())
+
+    def test_cli_mains_survive_cp1252_console_streams(self) -> None:
+        """bench_main / eval_main print Chinese paths; a cp1252 console must not raise UnicodeEncodeError."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "真实楼道_编码测试"
+            clear_dir = root / "空楼道"
+            clear_dir.mkdir(parents=True)
+            ref_path = root / "参考图.jpg"
+            self.assertTrue(_imwrite_unicode(ref_path, _make_scene(7)))
+            self.assertTrue(_imwrite_unicode(clear_dir / "畅通.jpg", _make_scene(7)))
+            out_raw, err_raw = io.BytesIO(), io.BytesIO()
+            out = io.TextIOWrapper(out_raw, encoding="cp1252", errors="strict", write_through=True)
+            err = io.TextIOWrapper(err_raw, encoding="cp1252", errors="strict", write_through=True)
+            with mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
+                rc_bench = bench_main(["--ref", str(ref_path), "--clear-dir", str(clear_dir)])
+                rc_eval = eval_main(["--model", str(root / "不存在.pt"), "--images", str(clear_dir)])
+            self.assertEqual(rc_bench, 0)
+            self.assertEqual(rc_eval, 2)
+            self.assertIn("不存在.pt", err_raw.getvalue().decode("utf-8"))
 
     def test_benchmark_unicode_chinese_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

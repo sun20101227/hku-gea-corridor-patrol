@@ -147,6 +147,7 @@ def run_live_benchmark(camera: BaseCamera, refs: dict[str, SpotRef], poses: dict
     return _eval_plan(samples, refs, mode=mode, verbose=True)
 
 def main(argv: list[str] | None = None) -> int:
+    for _s in (sys.stdout, sys.stderr): getattr(_s, "reconfigure", lambda **_k: None)(encoding="utf-8", errors="replace")  # cp1252-safe Chinese output
     ap = argparse.ArgumentParser(description="Guide 4: 15-shot A/B/C + 3-shot unknown test (Raspberry Pi 5)")
     for flag, kw in (("--mode", {"choices": ("auto", "orb", "aruco"), "default": "auto"}), ("--cam", {"type": int, "default": 0}), ("--data-dir", {"default": "data"}), ("--serial", {"default": "auto"}), ("--settle-sec", {"type": float, "default": 1.2})):
         ap.add_argument(flag, **kw)

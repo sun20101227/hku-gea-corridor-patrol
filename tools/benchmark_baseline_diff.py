@@ -120,6 +120,7 @@ def benchmark_baseline_diff(
 
 
 def main(argv: list[str] | None = None) -> int:
+    for _s in (sys.stdout, sys.stderr): getattr(_s, "reconfigure", lambda **_k: None)(encoding="utf-8", errors="replace")  # cp1252-safe Chinese output
     ap = argparse.ArgumentParser(description="Benchmark BaselineDiffAnalyzer on real corridor photo folders")
     ap.add_argument("--ref", required=True, help="Clean reference corridor photo")
     ap.add_argument("--clear-dir", help="Empty corridor test photos (measures FP)")
