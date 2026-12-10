@@ -24,6 +24,11 @@ data/negatives/
 data/refs/*.jpg
 data/refs/*.jpeg
 data/refs/*.png
+data/refs/*.sim
+# Admin password hash (never commit)
+data/auth.json
+data/auth.tmp
+models/*.pt
 eval_out/
 runs/
 *.db
