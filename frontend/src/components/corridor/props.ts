@@ -30,60 +30,174 @@ function resolveAnchor(dets: DetectionBox[], pred: (d: DetectionBox) => boolean,
   return rw < 28 || rh < 28 ? fb : { x: m.bbox[0] * w, y: m.bbox[1] * h, w: rw, h: rh };
 }
 
-function contactShadow(ctx: CanvasRenderingContext2D, cx: number, cy: number, rx: number, ry: number, alpha: number): void {
-  ctx.fillStyle = `rgba(15,23,42,${alpha})`;
+function softEllipseShadow(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  innerAlpha: number
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(rx, ry);
+  const g = ctx.createRadialGradient(0, 0, 0.08, 0, 0, 1);
+  g.addColorStop(0, `rgba(12, 18, 30, ${innerAlpha})`);
+  g.addColorStop(0.55, `rgba(15, 23, 42, ${(innerAlpha * 0.42).toFixed(3)})`);
+  g.addColorStop(1, 'rgba(15, 23, 42, 0)');
+  ctx.fillStyle = g;
   ctx.beginPath();
-  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
   ctx.fill();
+  ctx.restore();
 }
 
 function drawCardboardBoxes(ctx: CanvasRenderingContext2D, rect: Rect, vpX: number): void {
   const { x, y, w, h } = rect;
   ctx.save();
-  const sh = ctx.createRadialGradient(x + w * 0.5, y + h * 0.94, w * 0.08, x + w * 0.5, y + h * 0.94, w * 0.58);
-  sh.addColorStop(0, 'rgba(15,23,42,0.4)'); sh.addColorStop(1, 'rgba(15,23,42,0)');
-  ctx.fillStyle = sh; ctx.beginPath(); ctx.ellipse(x + w * 0.5, y + h * 0.94, w * 0.56, h * 0.12, 0, 0, Math.PI * 2); ctx.fill();
+
+  // Grounded footprint shadow under base boxes + tight floor contact crease
+  softEllipseShadow(ctx, x + w * 0.34, y + h * 0.93, w * 0.35, h * 0.085, 0.36);
+  softEllipseShadow(ctx, x + w * 0.72, y + h * 0.93, w * 0.25, h * 0.075, 0.34);
 
   const drawBox = (bx: number, by: number, bw: number, bh: number, dy: number, warm: boolean) => {
-    const rawDx = (vpX - (bx + bw * 0.5)) * 0.2, dir = rawDx >= 0 ? 1 : -1;
+    const rawDx = (vpX - (bx + bw * 0.5)) * 0.2;
+    const dir = rawDx >= 0 ? 1 : -1;
     const dx = dir * clamp(Math.abs(rawDx) + bw * 0.05, bw * 0.07, bw * 0.22);
     const sx = dir > 0 ? bx + bw : bx;
-    fillQuad(ctx, [{ x: sx, y: by }, { x: sx + dx, y: by - dy }, { x: sx + dx, y: by + bh - dy }, { x: sx, y: by + bh }],
-      dir > 0 ? (warm ? '#9a6e3f' : '#8d6337') : warm ? '#a57746' : '#966b3d');
-    fillQuad(ctx, [{ x: bx, y: by }, { x: bx + dx, y: by - dy }, { x: bx + bw + dx, y: by - dy }, { x: bx + bw, y: by }],
-      warm ? '#e0b787' : '#d2a573');
-    ctx.fillStyle = makeGrad(ctx, bx, by, bx, by + bh, warm ? [[0, '#cca06c'], [1, '#b88854']] : [[0, '#be905c'], [1, '#a87a48']]);
-    ctx.fillRect(bx, by, bw, bh);
-    ctx.strokeStyle = 'rgba(72,46,20,0.36)'; ctx.lineWidth = 1; ctx.strokeRect(bx, by, bw, bh);
 
-    fillQuad(ctx, [
-      { x: bx + bw * 0.43, y: by }, { x: bx + bw * 0.57, y: by },
-      { x: bx + bw * 0.57 + dx, y: by - dy }, { x: bx + bw * 0.43 + dx, y: by - dy },
-    ], 'rgba(244,224,185,0.56)');
-    ctx.fillStyle = 'rgba(244,224,185,0.52)'; ctx.fillRect(bx + bw * 0.43, by, bw * 0.14, bh * 0.22);
+    // 1. Shaded side face (darkest value in top/front/side hierarchy)
+    const sideGrad = makeGrad(
+      ctx,
+      sx,
+      by,
+      sx + dx,
+      by + bh,
+      dir > 0
+        ? warm ? [[0, '#92673a'], [1, '#75502b']] : [[0, '#845c33'], [1, '#684624']]
+        : warm ? [[0, '#9e7142'], [1, '#805931']] : [[0, '#8f653a'], [1, '#734f2a']]
+    );
+    fillQuad(
+      ctx,
+      [{ x: sx, y: by }, { x: sx + dx, y: by - dy }, { x: sx + dx, y: by + bh - dy }, { x: sx, y: by + bh }],
+      sideGrad,
+      'rgba(62, 38, 16, 0.28)'
+    );
+
+    // 2. Overhead-lit top face (brightest value)
+    const topGrad = makeGrad(
+      ctx,
+      bx,
+      by - dy,
+      bx,
+      by,
+      warm ? [[0, '#e7c395'], [1, '#d7ac78']] : [[0, '#dbb382'], [1, '#ca9d68']]
+    );
+    fillQuad(
+      ctx,
+      [{ x: bx, y: by }, { x: bx + dx, y: by - dy }, { x: bx + bw + dx, y: by - dy }, { x: bx + bw, y: by }],
+      topGrad,
+      'rgba(72, 46, 20, 0.24)'
+    );
+
+    // 3. Mid-value front face with vertical light falloff + crisp top ridge catchlight
+    ctx.fillStyle = makeGrad(
+      ctx,
+      bx,
+      by,
+      bx,
+      by + bh,
+      warm ? [[0, '#cc9e69'], [1, '#b1804c']] : [[0, '#be905c'], [1, '#a27241']]
+    );
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = 'rgba(255, 245, 226, 0.28)';
+    ctx.fillRect(bx + 1, by + 0.5, Math.max(0, bw - 2), 1);
+    ctx.strokeStyle = 'rgba(66, 42, 18, 0.36)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    // Translucent packing tape & shipping barcode sticker
+    fillQuad(
+      ctx,
+      [
+        { x: bx + bw * 0.43, y: by }, { x: bx + bw * 0.57, y: by },
+        { x: bx + bw * 0.57 + dx, y: by - dy }, { x: bx + bw * 0.43 + dx, y: by - dy },
+      ],
+      'rgba(244, 224, 185, 0.54)'
+    );
+    ctx.fillStyle = 'rgba(244, 224, 185, 0.5)';
+    ctx.fillRect(bx + bw * 0.43, by, bw * 0.14, bh * 0.22);
     const lw = bw * 0.25, lh = bh * 0.19;
-    ctx.fillStyle = '#f8fafc'; ctx.fillRect(bx + bw * 0.1, by + bh * 0.16, lw, lh);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(bx + bw * 0.1, by + bh * 0.16, lw, lh);
     ctx.fillStyle = '#334155';
-    for (let i = 0; i < 4; i++) ctx.fillRect(bx + bw * 0.12 + i * lw * 0.19, by + bh * 0.21, Math.max(1.2, lw * 0.08), lh * 0.52);
+    for (let i = 0; i < 4; i++) {
+      ctx.fillRect(bx + bw * 0.12 + i * lw * 0.19, by + bh * 0.21, Math.max(1.2, lw * 0.08), lh * 0.52);
+    }
   };
-  drawBox(x + w * 0.04, y + h * 0.44, w * 0.52, h * 0.48, h * 0.09, true);
-  drawBox(x + w * 0.52, y + h * 0.54, w * 0.38, h * 0.38, h * 0.075, false);
-  drawBox(x + w * 0.19, y + h * 0.14, w * 0.42, h * 0.32, h * 0.075, true);
+
+  // Lower-left box
+  const lX = x + w * 0.04, lY = y + h * 0.44, lW = w * 0.52, lH = h * 0.48;
+  drawBox(lX, lY, lW, lH, h * 0.09, true);
+
+  // Inter-box vertical contact AO between lower-left and lower-right boxes
+  const rX = x + w * 0.52, rY = y + h * 0.54, rW = w * 0.38, rH = h * 0.38;
+  const seamAoW = Math.max(6, w * 0.06);
+  ctx.fillStyle = makeGrad(ctx, rX - seamAoW, rY, rX, rY, [
+    [0, 'rgba(28, 18, 8, 0)'],
+    [1, 'rgba(28, 18, 8, 0.32)'],
+  ]);
+  ctx.fillRect(rX - seamAoW, rY, seamAoW, rH);
+
+  // Lower-right box
+  drawBox(rX, rY, rW, rH, h * 0.075, false);
+
+  // Inter-box underside contact AO cast by upper stacked box onto lower boxes
+  const tX = x + w * 0.19, tY = y + h * 0.14, tW = w * 0.42, tH = h * 0.32;
+  const underAoH = Math.max(6, h * 0.075);
+  ctx.fillStyle = makeGrad(ctx, tX, tY + tH - 2, tX, tY + tH + underAoH, [
+    [0, 'rgba(24, 15, 6, 0.42)'],
+    [0.45, 'rgba(24, 15, 6, 0.18)'],
+    [1, 'rgba(24, 15, 6, 0)'],
+  ]);
+  ctx.fillRect(tX - 2, tY + tH - 2, tW + w * 0.08, underAoH);
+
+  // Upper stacked box
+  drawBox(tX, tY, tW, tH, h * 0.075, true);
+
+  // Tight floor contact shadow strip beneath both base boxes
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.34)';
+  ctx.fillRect(lX, lY + lH - 0.5, lW, 2);
+  ctx.fillRect(rX, rY + rH - 0.5, rW, 2);
   ctx.restore();
 }
 
 function drawMetalChair(ctx: CanvasRenderingContext2D, rect: Rect): void {
   const { x, y, w, h } = rect, tubeW = Math.max(3.4, w * 0.036);
   ctx.save();
-  contactShadow(ctx, x + w * 0.5, y + h * 0.94, w * 0.42, h * 0.085, 0.32);
-  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
   const topL: Pt = { x: x + w * 0.24, y: y + h * 0.1 }, topR: Pt = { x: x + w * 0.74, y: y + h * 0.1 };
   const fFL: Pt = { x: x + w * 0.16, y: y + h * 0.92 }, fFR: Pt = { x: x + w * 0.76, y: y + h * 0.92 };
   const fBL: Pt = { x: x + w * 0.34, y: y + h * 0.87 }, fBR: Pt = { x: x + w * 0.86, y: y + h * 0.87 };
   const sBL: Pt = { x: x + w * 0.23, y: y + h * 0.51 }, sBR: Pt = { x: x + w * 0.73, y: y + h * 0.51 };
   const sFL: Pt = { x: x + w * 0.18, y: y + h * 0.6 }, sFR: Pt = { x: x + w * 0.75, y: y + h * 0.6 };
 
-  ctx.strokeStyle = '#64748b'; ctx.lineWidth = tubeW * 0.9;
+  // Soft under-seat diffused shadow (replaces floating single oval)
+  softEllipseShadow(ctx, x + w * 0.51, y + h * 0.89, w * 0.32, h * 0.065, 0.15);
+
+  // 4 grounded leg-contact shadow points directly beneath each rubber foot
+  const capR = Math.max(2.5, tubeW * 0.54);
+  for (const pt of [fFL, fFR, fBL, fBR]) {
+    softEllipseShadow(ctx, pt.x + 1, pt.y + 1.5, capR * 4.2, capR * 1.6, 0.25);
+    ctx.fillStyle = 'rgba(9, 13, 22, 0.5)';
+    ctx.beginPath();
+    ctx.ellipse(pt.x, pt.y + 1, capR * 1.85, capR * 0.75, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = '#64748b';
+  ctx.lineWidth = tubeW * 0.9;
   ctx.beginPath();
   ctx.moveTo(sFL.x + w * 0.03, sFL.y); ctx.lineTo(fBL.x, fBL.y);
   ctx.moveTo(sFR.x - w * 0.02, sFR.y); ctx.lineTo(fBR.x, fBR.y);
@@ -93,39 +207,65 @@ function drawMetalChair(ctx: CanvasRenderingContext2D, rect: Rect): void {
 
   ctx.strokeStyle = makeGrad(ctx, x, y, x + w, y + h, [[0, '#e2e8f0'], [0.5, '#94a3b8'], [1, '#cbd5e1']]);
   ctx.lineWidth = tubeW;
-  ctx.beginPath(); ctx.moveTo(fFL.x, fFL.y); ctx.lineTo(topL.x, topL.y);
-  ctx.quadraticCurveTo(x + w * 0.49, y + h * 0.06, topR.x, topR.y); ctx.lineTo(fFR.x, fFR.y); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(fFL.x, fFL.y);
+  ctx.lineTo(topL.x, topL.y);
+  ctx.quadraticCurveTo(x + w * 0.49, y + h * 0.06, topR.x, topR.y);
+  ctx.lineTo(fFR.x, fFR.y);
+  ctx.stroke();
 
   roundedRectPath(ctx, topL.x + w * 0.03, topL.y + h * 0.05, topR.x - topL.x - w * 0.06, h * 0.23, 5);
   ctx.fillStyle = makeGrad(ctx, topL.x, topL.y, topR.x, topL.y + h * 0.23, [[0, '#e2e8f0'], [0.45, '#cbd5e1'], [0.65, '#f8fafc'], [1, '#94a3b8']]);
-  ctx.fill(); ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.2; ctx.stroke();
-  fillQuad(ctx, [sBL, sBR, sFR, sFL], makeGrad(ctx, sBL.x, sBL.y, sFR.x, sFR.y, [[0, '#cbd5e1'], [0.5, '#f1f5f9'], [1, '#94a3b8']]), '#475569', 1.3);
+  ctx.fill();
+  ctx.strokeStyle = '#64748b';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  fillQuad(
+    ctx,
+    [sBL, sBR, sFR, sFL],
+    makeGrad(ctx, sBL.x, sBL.y, sFR.x, sFR.y, [[0, '#cbd5e1'], [0.5, '#f1f5f9'], [1, '#94a3b8']]),
+    '#475569',
+    1.3
+  );
 
   ctx.fillStyle = '#18181b';
-  const capR = Math.max(2.5, tubeW * 0.54);
-  for (const pt of [fFL, fFR, fBL, fBR]) { ctx.beginPath(); ctx.arc(pt.x, pt.y, capR, 0, Math.PI * 2); ctx.fill(); }
+  for (const pt of [fFL, fFR, fBL, fBR]) {
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, capR, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 }
 
 function drawUnknownCrate(ctx: CanvasRenderingContext2D, rect: Rect): void {
   const { x, y, w, h } = rect;
   ctx.save();
-  contactShadow(ctx, x + w * 0.5, y + h * 0.93, w * 0.47, h * 0.1, 0.36);
+  softEllipseShadow(ctx, x + w * 0.49, y + h * 0.91, w * 0.44, h * 0.085, 0.36);
   // Neutral architectural tarped crate (zero purple blob, zero giant "?")
   traceObstacleSilhouette(ctx, { rect, kind: 'unknown_item' });
   ctx.fillStyle = makeGrad(ctx, x, y, x + w, y + h, [[0, '#858077'], [0.48, '#66625a'], [1, '#494640']]);
-  ctx.fill(); ctx.strokeStyle = 'rgba(226,222,214,0.34)'; ctx.lineWidth = 1.3; ctx.stroke();
-  fillQuad(ctx, [
-    { x: x + w * 0.16, y: y + h * 0.34 }, { x: x + w * 0.48, y: y + h * 0.18 },
-    { x: x + w * 0.8, y: y + h * 0.28 }, { x: x + w * 0.56, y: y + h * 0.44 },
-  ], 'rgba(255,252,245,0.12)');
-  ctx.strokeStyle = 'rgba(30,32,36,0.65)'; ctx.lineWidth = Math.max(3, w * 0.032);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(226, 222, 214, 0.34)';
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+  fillQuad(
+    ctx,
+    [
+      { x: x + w * 0.16, y: y + h * 0.34 }, { x: x + w * 0.48, y: y + h * 0.18 },
+      { x: x + w * 0.8, y: y + h * 0.28 }, { x: x + w * 0.56, y: y + h * 0.44 },
+    ],
+    'rgba(255, 252, 245, 0.12)'
+  );
+  ctx.strokeStyle = 'rgba(30, 32, 36, 0.65)';
+  ctx.lineWidth = Math.max(3, w * 0.032);
   ctx.beginPath();
   ctx.moveTo(x + w * 0.12, y + h * 0.58); ctx.lineTo(x + w * 0.88, y + h * 0.51);
   ctx.moveTo(x + w * 0.47, y + h * 0.19); ctx.lineTo(x + w * 0.52, y + h * 0.88);
   ctx.stroke();
   roundedRectPath(ctx, x + w * 0.44, y + h * 0.49, w * 0.12, h * 0.08, 2);
-  ctx.fillStyle = '#94a3b8'; ctx.fill();
+  ctx.fillStyle = '#94a3b8';
+  ctx.fill();
   ctx.restore();
 }
 
@@ -136,7 +276,7 @@ function drawWalkingPerson(ctx: CanvasRenderingContext2D, rect: Rect, timeSec: n
   ctx.translate(rect.x + rect.w * 0.5, rect.y + bob);
   ctx.scale(facingRight ? 1 : -1, 1);
   ctx.lineCap = 'round';
-  contactShadow(ctx, 0, h * 0.96 - bob, h * 0.17, h * 0.042, 0.34);
+  softEllipseShadow(ctx, 0, h * 0.96 - bob, h * 0.17, h * 0.042, 0.34);
   ctx.strokeStyle = '#334155'; ctx.lineWidth = Math.max(5, h * 0.055);
   ctx.beginPath(); ctx.moveTo(-h * 0.01, shY + h * 0.02); ctx.lineTo(-stride * h * 0.12, hipY + h * 0.02); ctx.stroke();
   ctx.strokeStyle = '#1e293b'; ctx.lineWidth = Math.max(6, h * 0.07);

@@ -3,8 +3,6 @@ import {
   AlertTriangle,
   ChevronDown,
   Compass,
-  Cpu,
-  Gauge,
   Lock,
   Thermometer,
   Unlock,
@@ -27,8 +25,8 @@ import {
 
 /* ============================================================================
    Collapsed / Expandable Gimbal Section Header
-   Surfaces serial status, Freewheel, voltage/thermal warnings & localized last_error
-   directly on the collapsed bar (identical status semantics to expanded panel).
+   Single authoritative Serial Status chip; surfaces Freewheel & hardware faults
+   on the collapsed bar ONLY when collapsed (eliminating expanded duplication).
    ============================================================================ */
 export interface GimbalCollapsedHeaderProps {
   gimbal: GimbalTelemetry;
@@ -53,12 +51,9 @@ export function GimbalCollapsedHeader({
       type="button"
       onClick={onToggle}
       aria-expanded={open}
-      className="motion-press flex min-h-[44px] w-full cursor-pointer flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border px-3.5 py-2.5 text-left hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)]"
+      className="apple-press squircle-card flex min-h-[44px] w-full cursor-pointer flex-wrap items-center justify-between gap-2 border px-3.5 py-2 text-left transition-colors duration-150 hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
       style={{
-        backgroundColor:
-          !open && health.hasWarning
-            ? 'var(--sem-warn-tint)'
-            : 'var(--surface-sunken)',
+        backgroundColor: 'var(--surface-sunken)',
         borderColor:
           !open && health.hasWarning
             ? 'var(--sem-warn-border)'
@@ -67,17 +62,16 @@ export function GimbalCollapsedHeader({
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Compass
-          className="h-4 w-4 shrink-0"
-          style={{ color: 'var(--sem-brand-solid)' }}
-          strokeWidth={2}
+          className="h-4 w-4 shrink-0 text-[var(--text-secondary)]"
+          strokeWidth={1.9}
         />
         <span className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
           {t('STS3215 双轴云台', 'STS3215 Dual-Axis Gimbal')}
         </span>
 
-        {/* Unified serial status pill — identical to expanded panel */}
+        {/* Single authoritative serial link chip for the entire gimbal deck */}
         <span
-          className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+          className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium"
           style={{
             backgroundColor: serial.tint,
             color: serial.text,
@@ -91,18 +85,17 @@ export function GimbalCollapsedHeader({
           <span>{serial.label}</span>
         </span>
 
-        {/* Surface Freewheel warning directly when collapsed */}
-        {!gimbal.torque_enabled && (
-          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--sem-warn-border)] bg-[var(--sem-warn-tint)] px-2 py-0.5 text-[11px] font-semibold text-[var(--sem-warn-text)]">
+        {/* Collapsed-only status cues (when expanded, consolidated strip & meters take over) */}
+        {!open && !gimbal.torque_enabled && (
+          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--sem-warn-border)] bg-[var(--sem-warn-tint)] px-2 py-0.5 text-[11px] font-medium text-[var(--sem-warn-text)]">
             <Unlock className="h-3 w-3 shrink-0" />
             <span>{t('自由释放', 'Freewheel')}</span>
           </span>
         )}
 
-        {/* Surface voltage or thermal fault directly when collapsed */}
-        {health.voltageLevel !== 'clear' && (
+        {!open && health.voltageLevel !== 'clear' && (
           <span
-            className="telemetry-num inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+            className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
             style={{
               backgroundColor:
                 health.voltageLevel === 'danger'
@@ -116,13 +109,13 @@ export function GimbalCollapsedHeader({
             }}
           >
             <Zap className="h-3 w-3 shrink-0" />
-            <span>{health.minVoltageV.toFixed(1)} V</span>
+            <span className="num-mono">{health.minVoltageV.toFixed(1)} V</span>
           </span>
         )}
 
-        {health.tempLevel !== 'clear' && (
+        {!open && health.tempLevel !== 'clear' && (
           <span
-            className="telemetry-num inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+            className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
             style={{
               backgroundColor:
                 health.tempLevel === 'danger'
@@ -136,14 +129,13 @@ export function GimbalCollapsedHeader({
             }}
           >
             <Thermometer className="h-3 w-3 shrink-0" />
-            <span>{health.maxTempC} °C</span>
+            <span className="num-mono">{health.maxTempC} °C</span>
           </span>
         )}
 
-        {/* Surface localized last_error directly when collapsed */}
-        {localizedError && (
+        {!open && localizedError && (
           <span
-            className="inline-flex max-w-[260px] items-center gap-1 truncate rounded-full border border-[var(--sem-danger-border)] bg-[var(--sem-danger-tint)] px-2 py-0.5 text-[11px] font-semibold text-[var(--sem-danger-text)]"
+            className="inline-flex max-w-[240px] items-center gap-1 truncate rounded-full border border-[var(--sem-danger-border)] bg-[var(--sem-danger-tint)] px-2 py-0.5 text-[11px] font-medium text-[var(--sem-danger-text)]"
             title={localizedError}
           >
             <AlertTriangle className="h-3 w-3 shrink-0" />
@@ -154,12 +146,28 @@ export function GimbalCollapsedHeader({
 
       <div className="flex items-center gap-2.5">
         {!open && (
-          <span className="telemetry-num hidden text-[11px] text-[var(--text-secondary)] sm:inline">
-            {t('偏航', 'Yaw')} {Math.round(gimbal.yaw)} · {t('俯仰', 'Pitch')}{' '}
-            {Math.round(gimbal.pitch)} · {health.minVoltageV.toFixed(1)} V
+          <span className="hidden items-center gap-2 text-[11px] text-[var(--text-muted)] sm:inline-flex">
+            <span>
+              {t('偏航', 'Yaw')}{' '}
+              <span className="num-mono font-medium text-[var(--text-secondary)]">
+                {Math.round(gimbal.yaw)}
+              </span>
+            </span>
+            <span className="h-3 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+            <span>
+              {t('俯仰', 'Pitch')}{' '}
+              <span className="num-mono font-medium text-[var(--text-secondary)]">
+                {Math.round(gimbal.pitch)}
+              </span>
+            </span>
+            <span className="h-3 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+            <span className="num-mono font-medium text-[var(--text-secondary)]">
+              {health.minVoltageV.toFixed(1)} V
+            </span>
           </span>
         )}
-        <span className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] shadow-[var(--elev-1)]">
+
+        <span className="squircle-xs inline-flex h-7 items-center gap-1 border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 text-[11px] font-medium text-[var(--text-primary)]">
           <span>{open ? t('收起', 'Collapse') : t('展开', 'Expand')}</span>
           <ChevronDown
             className="h-3.5 w-3.5 text-[var(--text-muted)]"
@@ -175,7 +183,11 @@ export function GimbalCollapsedHeader({
 }
 
 /* ============================================================================
-   ESP32 & STS3215 Hardware Health Strip (Micro-Bar Gauges + Torque + Calibrate)
+   ESP32 & STS3215 Hardware Health Strip
+   Flat hairline-separated precision meters (zero nested card-in-card boxing):
+   1) Bus Voltage (9.5–13.0 V shaded nominal band + GPU needle pip)
+   2) Dual Temp (ID 1 & ID 2 split micro-bars + 55/65 °C markers)
+   3) Dual Load (each axis colored strictly by its own load severity)
    ============================================================================ */
 export interface ServoHealthStripProps {
   gimbal: GimbalTelemetry;
@@ -219,50 +231,61 @@ export function ServoHealthStrip({
     }
   };
 
-  // Thermal gauge threshold marker positions across 20..80 °C
+  // Nominal voltage band (9.5..13.0 V on a 6.0..14.0 V scale)
+  const nominalLeftPct = ((9.5 - 6.0) / 8.0) * 100;
+  const nominalWidthPct = ((13.0 - 9.5) / 8.0) * 100;
+
+  // Thermal threshold tick positions across 20..80 °C
   const warnTempPct = ((55 - 20) / 60) * 100;
   const dangerTempPct = ((65 - 20) / 60) * 100;
+
+  const busIdsStr =
+    health.detectedIds.length > 0 ? health.detectedIds.join(', ') : '—';
+  const portIsAscii = /^[ -~]+$/.test(portLabel);
 
   return (
     <div
       aria-label={t('ESP32 与 STS3215 硬件健康遥测', 'ESP32 & STS3215 Hardware Health')}
-      className="flex flex-col gap-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-3"
+      className="squircle-card overflow-hidden border border-[var(--border-subtle)] bg-[var(--surface-sunken)]"
     >
-      {/* Top Row: Bus IDs + Port + Host | Prominent Torque Switch + Calibrate */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+      {/* Top Row: Single Quiet Hardware Spec Line | Torque Switch + Authoritative Calibrate */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]"
+          title={t(
+            `ESP32 串行总线 ID：${busIdsStr} · 端口：${portLabel} · 主机：${hostLabel}`,
+            `ESP32 Bus IDs: ${busIdsStr} · Port: ${portLabel} · Host: ${hostLabel}`
+          )}
+        >
           <span
-            className="telemetry-num inline-flex h-7 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 font-semibold text-[var(--text-primary)] shadow-[var(--elev-1)]"
-            title={t(
-              `ESP32 串行总线已识别舵机 ID：${health.detectedIds.length ? health.detectedIds.join(' ') : '无'}`,
-              `ESP32 Bus Scan — Detected IDs: ${health.detectedIds.length ? health.detectedIds.join(' ') : 'none'}`
-            )}
-          >
-            <span
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: severitySolidVar(health.busLevel) }}
-            />
-            <span>
-              {t('总线 ID', 'Bus IDs')}:{' '}
-              {health.detectedIds.length > 0 ? health.detectedIds.join(' ') : '—'}
-            </span>
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: severitySolidVar(health.busLevel) }}
+          />
+          <span className="num-mono font-medium text-[var(--text-primary)]">
+            ESP32
           </span>
-
-          <span className="telemetry-num inline-flex h-7 items-center gap-1 rounded-full bg-[var(--surface-control)] px-2.5 font-medium text-[var(--text-secondary)]">
-            <Cpu className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-            <span>{portLabel}</span>
+          <span className="text-[var(--text-dim)]" aria-hidden="true">
+            /
           </span>
-
-          <span
-            className="hidden h-7 max-w-[190px] items-center truncate rounded-full bg-[var(--surface-control)] px-2.5 font-medium text-[var(--text-secondary)] xl:inline-flex"
-            title={hostLabel}
-          >
+          <span className="num-mono text-[var(--text-secondary)]">
+            ID {busIdsStr}
+          </span>
+          <span className="text-[var(--text-dim)]" aria-hidden="true">
+            /
+          </span>
+          <span className={portIsAscii ? 'num-mono text-[var(--text-muted)]' : 'text-[var(--text-muted)]'}>
+            {portLabel}
+          </span>
+          <span className="hidden text-[var(--text-dim)] xl:inline" aria-hidden="true">
+            /
+          </span>
+          <span className="hidden max-w-[180px] truncate text-[var(--text-dim)] xl:inline">
             {hostLabel}
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Prominent Torque ON / Freewheel Switch */}
+          {/* Holding Torque ON / Freewheel Switch */}
           <button
             type="button"
             role="switch"
@@ -274,11 +297,9 @@ export function ServoHealthStrip({
               '切换 STS3215 舵机扭矩锁定或自由释放模式',
               'Toggle STS3215 holding torque ON or Freewheel mode'
             )}
-            className="motion-press inline-flex h-9 cursor-pointer items-center gap-2 whitespace-nowrap rounded-full border px-3 text-[12px] font-semibold shadow-[var(--elev-1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)] disabled:cursor-not-allowed disabled:opacity-55"
+            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-2 whitespace-nowrap border px-2.5 text-[11.5px] font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-55"
             style={{
-              backgroundColor: gimbal.torque_enabled
-                ? 'var(--surface-card)'
-                : 'var(--sem-warn-tint)',
+              backgroundColor: 'var(--surface-card)',
               borderColor: gimbal.torque_enabled
                 ? 'var(--border-subtle)'
                 : 'var(--sem-warn-border)',
@@ -296,7 +317,7 @@ export function ServoHealthStrip({
                 : t('自由释放', 'Freewheel')}
             </span>
             <span
-              className="relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full p-[2px]"
+              className="relative inline-flex h-[16px] w-[28px] shrink-0 items-center rounded-full p-[2px]"
               style={{
                 backgroundColor: gimbal.torque_enabled
                   ? 'var(--sem-clear-solid)'
@@ -305,10 +326,10 @@ export function ServoHealthStrip({
               }}
             >
               <span
-                className="h-[14px] w-[14px] rounded-full bg-white"
+                className="h-[12px] w-[12px] rounded-full bg-white"
                 style={{
                   transform: gimbal.torque_enabled
-                    ? 'translate3d(14px, 0, 0)'
+                    ? 'translate3d(12px, 0, 0)'
                     : 'translate3d(0, 0, 0)',
                   transition: 'transform 220ms var(--spring-snappy)',
                   boxShadow: '0 1px 2px rgba(0, 0, 0, 0.25)',
@@ -317,38 +338,34 @@ export function ServoHealthStrip({
             </span>
           </button>
 
-          {/* Calibrate Midpoint button (cleanly located in hardware deck, moved from TopBar) */}
+          {/* Single Authoritative Calibrate Midpoint Trigger */}
           <button
             type="button"
             onClick={onOpenCalibration}
-            className="motion-press inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--sem-brand-border)] bg-[var(--sem-brand-tint)] px-3 text-[12px] font-semibold text-[var(--sem-brand-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)]"
+            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap border border-[var(--border-strong)] bg-[var(--surface-card)] px-2.5 text-[11.5px] font-semibold text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--sem-brand-border)] hover:text-[var(--sem-brand-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
             <Compass className="h-3.5 w-3.5 shrink-0" />
-            <span>{t('校准中位', 'Calibrate')}</span>
+            <span>{t('校准中位', 'Calibrate Midpoint')}</span>
           </button>
         </div>
       </div>
 
-      {/* Bottom Row: 3 Micro-Bar Gauges (Min Bus V, Max Temp with 55/65 °C markers, Dual Load %) */}
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        {/* Gauge 1: Min Bus Voltage */}
+      {/* Bottom Row: 3 Flat Hairline-Separated Precision Meters */}
+      <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        {/* Meter 1: Bus Voltage with 9.5–13.0 V shaded nominal band + GPU needle pip */}
         <div
-          className="flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-2"
+          className="flex flex-col justify-between gap-2 px-3.5 py-2.5"
           title={t(
-            `舵机 1：${health.yawV.toFixed(1)} V · 舵机 2：${health.pitchV.toFixed(1)} V`,
-            `Servo 1: ${health.yawV.toFixed(1)} V · Servo 2: ${health.pitchV.toFixed(1)} V`
+            `舵机 1：${health.yawV.toFixed(1)} V · 舵机 2：${health.pitchV.toFixed(1)} V（正常 9.5–13.0 V）`,
+            `Servo 1: ${health.yawV.toFixed(1)} V · Servo 2: ${health.pitchV.toFixed(1)} V (Nominal 9.5–13.0 V)`
           )}
         >
-          <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-              <Zap
-                className="h-3 w-3 shrink-0"
-                style={{ color: severitySolidVar(health.voltageLevel) }}
-              />
-              <span>{t('最低母线电压', 'Min Bus V')}</span>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="type-micro text-[var(--text-muted)]">
+              {t('母线电压', 'BUS VOLTAGE')}
             </span>
             <span
-              className="telemetry-num font-semibold"
+              className="num-mono text-[12px] font-semibold"
               style={{
                 color:
                   health.voltageLevel === 'clear'
@@ -359,42 +376,65 @@ export function ServoHealthStrip({
               {health.minVoltageV.toFixed(1)} V
             </span>
           </div>
-          <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-segmented)]">
-            <div
-              className="absolute inset-0 origin-left rounded-full"
-              style={{
-                transform: `scaleX(${health.voltageRatio})`,
-                backgroundColor: severitySolidVar(health.voltageLevel),
-                transition: 'transform 220ms var(--ease-settle)',
-              }}
-            />
-            {/* 9.5 V minimum healthy threshold mark */}
-            <div
-              className="absolute inset-y-0 w-[1.5px] bg-[var(--text-primary)] opacity-30"
-              style={{ left: `${((9.5 - 6) / 8) * 100}%` }}
-              aria-hidden="true"
-            />
+
+          <div className="flex flex-col gap-1">
+            <div className="relative flex h-3 w-full items-center">
+              {/* Base hairline rail */}
+              <div className="relative h-[4px] w-full overflow-hidden rounded-full bg-[var(--bg-segmented)]">
+                {/* 9.5–13.0 V shaded nominal operating band */}
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-y-0 border-x border-[var(--sem-clear-border)] bg-[var(--sem-clear-tint)]"
+                  style={{
+                    left: `${nominalLeftPct}%`,
+                    width: `${nominalWidthPct}%`,
+                  }}
+                />
+              </div>
+
+              {/* GPU-composited vertical needle pip */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 flex items-center"
+                style={{
+                  transform: `translate3d(${(health.voltageRatio * 100).toFixed(2)}%, 0, 0)`,
+                  transition: 'transform 220ms var(--ease-settle)',
+                }}
+              >
+                <span
+                  className="block h-3 w-[3px] -translate-x-1/2 rounded-full"
+                  style={{
+                    backgroundColor:
+                      health.voltageLevel === 'clear'
+                        ? 'var(--text-primary)'
+                        : severitySolidVar(health.voltageLevel),
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="num-mono flex items-center justify-between text-[10px] text-[var(--text-dim)]">
+              <span>6V</span>
+              <span>9.5–13.0V</span>
+              <span>14V</span>
+            </div>
           </div>
         </div>
 
-        {/* Gauge 2: Max Servo Temp (with 55 °C / 65 °C markers) */}
+        {/* Meter 2: Dual Temp (ID 1 & ID 2 split micro-bars + shared 55/65 °C markers) */}
         <div
-          className="flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-2"
+          className="flex flex-col justify-between gap-2 px-3.5 py-2.5"
           title={t(
-            `偏航 ${health.yawTempC} °C · 俯仰 ${health.pitchTempC} °C（警告 55 °C / 过温 65 °C）`,
-            `Yaw ${health.yawTempC} °C · Pitch ${health.pitchTempC} °C (Warn 55 °C / Critical 65 °C)`
+            `ID 1 偏航 ${health.yawTempC} °C · ID 2 俯仰 ${health.pitchTempC} °C（警告 55 °C / 过温 65 °C）`,
+            `ID 1 Yaw ${health.yawTempC} °C · ID 2 Pitch ${health.pitchTempC} °C (Warn 55 °C / Critical 65 °C)`
           )}
         >
-          <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-              <Thermometer
-                className="h-3 w-3 shrink-0"
-                style={{ color: severitySolidVar(health.tempLevel) }}
-              />
-              <span>{t('舵机温度', 'Max Temp')}</span>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="type-micro text-[var(--text-muted)]">
+              {t('双轴温度', 'DUAL TEMP')}
             </span>
             <span
-              className="telemetry-num font-semibold"
+              className="num-mono text-[12px] font-semibold"
               style={{
                 color:
                   health.tempLevel === 'clear'
@@ -402,81 +442,160 @@ export function ServoHealthStrip({
                     : severityTextVar(health.tempLevel),
               }}
             >
-              {health.yawTempC} / {health.pitchTempC} °C
+              {health.yawTempC}° / {health.pitchTempC}°C
             </span>
           </div>
-          <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-segmented)]">
-            <div
-              className="absolute inset-0 origin-left rounded-full"
-              style={{
-                transform: `scaleX(${health.tempRatio})`,
-                backgroundColor: severitySolidVar(health.tempLevel),
-                transition: 'transform 220ms var(--ease-settle)',
-              }}
-            />
-            <div
-              className="absolute inset-y-0 w-[1.5px] bg-[var(--sem-warn-solid)] opacity-75"
-              style={{ left: `${warnTempPct}%` }}
-              title="55 °C"
-              aria-hidden="true"
-            />
-            <div
-              className="absolute inset-y-0 w-[1.5px] bg-[var(--sem-danger-solid)] opacity-85"
-              style={{ left: `${dangerTempPct}%` }}
-              title="65 °C"
-              aria-hidden="true"
-            />
+
+          <div className="flex flex-col gap-1">
+            <div className="relative flex flex-col gap-1.5">
+              {/* Shared 55 °C & 65 °C threshold ticks spanning both servo bars */}
+              <div className="flex items-center gap-1.5">
+                <span className="num-mono w-3 shrink-0 text-[10px] text-[var(--text-dim)]">
+                  1
+                </span>
+                <div className="relative h-[3.5px] flex-1 overflow-hidden rounded-full bg-[var(--bg-segmented)]">
+                  <div
+                    className="absolute inset-0 origin-left rounded-full"
+                    style={{
+                      transform: `scaleX(${health.yawTempRatio})`,
+                      backgroundColor:
+                        health.yawTempLevel === 'clear'
+                          ? 'var(--text-secondary)'
+                          : severitySolidVar(health.yawTempLevel),
+                      transition: 'transform 220ms var(--ease-settle)',
+                    }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-y-0 w-[1.5px] bg-[var(--sem-warn-solid)] opacity-75"
+                    style={{ left: `${warnTempPct}%` }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-y-0 w-[1.5px] bg-[var(--sem-danger-solid)] opacity-85"
+                    style={{ left: `${dangerTempPct}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="num-mono w-3 shrink-0 text-[10px] text-[var(--text-dim)]">
+                  2
+                </span>
+                <div className="relative h-[3.5px] flex-1 overflow-hidden rounded-full bg-[var(--bg-segmented)]">
+                  <div
+                    className="absolute inset-0 origin-left rounded-full"
+                    style={{
+                      transform: `scaleX(${health.pitchTempRatio})`,
+                      backgroundColor:
+                        health.pitchTempLevel === 'clear'
+                          ? 'var(--text-secondary)'
+                          : severitySolidVar(health.pitchTempLevel),
+                      transition: 'transform 220ms var(--ease-settle)',
+                    }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-y-0 w-[1.5px] bg-[var(--sem-warn-solid)] opacity-75"
+                    style={{ left: `${warnTempPct}%` }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-y-0 w-[1.5px] bg-[var(--sem-danger-solid)] opacity-85"
+                    style={{ left: `${dangerTempPct}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="num-mono flex items-center justify-end gap-2 text-[10px] text-[var(--text-dim)]">
+              <span>55° / 65°C</span>
+            </div>
           </div>
         </div>
 
-        {/* Gauge 3: Dual Load % */}
+        {/* Meter 3: Dual Load (each axis colored strictly by its OWN load severity) */}
         <div
-          className="flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-2"
+          className="flex flex-col justify-between gap-2 px-3.5 py-2.5"
           title={t(
-            `偏航负载 ${health.yawLoadPct}% · 俯仰负载 ${health.pitchLoadPct}%`,
-            `Yaw load ${health.yawLoadPct}% · Pitch load ${health.pitchLoadPct}%`
+            `ID 1 偏航负载 ${health.yawLoadPct}% · ID 2 俯仰负载 ${health.pitchLoadPct}%`,
+            `ID 1 Yaw load ${health.yawLoadPct}% · ID 2 Pitch load ${health.pitchLoadPct}%`
           )}
         >
-          <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-              <Gauge
-                className="h-3 w-3 shrink-0"
-                style={{ color: severitySolidVar(health.loadLevel) }}
-              />
-              <span>{t('双轴负载', 'Dual Load')}</span>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="type-micro text-[var(--text-muted)]">
+              {t('双轴负载', 'DUAL LOAD')}
             </span>
-            <span
-              className="telemetry-num font-semibold"
-              style={{
-                color:
-                  health.loadLevel === 'clear'
-                    ? 'var(--text-primary)'
-                    : severityTextVar(health.loadLevel),
-              }}
-            >
-              {health.yawLoadPct}% / {health.pitchLoadPct}%
+            <span className="num-mono text-[12px] font-semibold">
+              <span
+                style={{
+                  color:
+                    health.yawLoadLevel === 'clear' || health.yawLoadLevel === 'brand'
+                      ? 'var(--text-primary)'
+                      : severityTextVar(health.yawLoadLevel),
+                }}
+              >
+                {health.yawLoadPct}%
+              </span>
+              <span className="mx-1 text-[var(--text-dim)]">/</span>
+              <span
+                style={{
+                  color:
+                    health.pitchLoadLevel === 'clear' || health.pitchLoadLevel === 'brand'
+                      ? 'var(--text-primary)'
+                      : severityTextVar(health.pitchLoadLevel),
+                }}
+              >
+                {health.pitchLoadPct}%
+              </span>
             </span>
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <div className="relative h-1.5 overflow-hidden rounded-full bg-[var(--bg-segmented)]">
-              <div
-                className="absolute inset-0 origin-left rounded-full"
-                style={{
-                  transform: `scaleX(${health.yawLoadPct / 100})`,
-                  backgroundColor: severitySolidVar(health.loadLevel),
-                  transition: 'transform 200ms var(--ease-settle)',
-                }}
-              />
+
+          <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1.5">
+              {/* ID 1 Yaw — colored strictly by health.yawLoadLevel */}
+              <div className="flex items-center gap-1.5">
+                <span className="num-mono w-3 shrink-0 text-[10px] text-[var(--text-dim)]">
+                  1
+                </span>
+                <div className="relative h-[3.5px] flex-1 overflow-hidden rounded-full bg-[var(--bg-segmented)]">
+                  <div
+                    className="absolute inset-0 origin-left rounded-full"
+                    style={{
+                      transform: `scaleX(${health.yawLoadPct / 100})`,
+                      backgroundColor:
+                        health.yawLoadLevel === 'clear'
+                          ? 'var(--text-secondary)'
+                          : severitySolidVar(health.yawLoadLevel),
+                      transition: 'transform 200ms var(--ease-settle)',
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* ID 2 Pitch — colored strictly by health.pitchLoadLevel */}
+              <div className="flex items-center gap-1.5">
+                <span className="num-mono w-3 shrink-0 text-[10px] text-[var(--text-dim)]">
+                  2
+                </span>
+                <div className="relative h-[3.5px] flex-1 overflow-hidden rounded-full bg-[var(--bg-segmented)]">
+                  <div
+                    className="absolute inset-0 origin-left rounded-full"
+                    style={{
+                      transform: `scaleX(${health.pitchLoadPct / 100})`,
+                      backgroundColor:
+                        health.pitchLoadLevel === 'clear'
+                          ? 'var(--text-secondary)'
+                          : severitySolidVar(health.pitchLoadLevel),
+                      transition: 'transform 200ms var(--ease-settle)',
+                    }}
+                  />
+                </div>
+              </div>
             </div>
-            <div className="relative h-1.5 overflow-hidden rounded-full bg-[var(--bg-segmented)]">
-              <div
-                className="absolute inset-0 origin-left rounded-full"
-                style={{
-                  transform: `scaleX(${health.pitchLoadPct / 100})`,
-                  backgroundColor: severitySolidVar(health.loadLevel),
-                  transition: 'transform 200ms var(--ease-settle)',
-                }}
-              />
+
+            <div className="num-mono flex items-center justify-end gap-2 text-[10px] text-[var(--text-dim)]">
+              <span>0–100%</span>
             </div>
           </div>
         </div>
@@ -486,7 +605,7 @@ export function ServoHealthStrip({
       {localizedError && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--sem-danger-border)] bg-[var(--sem-danger-tint)] px-3 py-2 text-[12px] font-medium text-[var(--sem-danger-text)]"
+          className="flex items-center gap-2 border-t border-[var(--sem-danger-border)] bg-[var(--sem-danger-tint)] px-3.5 py-2 text-[12px] font-medium text-[var(--sem-danger-text)]"
         >
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span className="min-w-0 break-words">{localizedError}</span>

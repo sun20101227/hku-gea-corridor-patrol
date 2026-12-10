@@ -39,14 +39,31 @@ const ARUCO_4X4: Record<number, readonly (readonly number[])[]> = {
   1: [[0, 0, 0, 0], [1, 1, 1, 1], [1, 0, 0, 1], [1, 0, 1, 0]],
   2: [[0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 0], [1, 1, 0, 1]],
 };
-const NUM_RUN_RE = /([0-9]+(?:[.,][0-9]+)?%?)/g;
 
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-export const lerpPt = (a: Pt, b: Pt, t: number): Pt => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+export const lerpPt = (a: Pt, b: Pt, t: number): Pt => ({
+  x: a.x + (b.x - a.x) * t,
+  y: a.y + (b.y - a.y) * t,
+});
 
 export function hexToRgba(hex: string, alpha: number): string {
   const n = parseInt(hex.charCodeAt(0) === 35 ? hex.slice(1) : hex, 16);
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+export function rectsOverlap(a: Rect, b: Rect, pad = 4): boolean {
+  return (
+    a.x < b.x + b.w + pad &&
+    a.x + a.w + pad > b.x &&
+    a.y < b.y + b.h + pad &&
+    a.y + a.h + pad > b.y
+  );
+}
+
+export function intersectionArea(a: Rect, b: Rect, pad = 2): number {
+  const ox = Math.min(a.x + a.w + pad, b.x + b.w + pad) - Math.max(a.x - pad, b.x - pad);
+  const oy = Math.min(a.y + a.h + pad, b.y + b.h + pad) - Math.max(a.y - pad, b.y - pad);
+  return ox > 0 && oy > 0 ? ox * oy : 0;
 }
 
 export function tracePoly(ctx: CanvasRenderingContext2D, pts: readonly Pt[]): void {
@@ -56,7 +73,14 @@ export function tracePoly(ctx: CanvasRenderingContext2D, pts: readonly Pt[]): vo
   ctx.closePath();
 }
 
-export function roundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+export function roundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
   const rad = Math.min(r, Math.max(0, w * 0.5), Math.max(0, h * 0.5));
   ctx.beginPath();
   if (typeof ctx.roundRect === 'function') {
@@ -108,8 +132,30 @@ export interface PillTagOptions {
   minX?: number;
   maxX?: number;
   mono?: boolean;
+  radius?: number;
 }
 
+const PILL_PAD_X = 8;
+const PILL_HEIGHT = 21;
+
+function resolveTagFont(mono: boolean): string {
+  return `600 11px ${mono ? FONT_MONO : FONT_UI}`;
+}
+
+/** Measure single-font tag dimensions prior to 2-pass collision placement. */
+export function measurePillTag(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  mono = false
+): { w: number; h: number } {
+  ctx.save();
+  ctx.font = resolveTagFont(mono);
+  const w = Math.ceil(ctx.measureText(text).width + PILL_PAD_X * 2);
+  ctx.restore();
+  return { w, h: PILL_HEIGHT };
+}
+
+/** Integer-snapped, edge-clamped single-font tag (zero mixed-font baseline wobble). */
 export function drawPillTag(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -118,24 +164,26 @@ export function drawPillTag(
   bgColor: string,
   opts: PillTagOptions = {}
 ): Rect {
-  const { textColor = '#FFFFFF', borderColor, align = 'left', minX = 8, maxX, mono = false } = opts;
-  const uiFont = `600 11px ${FONT_UI}`, monoFont = `600 11px ${FONT_MONO}`;
-  const parts = mono ? [text] : text.split(NUM_RUN_RE).filter(Boolean);
-  const fontFor = (s: string) => (mono || (s.charCodeAt(0) >= 48 && s.charCodeAt(0) <= 57) ? monoFont : uiFont);
+  const {
+    textColor = '#FFFFFF',
+    borderColor,
+    align = 'left',
+    minX = 10,
+    maxX,
+    mono = false,
+    radius = 6,
+  } = opts;
+  const font = resolveTagFont(mono);
 
   ctx.save();
-  let textW = 0;
-  for (const seg of parts) {
-    ctx.font = fontFor(seg);
-    textW += ctx.measureText(seg).width;
-  }
-
-  const padX = 9, pillH = 22, pillW = Math.ceil(textW + padX * 2);
+  ctx.font = font;
+  const pillW = Math.ceil(ctx.measureText(text).width + PILL_PAD_X * 2);
   let rawX = align === 'center' ? x - pillW * 0.5 : align === 'right' ? x - pillW : x;
   if (typeof maxX === 'number') rawX = clamp(rawX, minX, Math.max(minX, maxX - pillW));
-  const ix = Math.round(rawX), iy = Math.round(y);
+  const ix = Math.round(rawX);
+  const iy = Math.round(y);
 
-  roundedRectPath(ctx, ix, iy, pillW, pillH, pillH * 0.5);
+  roundedRectPath(ctx, ix, iy, pillW, PILL_HEIGHT, radius);
   ctx.fillStyle = bgColor;
   ctx.fill();
   if (borderColor) {
@@ -143,18 +191,16 @@ export function drawPillTag(
     ctx.lineWidth = 1;
     ctx.stroke();
   }
+  // Subtle top specular meniscus hairline
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.fillRect(ix + Math.min(radius, 6), iy + 0.5, Math.max(0, pillW - Math.min(radius, 6) * 2), 0.75);
 
   ctx.fillStyle = textColor;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  let cx = ix + padX;
-  for (const seg of parts) {
-    ctx.font = fontFor(seg);
-    ctx.fillText(seg, cx, iy + pillH * 0.5 + 0.5);
-    cx += ctx.measureText(seg).width;
-  }
+  ctx.fillText(text, ix + PILL_PAD_X, iy + PILL_HEIGHT * 0.5 + 0.5);
   ctx.restore();
-  return { x: ix, y: iy, w: pillW, h: pillH };
+  return { x: ix, y: iy, w: pillW, h: PILL_HEIGHT };
 }
 
 export function drawArucoPlaque(
@@ -167,18 +213,27 @@ export function drawArucoPlaque(
 ): Rect {
   const pattern = ARUCO_4X4[arucoId] ?? ARUCO_4X4[0];
   const cell = Math.max(3, Math.floor(size / 6));
-  const grid = cell * 6, pad = Math.max(3, Math.round(grid * 0.15)), outer = grid + pad * 2;
-  const px = Math.round(x), py = Math.round(y);
+  const grid = cell * 6;
+  const pad = Math.max(3, Math.round(grid * 0.15));
+  const outer = grid + pad * 2;
+  const px = Math.round(x);
+  const py = Math.round(y);
 
   ctx.save();
+  // Subtle recessed wall AO behind printed plaque
+  roundedRectPath(ctx, px + 1, py + 1.5, outer, outer, 3);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.2)';
+  ctx.fill();
+
   roundedRectPath(ctx, px, py, outer, outer, 3);
-  ctx.fillStyle = '#f8fafc';
+  ctx.fillStyle = '#f4f6f9';
   ctx.fill();
   ctx.strokeStyle = highlighted ? SEMANTIC_COLORS.clear : 'rgba(15, 23, 42, 0.28)';
   ctx.lineWidth = highlighted ? 2 : 1;
   ctx.stroke();
 
-  const gx = px + pad, gy = py + pad;
+  const gx = px + pad;
+  const gy = py + pad;
   ctx.fillStyle = '#09090b';
   ctx.fillRect(gx, gy, grid, grid);
   ctx.fillStyle = '#ffffff';
@@ -191,6 +246,7 @@ export function drawArucoPlaque(
   return { x: px, y: py, w: outer, h: outer };
 }
 
+/** Muted brushed anodized architectural wall plaque with subtle wall AO & specular edge. */
 export function drawWallSign(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -198,43 +254,68 @@ export function drawWallSign(
   w: number,
   h: number,
   label: string,
-  bg: string,
+  bgTop: string,
+  bgBottom: string,
   textColor: string,
-  opts: { borderColor?: string; innerFill?: string; haloColor?: string; radius?: number } = {}
-): void {
-  const ix = Math.round(cx - w * 0.5), iy = Math.round(y), iw = Math.round(w), ih = Math.round(h);
-  const r = opts.radius ?? 4;
+  opts: { borderColor?: string; haloColor?: string; radius?: number } = {}
+): Rect {
+  const ix = Math.round(cx - w * 0.5);
+  const iy = Math.round(y);
+  const iw = Math.round(w);
+  const ih = Math.round(h);
+  const r = opts.radius ?? 3;
+
   ctx.save();
   if (opts.haloColor) {
-    const rad = iw * 1.1;
-    const halo = ctx.createRadialGradient(cx, iy + ih * 0.5, ih * 0.2, cx, iy + ih * 0.5, rad);
-    halo.addColorStop(0, hexToRgba(opts.haloColor, 0.36));
-    halo.addColorStop(0.55, hexToRgba(opts.haloColor, 0.1));
+    const rad = iw * 0.95;
+    const halo = ctx.createRadialGradient(cx, iy + ih * 0.5, ih * 0.25, cx, iy + ih * 0.5, rad);
+    halo.addColorStop(0, hexToRgba(opts.haloColor, 0.16));
+    halo.addColorStop(0.55, hexToRgba(opts.haloColor, 0.04));
     halo.addColorStop(1, hexToRgba(opts.haloColor, 0));
     ctx.fillStyle = halo;
     ctx.beginPath();
     ctx.arc(cx, iy + ih * 0.5, rad, 0, Math.PI * 2);
     ctx.fill();
   }
-  roundedRectPath(ctx, ix, iy, iw, ih, r);
-  ctx.fillStyle = bg;
+
+  // Soft wall-contact AO beneath plaque
+  roundedRectPath(ctx, ix - 0.5, iy + 2, iw + 1, ih + 1, r + 1);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.26)';
   ctx.fill();
-  if (opts.borderColor) {
-    ctx.strokeStyle = opts.borderColor;
-    ctx.lineWidth = 1.1;
-    ctx.stroke();
+
+  // Brushed anodized body gradient
+  roundedRectPath(ctx, ix, iy, iw, ih, r);
+  ctx.fillStyle = makeGrad(ctx, ix, iy, ix, iy + ih, [
+    [0, bgTop],
+    [0.52, bgBottom],
+    [1, bgBottom],
+  ]);
+  ctx.fill();
+
+  // Subtle horizontal brushed-anodized sheen strip + top rim highlight
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.fillRect(ix + 1, iy + 1, Math.max(0, iw - 2), Math.max(1, ih * 0.36));
+  ctx.strokeStyle = opts.borderColor ?? 'rgba(255, 255, 255, 0.18)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Tiny anodized mounting pins on wide plaques
+  if (iw >= 54) {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+    for (const px of [ix + 4.5, ix + iw - 4.5]) {
+      ctx.beginPath();
+      ctx.arc(px, iy + ih * 0.5, 1, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
-  if (opts.innerFill && iw > 6 && ih > 6) {
-    roundedRectPath(ctx, ix + 2, iy + 2, iw - 4, ih - 4, Math.max(1, r - 1));
-    ctx.fillStyle = opts.innerFill;
-    ctx.fill();
-  }
+
   ctx.fillStyle = textColor;
-  ctx.font = `700 ${Math.max(8, Math.round(ih * 0.54))}px ${FONT_UI}`;
+  ctx.font = `600 ${Math.max(8, Math.round(ih * 0.52))}px ${FONT_UI}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(label, cx, iy + ih * 0.53, Math.max(16, iw - 8));
+  ctx.fillText(label, cx, iy + ih * 0.52, Math.max(16, iw - 12));
   ctx.restore();
+  return { x: ix, y: iy, w: iw, h: ih };
 }
 
 export const isLiveClear = (data: SentinelState) =>
@@ -264,7 +345,9 @@ export function getSemanticColor(
   topItem?: CleanupItem | null
 ): string {
   if (v3State === 'CLEAR') return SEMANTIC_COLORS.clear;
-  if (v3State === 'UNKNOWN_SPOT' || v3State === 'UNREADABLE' || v3State === 'MISALIGNED') return SEMANTIC_COLORS.abstention;
+  if (v3State === 'UNKNOWN_SPOT' || v3State === 'UNREADABLE' || v3State === 'MISALIGNED') {
+    return SEMANTIC_COLORS.abstention;
+  }
   if (v3State === 'UNKNOWN_OBJ') return SEMANTIC_COLORS.unknown;
   if (v3State === 'NO_REF') return SEMANTIC_COLORS.brand;
   if (v3State === 'DETECTED' && topItem) {
@@ -278,7 +361,9 @@ export function getSemanticColor(
   if (priority === 'P1_FLAMMABLE') return SEMANTIC_COLORS.flammable;
   if (state === 'CLEAR') return SEMANTIC_COLORS.clear;
   if (state === 'CHECKING' || state === 'BLOCKED') return SEMANTIC_COLORS.unknown;
-  return state === 'UNREADABLE' || state === 'MISALIGNED' ? SEMANTIC_COLORS.abstention : SEMANTIC_COLORS.brand;
+  return state === 'UNREADABLE' || state === 'MISALIGNED'
+    ? SEMANTIC_COLORS.abstention
+    : SEMANTIC_COLORS.brand;
 }
 
 export function resolvePresetKind(spotId: string, scenario: SimScenario): PresetArchKind {

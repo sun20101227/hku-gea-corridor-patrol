@@ -47,7 +47,6 @@ export function ModalShell({
   const [shaking, setShaking] = useState(false);
   const lastShakeKeyRef = useRef(shakeKey);
 
-  // Manage crisp exit spring before unmount
   useEffect(() => {
     if (open) {
       setMounted(true);
@@ -68,7 +67,6 @@ export function ModalShell({
     return () => window.clearTimeout(timer);
   }, [open, mounted, reducedMotion]);
 
-  // Trigger validation error shake whenever shakeKey increments
   useEffect(() => {
     if (shakeKey === lastShakeKeyRef.current) return;
     lastShakeKeyRef.current = shakeKey;
@@ -94,7 +92,7 @@ export function ModalShell({
       className={`fixed inset-0 ${zClass} flex items-center justify-center p-3 sm:p-4`}
       role="presentation"
     >
-      {/* Solid scrim (zero stacked backdrop-blur for Pi 5 GPU budget) */}
+      {/* Zero-blur tinted scrim (keeps Pi 5 strictly <= 1 blur/pixel) */}
       <div
         aria-hidden="true"
         onClick={closeOnBackdrop ? onClose : undefined}
@@ -103,7 +101,7 @@ export function ModalShell({
         }`}
       />
 
-      {/* Elevated glass dialog with pinned header/footer & scrollable body */}
+      {/* Liquid Glass Continuous Squircle Dialog with elastic spring pop-in */}
       <div
         ref={dialogRef}
         role="dialog"
@@ -112,7 +110,7 @@ export function ModalShell({
         aria-labelledby={ariaLabelledBy}
         tabIndex={-1}
         className={[
-          'glass-elevated relative z-10 flex max-h-[min(92dvh,760px)] w-full flex-col overflow-hidden rounded-[var(--radius-lg)] text-[var(--text-primary)] outline-none',
+          'glass-elevated squircle-modal relative z-10 flex max-h-[min(92dvh,760px)] w-full flex-col overflow-hidden text-[var(--text-primary)] outline-none',
           maxWidthClass,
           exiting ? 'modal-panel-exit' : 'modal-panel-enter',
           shaking ? 'animate-shake' : '',
@@ -125,7 +123,7 @@ export function ModalShell({
           <div className="shrink-0">{header}</div>
         ) : title ? (
           <div className="shrink-0 border-b border-[var(--border-subtle)] px-5 py-3.5">
-            <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+            <h2 className="text-[15px] font-semibold tracking-[var(--track-head)] text-[var(--text-primary)]">
               {title}
             </h2>
           </div>

@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import {
-  AlertOctagon, Archive, Check, CheckCircle2, ChevronDown, ChevronRight, Clock, Eye,
-  Flame, HelpCircle, Info, Loader2, Lock, MapPin, RefreshCw, Repeat, Shield, Volume2, X,
+  AlertOctagon, Archive, Camera, Check, CheckCircle2, ChevronRight, Clock, Eye,
+  Flame, HelpCircle, Info, Loader2, Lock, RefreshCw, Repeat, Volume2, X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { formatClock, formatDateTime, formatHazardScore, formatOccupancyPct, useLocale } from '../i18n';
@@ -27,33 +27,46 @@ const CATEGORY_META: Record<
   { zh: string; en: string; tone: SemanticTone; solid: string; Icon: typeof Flame }
 > = {
   flammable: { zh: '0 易燃物', en: '0 Flammable', tone: 'danger', solid: 'var(--sem-danger-solid)', Icon: Flame },
-  non_flammable: { zh: '1 不易燃物', en: '1 Non-Flammable', tone: 'info', solid: 'var(--sem-info-solid)', Icon: Shield },
+  non_flammable: { zh: '1 不易燃物', en: '1 Non-Flammable', tone: 'info', solid: 'var(--sem-info-solid)', Icon: Info },
   unknown: { zh: '认不出', en: 'Unknown', tone: 'warn', solid: 'var(--sem-warn-solid)', Icon: HelpCircle },
 };
 
 const FOCUS_RING =
-  'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)]';
+  'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]';
 
-function getSeverity(item: CleanupItem, isExitBlocked: boolean) {
-  if (isExitBlocked || item.hazard_score > SOUND_ALERT_MIN_SCORE) {
-    return { stripe: 'var(--sem-danger-solid)', scoreText: 'var(--sem-danger-text)', cardBorder: 'var(--sem-danger-border)' };
-  }
-  if (item.hazard_score >= 3.0 || item.category === 'unknown') {
-    return { stripe: 'var(--sem-warn-solid)', scoreText: 'var(--sem-warn-text)', cardBorder: 'var(--border-subtle)' };
-  }
-  return { stripe: 'var(--sem-info-solid)', scoreText: 'var(--sem-info-text)', cardBorder: 'var(--border-subtle)' };
+interface FlagDescriptor {
+  key: string;
+  tone: SemanticTone;
+  Icon: typeof Flame;
+  label: string;
+  title?: string;
 }
 
-function StatusPill({
-  tone, icon: Icon, label, title,
-}: { tone: SemanticTone; icon: typeof Flame; label: string; title?: string }) {
+function StatusPill({ tone, icon: Icon, label, title }: {
+  tone: SemanticTone; icon: typeof Flame; label: string; title?: string;
+}) {
   return (
     <span
-      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-[1px] text-[11px] font-semibold leading-[1.35]"
       style={toneStyle(tone)}
       title={title}
     >
       <Icon className="h-3 w-3 shrink-0" strokeWidth={2.2} />
+      <span>{label}</span>
+    </span>
+  );
+}
+
+function InlineFlagNote({ tone, icon: Icon, label, title }: {
+  tone: SemanticTone; icon: typeof Flame; label: string; title?: string;
+}) {
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap text-[11px] font-medium"
+      style={{ color: `var(--sem-${tone}-text)` }}
+      title={title}
+    >
+      <Icon className="h-3 w-3 shrink-0" strokeWidth={2.1} />
       <span>{label}</span>
     </span>
   );
@@ -76,8 +89,10 @@ export const CleanupItemCard = memo(function CleanupItemCard({
 
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [failedSnapUrl, setFailedSnapUrl] = useState<string | null>(null);
+  const [failedPlacerUrl, setFailedPlacerUrl] = useState<string | null>(null);
   const [confirmFacility, setConfirmFacility] = useState(false);
   const [submittingAction, setSubmittingAction] = useState<CleanupAction | null>(null);
+  const [isEscalating, setIsEscalating] = useState(false);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -103,17 +118,44 @@ export const CleanupItemCard = memo(function CleanupItemCard({
   const isRepeat = item.flags.includes('repeat_dumping');
   const needsHuman = item.flags.includes('needs_human') || item.category === 'unknown';
   const isHighSeverity = isExitBlocked || item.hazard_score > SOUND_ALERT_MIN_SCORE;
-  const severity = getSeverity(item, isExitBlocked);
-  const hasStatusPills = isExitBlocked || item.sound_alert || isRepeat || needsHuman;
+  const isMediumSeverity = !isHighSeverity && (item.hazard_score >= 3.0 || item.category === 'unknown');
+  const isLowRisk = !isHighSeverity && !isMediumSeverity;
+  const isHeroRank1 = isActive && displayRank === 1 && isHighSeverity;
+
+  // One-shot Rank #1 / high-severity escalation pulse (0 infinite loops)
+  const prevRankRef = useRef(displayRank);
+  const prevHighSevRef = useRef(isHighSeverity);
+  useEffect(() => {
+    const climbedToFirst = isActive && displayRank === 1 && prevRankRef.current > 1;
+    const crossedHighRisk = isActive && isHighSeverity && !prevHighSevRef.current;
+    prevRankRef.current = displayRank;
+    prevHighSevRef.current = isHighSeverity;
+    if (climbedToFirst || crossedHighRisk) {
+      setIsEscalating(true);
+    }
+  }, [displayRank, isHighSeverity, isActive]);
+
+  useEffect(() => {
+    if (!isEscalating) return;
+    const timer = window.setTimeout(() => setIsEscalating(false), 750);
+    return () => window.clearTimeout(timer);
+  }, [isEscalating]);
 
   const localizedSpot = spotLabel(item.spot_name);
   const occPct = Math.min(100, Math.max(0, Number.isFinite(item.occupancy_pct) ? item.occupancy_pct : 0));
   const occScale = occPct > 0 ? Math.max(0.02, occPct / 100) : 0;
   const isExitSpot = item.location_coeff >= 3.0 || item.spot_id === 'A' || item.spot_id === 'B';
   const markPct = isExitSpot ? EXIT_OBSTRUCTION_THRESHOLD_PCT : OTHER_OBSTRUCTION_THRESHOLD_PCT;
-  const hasSnapshot = Boolean(item.snapshot_url) && failedSnapUrl !== item.snapshot_url;
   const barColor = isExitBlocked ? 'var(--sem-danger-solid)' : cat.solid;
+
+  const hasSnapshot = Boolean(item.snapshot_url) && failedSnapUrl !== item.snapshot_url;
+  const hasPlacerPhoto = Boolean(item.person_snapshot_url) && failedPlacerUrl !== item.person_snapshot_url;
+  const evidenceCount = Number(hasSnapshot) + Number(hasPlacerPhoto);
+
   const isBusy = submittingAction !== null;
+  const rankIndexText = String(displayRank).padStart(2, '0');
+  const fullClock = formatClock(item.first_seen);
+  const shortClock = fullClock.length >= 5 ? fullClock.slice(0, 5) : fullClock;
 
   const handleGotoSpot = useCallback(() => {
     if (isWriteLocked) {
@@ -145,307 +187,497 @@ export const CleanupItemCard = memo(function CleanupItemCard({
     [isWriteLocked, item.id, onCleanupAction, openSignIn, submittingAction, t]
   );
 
+  // Strict max 2 semantic pills per row (non_flammable uses a quiet 6px cyan dot, 0 pill slots)
+  const useCategoryPill = item.category !== 'non_flammable' && isActive;
+  const flagDescriptors: FlagDescriptor[] = [];
+  if (isExitBlocked) {
+    flagDescriptors.push({ key: 'exit', tone: 'danger', Icon: AlertOctagon, label: t('堵塞通道', 'Blocks Exit') });
+  }
+  if (item.sound_alert) {
+    flagDescriptors.push({
+      key: 'chime', tone: 'danger', Icon: Volume2, label: t('响铃', 'Chime'),
+      title: t('当场响铃提醒已触发', 'Local alert chime active'),
+    });
+  }
+  if (isRepeat) {
+    flagDescriptors.push({ key: 'repeat', tone: 'warn', Icon: Repeat, label: t('反复堆放', 'Repeat') });
+  }
+  if (needsHuman && item.category !== 'unknown') {
+    flagDescriptors.push({ key: 'human', tone: 'warn', Icon: Eye, label: t('需人看', 'Needs Human') });
+  }
+  if (isConfirmed) {
+    flagDescriptors.push({ key: 'verified', tone: 'clear', Icon: Check, label: t('已核实', 'Verified') });
+  }
+
+  const remainingPillSlots = Math.max(0, 2 - (useCategoryPill ? 1 : 0));
+  const pillFlags = flagDescriptors.slice(0, remainingPillSlots);
+  const inlineFlags = flagDescriptors.slice(remainingPillSlots);
+
+  const scoreColor = !isActive
+    ? 'var(--text-muted)'
+    : isHighSeverity
+      ? 'var(--sem-danger-text)'
+      : isMediumSeverity
+        ? 'var(--sem-warn-text)'
+        : 'var(--sem-info-text)';
+
+  const rowPadding = isHeroRank1 ? 'py-3 px-3.5' : isLowRisk || !isActive ? 'py-2 px-3.5' : 'py-2.5 px-3.5';
+  const scoreClass = isHeroRank1
+    ? 'text-[30px] leading-[0.95] font-bold tracking-[-0.045em]'
+    : isLowRisk || !isActive
+      ? 'text-[17px] leading-none font-semibold tracking-[-0.025em]'
+      : 'text-[22px] leading-none font-semibold tracking-[-0.035em]';
+
+  const evidenceLabel = hasPlacerPhoto
+    ? evidenceCount === 2
+      ? t('证据 2', '2 Photos')
+      : t('含放置者图', 'Placer Photo')
+    : hasSnapshot
+      ? t('证据 1', '1 Photo')
+      : t('公式', 'Formula');
+
+  const evidenceTitle = hasPlacerPhoto
+    ? t('查看算分公式、现场抓拍与疑似放置者图', 'Inspect formula, scene photo & possible placer photo')
+    : hasSnapshot
+      ? t('查看算分公式与现场抓拍', 'Inspect score formula & scene photo')
+      : t('展开查看算分公式', 'Expand score breakdown');
+
   const detailsToggle = (
     <button
       type="button"
       onClick={() => setDetailsOpen((prev) => !prev)}
       aria-expanded={detailsOpen}
       aria-controls={detailsId}
-      className={`motion-press ml-auto inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] ${FOCUS_RING}`}
+      title={evidenceTitle}
+      className={`apple-press ml-auto inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 squircle-xs px-1.5 text-[11px] font-medium ${
+        evidenceCount > 0
+          ? 'text-[var(--text-secondary)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)]'
+          : 'text-[var(--text-muted)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)]'
+      } ${FOCUS_RING}`}
     >
-      <Info className="h-3 w-3 shrink-0" strokeWidth={2} />
-      <span>{hasSnapshot ? t('公式 / 截图', 'Formula / Photo') : t('公式', 'Formula')}</span>
-      <ChevronDown
-        className={`h-3 w-3 shrink-0 transition-transform duration-200 ${detailsOpen ? 'rotate-180' : ''}`}
+      {evidenceCount > 0 ? (
+        <Camera className="h-3 w-3 shrink-0 opacity-80" strokeWidth={2} />
+      ) : (
+        <Info className="h-3 w-3 shrink-0 opacity-75" strokeWidth={2} />
+      )}
+      <span>{evidenceLabel}</span>
+      <ChevronRight
+        className={`h-3 w-3 shrink-0 opacity-65 transition-transform duration-200 ${detailsOpen ? 'rotate-90' : ''}`}
         strokeWidth={2}
       />
     </button>
   );
 
-  const isTopDanger = displayRank === 1 && isHighSeverity && isActive;
-  const rankStyle: CSSProperties = isTopDanger
-    ? { backgroundColor: 'var(--sem-danger-solid)' }
-    : isActive
-      ? { backgroundColor: 'var(--text-primary)', color: 'var(--surface-card)' }
-      : { backgroundColor: 'var(--surface-control)', color: 'var(--text-muted)' };
+  const row3StateKey = !isActive
+    ? `resolved-${item.review_status}`
+    : isWriteLocked
+      ? 'locked'
+      : confirmFacility
+        ? 'confirm-facility'
+        : 'actions';
 
   return (
     <article
       data-flip-key={item.id}
-      className={`group relative overflow-hidden rounded-[var(--radius-md)] border bg-[var(--surface-card)] transition-[border-color,opacity] duration-200 ${isActive ? 'opacity-100' : 'opacity-75 hover:opacity-100'}`}
-      style={{
-        borderColor: isActive ? severity.cardBorder : 'var(--border-subtle)',
-        boxShadow: 'var(--elev-1)',
-      }}
+      className={`group relative transition-[background-color,border-color,opacity] duration-150 ease-out ${rowPadding} ${
+        isHeroRank1
+          ? 'bg-[color-mix(in_srgb,var(--sem-danger-solid)_3.5%,transparent)] hover:bg-[color-mix(in_srgb,var(--sem-danger-solid)_6%,transparent)] dark:bg-[color-mix(in_srgb,var(--sem-danger-solid)_7.5%,transparent)] dark:hover:bg-[color-mix(in_srgb,var(--sem-danger-solid)_11%,transparent)]'
+          : 'bg-transparent hover:bg-[var(--surface-control)]'
+      } ${isActive ? 'opacity-100' : 'opacity-70 hover:opacity-100'}`}
     >
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 left-0 w-[1.5px]"
-        style={{ backgroundColor: severity.stripe, opacity: isActive ? 1 : 0.45 }}
-      />
+      {/* Left accent rail: crisp 2.5px vermilion on Rank #1 hero with one-shot shimmer on escalation */}
+      {isActive && (isHighSeverity || isMediumSeverity) && (
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-y-0 left-0 overflow-hidden ${isHeroRank1 ? 'w-[2.5px]' : 'w-[1.5px]'} ${
+            isEscalating && isHighSeverity ? 'rank-rail-shimmer' : ''
+          }`}
+          style={{
+            backgroundColor: isHighSeverity ? 'var(--sem-danger-solid)' : 'var(--sem-warn-solid)',
+            opacity: isHeroRank1 ? 1 : 0.65,
+          }}
+        />
+      )}
 
-      <div className="px-3 py-2.5 pl-3.5">
-        {/* ROW 1: #Rank + Spot Jump + Category Pill (+ Verified) | 22px Animated Hazard Score */}
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 pt-0.5">
-            <span
-              className={`inline-flex h-5 min-w-[24px] shrink-0 items-center justify-center rounded-full px-1.5 font-mono text-[11px] font-bold ${isTopDanger ? 'text-white' : ''}`}
-              style={rankStyle}
-            >
-              #{displayRank}
-            </span>
-
-            <button
-              type="button"
-              onClick={handleGotoSpot}
-              className={`motion-press inline-flex max-w-full cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-medium ${FOCUS_RING}`}
-              style={
-                isActiveSpot
-                  ? toneStyle('brand')
-                  : { backgroundColor: 'var(--surface-control)', color: 'var(--text-primary)', borderColor: 'transparent' }
-              }
-              title={t(`切换至点位 ${item.spot_id}（${localizedSpot}）`, `Jump to Spot ${item.spot_id} (${localizedSpot})`)}
-            >
-              <MapPin className="h-3 w-3 shrink-0 opacity-80" strokeWidth={2.1} />
-              <span className="shrink-0 font-mono text-[11px] font-semibold">{item.spot_id}</span>
-              <span className="truncate">{localizedSpot}</span>
-              <ChevronRight className="h-3 w-3 shrink-0 opacity-55" />
-            </button>
-
-            <StatusPill tone={cat.tone} icon={cat.Icon} label={t(cat.zh, cat.en)} />
-            {isConfirmed && <StatusPill tone="clear" icon={Check} label={t('已核实', 'Verified')} />}
-          </div>
-
-          <div
-            className="flex shrink-0 items-baseline gap-0.5 pl-1 text-right"
-            style={{ color: severity.scoreText }}
-            title={t(
-              `火灾隐患分：${formatHazardScore(item.hazard_score)} 分`,
-              `Fire hazard score: ${formatHazardScore(item.hazard_score)} pts`
-            )}
+      {/* ROW 1: Architectural Index + Spot Jump + Category / Max-2 Semantic Pills | Sculptural Score */}
+      <div className="flex items-start justify-between gap-2.5">
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <span
+            className={`num-mono w-[20px] shrink-0 pt-[3px] text-[12px] leading-none ${
+              isHeroRank1
+                ? 'font-bold text-[var(--sem-danger-text)]'
+                : isLowRisk || !isActive
+                  ? 'font-medium text-[var(--text-dim)]'
+                  : 'font-semibold text-[var(--text-muted)]'
+            } ${isEscalating ? 'rank-escalation-pop' : ''}`}
+            aria-label={t(`第 ${displayRank} 位`, `Rank ${displayRank}`)}
           >
-            <AnimatedNumber
-              value={item.hazard_score}
-              format={formatHazardScore}
-              className="text-[22px] leading-none font-bold tracking-[-0.03em]"
-            />
-            <span className="text-[11px] font-semibold opacity-85">{t('分', 'pts')}</span>
+            {rankIndexText}
+          </span>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <button
+                type="button"
+                onClick={handleGotoSpot}
+                className={`group/spot apple-press inline-flex max-w-full cursor-pointer items-center gap-1 rounded-[var(--radius-xs)] text-left text-[13px] font-semibold leading-snug text-[var(--text-primary)] hover:text-[var(--sem-brand-text)] ${FOCUS_RING}`}
+                title={t(`切换至点位 ${item.spot_id}（${localizedSpot}）`, `Jump to Spot ${item.spot_id} (${localizedSpot})`)}
+              >
+                {isActiveSpot && (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--sem-brand-solid)]"
+                  />
+                )}
+                <span className="num-mono shrink-0 text-[12px] font-bold">{item.spot_id}</span>
+                <span className="truncate">{localizedSpot}</span>
+                <ChevronRight
+                  className="h-3 w-3 shrink-0 text-[var(--text-dim)] transition-transform duration-150 group-hover/spot:translate-x-[2px] group-hover/spot:text-[var(--sem-brand-text)]"
+                  strokeWidth={2}
+                />
+              </button>
+
+              {useCategoryPill ? (
+                <StatusPill tone={cat.tone} icon={cat.Icon} label={t(cat.zh, cat.en)} />
+              ) : (
+                <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] font-medium text-[var(--text-secondary)]">
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: cat.solid }}
+                  />
+                  <span>{t(cat.zh, cat.en)}</span>
+                </span>
+              )}
+
+              {pillFlags.map((flag) => (
+                <StatusPill
+                  key={flag.key}
+                  tone={flag.tone}
+                  icon={flag.Icon}
+                  label={flag.label}
+                  title={flag.title}
+                />
+              ))}
+
+              {inlineFlags.map((flag) => (
+                <InlineFlagNote
+                  key={flag.key}
+                  tone={flag.tone}
+                  icon={flag.Icon}
+                  label={flag.label}
+                  title={flag.title}
+                />
+              ))}
+            </div>
           </div>
         </div>
 
-        {/* ROW 2: Honest 0-100% GPU scaleX Occupancy Bar + Round + Clock */}
-        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
-          <div
-            className="relative h-1.5 min-w-[54px] flex-1 overflow-hidden rounded-full bg-[var(--surface-sunken)]"
-            title={t(
-              `占画面面积 ${formatOccupancyPct(occPct)}（通道堵塞判定线 ≥${markPct}%）`,
-              `Corridor occupancy ${formatOccupancyPct(occPct)} (obstruction mark ≥${markPct}%)`
-            )}
-          >
+        {/* Sculptural Proportional Hazard Score */}
+        <div
+          className={`flex shrink-0 items-baseline pl-1 text-right ${isEscalating ? 'score-climb-breath' : ''}`}
+          style={{ color: scoreColor }}
+          title={t(
+            `火灾隐患分：${formatHazardScore(item.hazard_score)} 分`,
+            `Fire hazard score: ${formatHazardScore(item.hazard_score)} pts`
+          )}
+        >
+          <AnimatedNumber
+            value={item.hazard_score}
+            format={formatHazardScore}
+            variant="display"
+            className={scoreClass}
+          />
+          <span className="ml-1 text-[11px] font-medium text-[var(--text-muted)]">
+            {t('分', 'pts')}
+          </span>
+        </div>
+      </div>
+
+      {/* ROW 2: Leica-Style Precision Occupancy Meter (>= 120px) + Round + Clock */}
+      <div className="mt-2 flex items-center gap-2.5 pl-[28px] text-[11.5px] text-[var(--text-secondary)]">
+        <div
+          className="relative h-[3px] min-w-[120px] flex-1 rounded-[1.5px] bg-[var(--surface-sunken)]"
+          title={t(
+            `占画面面积 ${formatOccupancyPct(occPct)}（堵塞判定线 ≥${markPct}%）`,
+            `Frame occupancy ${formatOccupancyPct(occPct)} (obstruction mark ≥${markPct}%)`
+          )}
+        >
+          <div className="h-full w-full overflow-hidden rounded-[1.5px]">
             <div
-              className="h-full w-full origin-left rounded-full transition-transform duration-300 ease-out"
+              className="h-full w-full origin-left rounded-[1.5px] transition-transform duration-300 ease-out"
               style={{ transform: `scaleX(${occScale})`, backgroundColor: barColor }}
             />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 w-[1px] bg-[var(--border-strong)] opacity-75"
-              style={{ left: `${markPct}%` }}
-            />
           </div>
-
-          <span className="shrink-0 font-mono text-[11px] font-semibold text-[var(--text-primary)]">
-            {formatOccupancyPct(occPct)}
-          </span>
           <span
-            className="shrink-0 font-mono text-[11px] font-semibold"
-            style={{
-              color: item.rounds_present >= SOUND_ALERT_MIN_ROUNDS ? 'var(--sem-danger-text)' : 'var(--text-secondary)',
-            }}
-          >
-            {t(`第 ${item.rounds_present} 轮`, `Round ${item.rounds_present}`)}
-          </span>
-          <span
-            className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[11px] text-[var(--text-muted)]"
-            title={t(`首次发现：${formatDateTime(item.first_seen)}`, `First seen: ${formatDateTime(item.first_seen)}`)}
-          >
-            <Clock className="h-3 w-3 opacity-70" strokeWidth={1.9} />
-            <span>{formatClock(item.first_seen)}</span>
-          </span>
-          {!hasStatusPills && detailsToggle}
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-[2px] h-[7px] w-[1.5px] rounded-full bg-[var(--text-secondary)]"
+            style={{ left: `${markPct}%` }}
+          />
         </div>
 
-        {/* Critical Status Pills (when triggered) + Details Toggle */}
-        {hasStatusPills && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-            {isExitBlocked && <StatusPill tone="danger" icon={AlertOctagon} label={t('堵塞通道', 'Blocks Exit')} />}
-            {item.sound_alert && (
-              <StatusPill tone="danger" icon={Volume2} label={t('响铃', 'Chime')} title={t('当场响铃提醒已触发', 'Local alert chime active')} />
-            )}
-            {isRepeat && <StatusPill tone="warn" icon={Repeat} label={t('反复堆放', 'Repeat Dumping')} />}
-            {needsHuman && <StatusPill tone="warn" icon={Eye} label={t('需人看', 'Needs Human')} />}
+        <span className="num-mono shrink-0 text-[11.5px] font-semibold text-[var(--text-primary)]">
+          {formatOccupancyPct(occPct)}
+        </span>
+
+        <span
+          className="shrink-0 whitespace-nowrap text-[11.5px] font-medium"
+          style={{
+            color:
+              item.rounds_present >= SOUND_ALERT_MIN_ROUNDS && isActive
+                ? 'var(--sem-danger-text)'
+                : 'var(--text-muted)',
+          }}
+        >
+          {t('第 ', 'Round ')}
+          <span className="num-mono font-semibold">{item.rounds_present}</span>
+          {t(' 轮', '')}
+        </span>
+
+        <span
+          className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--text-muted)]"
+          title={t(`首次发现：${formatDateTime(item.first_seen)}`, `First seen: ${formatDateTime(item.first_seen)}`)}
+        >
+          <Clock className="h-3 w-3 opacity-80" strokeWidth={1.9} />
+          <span className="num-mono">{fullClock}</span>
+        </span>
+      </div>
+
+      {/* ROW 3: 1 Quiet Primary + 3 Ghost Hairline Actions (h-7 / 28px) + Evidence/Formula Trigger */}
+      <div
+        key={row3StateKey}
+        className="mt-2 flex items-center gap-1 pl-[28px] animate-[modal-fade-in_160ms_var(--ease-settle)_both]"
+      >
+        {!isActive ? (
+          <>
+            <CleanupResolvedStamp status={item.review_status} />
+            {detailsToggle}
+          </>
+        ) : isWriteLocked ? (
+          <>
+            <button
+              type="button"
+              onClick={() =>
+                openSignIn(t('请以管理员身份登录以处置清理项', 'Sign in as admin to manage cleanup items'))
+              }
+              className={`apple-press inline-flex h-7 cursor-pointer items-center gap-1.5 squircle-xs border border-[var(--border-subtle)] bg-transparent px-2.5 text-[11.5px] font-medium text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] ${FOCUS_RING}`}
+            >
+              <Lock className="h-3 w-3 shrink-0" strokeWidth={2.1} />
+              <span>{t('管理员登录后可处置', 'Sign in to manage')}</span>
+            </button>
+            {detailsToggle}
+          </>
+        ) : confirmFacility ? (
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void runAction('new_facility')}
+              className={`apple-press inline-flex h-7 cursor-pointer items-center justify-center gap-1 squircle-xs border px-2.5 text-[11.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS_RING}`}
+              style={toneStyle('brand')}
+            >
+              {submittingAction === 'new_facility' ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3 w-3 shrink-0" strokeWidth={2.2} />
+              )}
+              <span>{t('确认覆盖基准？', 'Overwrite baseline?')}</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setConfirmFacility(false)}
+              className={`apple-press inline-flex h-7 shrink-0 cursor-pointer items-center justify-center squircle-xs px-2 text-[11.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS_RING}`}
+            >
+              {t('取消', 'Cancel')}
+            </button>
+            {detailsToggle}
+          </div>
+        ) : (
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+            {/* Primary Action: 已清 / Clear — Machined Obsidian Ink on #1 urgent, neutral hairline on #2+ */}
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void runAction('mark_cleared')}
+              className={`group/clear apple-press inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1 whitespace-nowrap squircle-xs px-2.5 text-[11.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-60 ${
+                isHeroRank1
+                  ? 'bg-[var(--action-primary-bg)] text-[var(--action-primary-fg)] hover:opacity-90'
+                  : 'border border-[var(--border-strong)] bg-transparent text-[var(--text-primary)] hover:border-[var(--sem-clear-border)] hover:bg-[var(--sem-clear-tint)] hover:text-[var(--sem-clear-text)]'
+              } ${FOCUS_RING}`}
+              title={t(
+                '标记已清理（若下次复堆将计入反复堆放历史）',
+                'Mark cleared (logs event for repeat-dumping history)'
+              )}
+            >
+              {submittingAction === 'mark_cleared' ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+              ) : (
+                <CheckCircle2
+                  className={`h-3 w-3 shrink-0 transition-colors duration-150 ${
+                    isHeroRank1 ? 'group-hover/clear:text-[var(--sem-clear-text)]' : ''
+                  }`}
+                  strokeWidth={2.2}
+                />
+              )}
+              <span>{t('已清', 'Clear')}</span>
+            </button>
+
+            {/* Ghost 1: 核实 / Verify (对) */}
+            <button
+              type="button"
+              disabled={isBusy || isConfirmed}
+              aria-pressed={isConfirmed}
+              onClick={() => void runAction('confirm_correct')}
+              className={`apple-press inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1 whitespace-nowrap squircle-xs bg-transparent px-1.5 text-[11.5px] font-medium disabled:cursor-not-allowed ${
+                isConfirmed
+                  ? 'text-[var(--sem-clear-text)] opacity-85'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--sem-clear-tint)] hover:text-[var(--sem-clear-text)] disabled:opacity-55'
+              } ${FOCUS_RING}`}
+              title={
+                isConfirmed
+                  ? t('已核实准确，可继续标记已清', 'Already verified — still ready to mark cleared')
+                  : t('确认分类与隐患分准确（对）', 'Confirm class and hazard score are accurate')
+              }
+            >
+              {submittingAction === 'confirm_correct' ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+              ) : (
+                <Check className="h-3 w-3 shrink-0" strokeWidth={2.3} />
+              )}
+              <span>{isConfirmed ? t('已核实', 'Verified') : t('核实', 'Verify')}</span>
+            </button>
+
+            {/* Ghost 2: 误报 / Wrong (认错了) */}
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void runAction('mark_wrong')}
+              className={`apple-press inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-0.5 whitespace-nowrap squircle-xs bg-transparent px-1.5 text-[11.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--sem-warn-tint)] hover:text-[var(--sem-warn-text)] disabled:cursor-not-allowed disabled:opacity-55 ${FOCUS_RING}`}
+              title={t('标记识别有误（认错了）并归档待复查', 'Mark wrong and archive for review')}
+            >
+              {submittingAction === 'mark_wrong' ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+              ) : (
+                <X className="h-3 w-3 shrink-0" strokeWidth={2.3} />
+              )}
+              <span>{t('误报', 'Wrong')}</span>
+            </button>
+
+            {/* Ghost 3: 新设施 / Facility (这是新设施 — 2-click protected) */}
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setConfirmFacility(true)}
+              className={`apple-press inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-0.5 whitespace-nowrap squircle-xs bg-transparent px-1.5 text-[11.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--sem-brand-tint)] hover:text-[var(--sem-brand-text)] disabled:cursor-not-allowed disabled:opacity-55 ${FOCUS_RING}`}
+              title={t(
+                '确认为楼道固定新设施并覆盖该点位基准图（需二次确认）',
+                'Confirm permanent facility and overwrite spot baseline (requires 2nd click)'
+              )}
+            >
+              <RefreshCw className="h-3 w-3 shrink-0" strokeWidth={2.1} />
+              <span>{t('新设施', 'Facility')}</span>
+            </button>
+
             {detailsToggle}
           </div>
         )}
+      </div>
 
-        {/* Expandable §5.3 Formula & Optional Snapshot (<Collapsible>) */}
-        <Collapsible open={detailsOpen} id={detailsId}>
-          <div className="mt-2 flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-2">
-            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
-              <span className="text-[var(--text-muted)]">
-                {t('易燃 × 占画面% × 位置 × 轮数 ÷ 10', 'Flammable × Occ% × Loc × Round ÷ 10')}
+      {/* Expandable Formula Rail + Side-by-Side Hazard & Placer Evidence Pair */}
+      <Collapsible open={detailsOpen} id={detailsId}>
+        <div className="mt-2.5 ml-[28px] border-t border-[var(--border-subtle)] pt-2">
+          {/* Factor-labeled hairline formula rail (zero sunken box) */}
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px]">
+            <div className="flex flex-wrap items-center gap-x-1.5 text-[var(--text-muted)]">
+              <span>
+                {t('易燃', 'Flam')}{' '}
+                <span className="num-mono font-semibold text-[var(--text-primary)]">
+                  {item.flammable_coeff.toFixed(1)}
+                </span>
               </span>
-              <span className="font-mono font-semibold text-[var(--text-primary)]">
-                {item.flammable_coeff.toFixed(1)} × {formatOccupancyPct(occPct)} ×{' '}
-                {item.location_coeff.toFixed(1)} × {item.round_coeff.toFixed(1)} ÷ 10 ={' '}
-                {formatHazardScore(item.hazard_score)}
+              <span aria-hidden="true" className="text-[var(--text-dim)]">×</span>
+              <span>
+                {t('占', 'Occ')}{' '}
+                <span className="num-mono font-semibold text-[var(--text-primary)]">
+                  {formatOccupancyPct(occPct)}
+                </span>
               </span>
+              <span aria-hidden="true" className="text-[var(--text-dim)]">×</span>
+              <span>
+                {t('位置', 'Loc')}{' '}
+                <span className="num-mono font-semibold text-[var(--text-primary)]">
+                  {item.location_coeff.toFixed(1)}
+                </span>
+              </span>
+              <span aria-hidden="true" className="text-[var(--text-dim)]">×</span>
+              <span>
+                {t('轮', 'Rd')}{' '}
+                <span className="num-mono font-semibold text-[var(--text-primary)]">
+                  {item.round_coeff.toFixed(1)}
+                </span>
+              </span>
+              <span aria-hidden="true" className="text-[var(--text-dim)]">÷ 10</span>
             </div>
-            {hasSnapshot && (
-              <div className="overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-card)]">
-                <img
-                  src={item.snapshot_url ?? undefined}
-                  alt={t(`${localizedSpot} 巡检抓拍图`, `${localizedSpot} inspection snapshot`)}
-                  loading="lazy"
-                  onError={() => setFailedSnapUrl(item.snapshot_url)}
-                  className="max-h-44 w-full bg-[var(--surface-sunken)] object-contain"
-                />
-                <div className="flex items-center justify-between px-2 py-1 font-mono text-[11px] text-[var(--text-muted)]">
-                  <span>{item.spot_id} · {t(cat.zh, cat.en)}</span>
-                  <span>{formatDateTime(item.first_seen)}</span>
-                </div>
-              </div>
-            )}
-            {item.person_snapshot_url && (
-              <div className="overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-card)]">
-                <img
-                  src={item.person_snapshot_url}
-                  alt={t('物品出现前在这里拍到的人', 'Person seen here before the item appeared')}
-                  loading="lazy"
-                  className="max-h-44 w-full bg-[var(--surface-sunken)] object-contain"
-                />
-                <div className="px-2 py-1 text-[11px] leading-snug text-[var(--text-muted)]">
-                  {t(
-                    '可能的放置者：物品出现前 3 分钟内，最后一次在这个点位拍到的人（仅供参考，不做身份识别）',
-                    'Possible placer: the last person seen at this spot within 3 minutes before the item appeared (for reference only; no identification)'
-                  )}
-                </div>
-              </div>
-            )}
+
+            <span className="num-mono font-semibold text-[var(--text-primary)]">
+              = {formatHazardScore(item.hazard_score)}
+            </span>
           </div>
-        </Collapsible>
 
-        {/* ROW 3: §5.6 Ergonomic Action Bar | Locked-Admin Strip | Resolved Stamp */}
-        <div className="mt-2 border-t border-[var(--border-subtle)] pt-2">
-          {!isActive ? (
-            <CleanupResolvedStamp status={item.review_status} />
-          ) : isWriteLocked ? (
-            <button
-              type="button"
-              onClick={() => openSignIn(t('请以管理员身份登录以处置清理项', 'Sign in as admin to manage cleanup items'))}
-              className={`motion-press inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-control)] px-3 text-[12px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-control-hover)] hover:text-[var(--text-primary)] ${FOCUS_RING}`}
-            >
-              <Lock className="h-3.5 w-3.5 shrink-0" strokeWidth={2.1} />
-              <span>{t('管理员登录后可处置', 'Sign in as admin to manage')}</span>
-            </button>
-          ) : confirmFacility ? (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => void runAction('new_facility')}
-                className={`motion-press inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-sm)] px-3 text-[12px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS_RING}`}
-                style={{ backgroundColor: 'var(--sem-brand-solid)' }}
-              >
-                {submittingAction === 'new_facility' ? (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
+          {/* Side-by-Side Evidence Pair (aspect-[4/3] object-cover, zero letterboxing) */}
+          {evidenceCount > 0 && (
+            <div className="mt-2">
+              <div className="grid grid-cols-2 gap-2">
+                {hasSnapshot && (
+                  <figure className="m-0 overflow-hidden">
+                    <div className="overflow-hidden squircle-xs border border-[var(--border-subtle)] bg-[var(--surface-aperture)]">
+                      <img
+                        src={item.snapshot_url ?? undefined}
+                        alt={t(`${localizedSpot} 现场抓拍`, `${localizedSpot} scene snapshot`)}
+                        loading="lazy"
+                        onError={() => setFailedSnapUrl(item.snapshot_url)}
+                        className="aspect-[4/3] w-full object-cover"
+                      />
+                    </div>
+                    <figcaption className="mt-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span>{t('现场抓拍', 'Scene')}</span>
+                      <span className="num-mono text-[var(--text-muted)]">{shortClock}</span>
+                    </figcaption>
+                  </figure>
                 )}
-                <span>{t('确认覆盖基准？', 'Overwrite baseline?')}</span>
-              </button>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => setConfirmFacility(false)}
-                className={`motion-press inline-flex h-9 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-control)] px-3 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-control-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS_RING}`}
-              >
-                {t('取消', 'Cancel')}
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => void runAction('mark_cleared')}
-                className={`motion-press inline-flex h-9 min-w-[70px] flex-[1.2_1_70px] cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-[var(--radius-sm)] px-2.5 text-[12px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS_RING}`}
-                style={{ backgroundColor: 'var(--sem-clear-solid)' }}
-                title={t('标记已清理（若下次复堆将计入反复堆放历史）', 'Mark cleared (logs event for repeat-dumping history)')}
-              >
-                {submittingAction === 'mark_cleared' ? (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" strokeWidth={2.3} />
-                )}
-                <span>{t('已清', 'Cleared')}</span>
-              </button>
 
-              <button
-                type="button"
-                disabled={isBusy || isConfirmed}
-                aria-pressed={isConfirmed}
-                onClick={() => void runAction('confirm_correct')}
-                className={`motion-press inline-flex h-9 flex-[0.85_1_auto] cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-[var(--radius-sm)] border px-2 text-[11.5px] font-medium disabled:cursor-not-allowed disabled:opacity-65 ${FOCUS_RING}`}
-                style={
-                  isConfirmed
-                    ? toneStyle('clear')
-                    : { backgroundColor: 'var(--surface-control)', color: 'var(--text-primary)', borderColor: 'var(--border-subtle)' }
-                }
-                title={
-                  isConfirmed
-                    ? t('已核实准确，可继续标记已清', 'Already verified — still ready to mark cleared')
-                    : t('确认分类与隐患分准确', 'Confirm class and hazard score are accurate')
-                }
-              >
-                {submittingAction === 'confirm_correct' ? (
-                  <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-                ) : (
-                  <Check className="h-3 w-3 shrink-0" strokeWidth={2.4} />
+                {hasPlacerPhoto && (
+                  <figure className="m-0 overflow-hidden">
+                    <div className="overflow-hidden squircle-xs border border-[var(--border-subtle)] bg-[var(--surface-aperture)]">
+                      <img
+                        src={item.person_snapshot_url ?? undefined}
+                        alt={t('疑似放置者抓拍', 'Possible placer snapshot')}
+                        loading="lazy"
+                        onError={() => setFailedPlacerUrl(item.person_snapshot_url ?? null)}
+                        className="aspect-[4/3] w-full object-cover"
+                      />
+                    </div>
+                    <figcaption className="mt-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span>{t('疑似放置者', 'Placer')}</span>
+                      <span className="text-[var(--text-muted)]">
+                        <span className="num-mono">{t('≤3min', '≤3m')}</span>
+                        {t('前', ' ago')}
+                      </span>
+                    </figcaption>
+                  </figure>
                 )}
-                <span>{isConfirmed ? t('已核实', 'Verified') : t('对', 'Correct')}</span>
-              </button>
+              </div>
 
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => void runAction('mark_wrong')}
-                className={`motion-press inline-flex h-9 flex-[0.9_1_auto] cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-[var(--radius-sm)] border px-2 text-[11.5px] font-medium disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS_RING}`}
-                style={toneStyle('warn')}
-                title={t('标记识别有误并归档待复查', 'Mark wrong and archive for review')}
-              >
-                {submittingAction === 'mark_wrong' ? (
-                  <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-                ) : (
-                  <X className="h-3 w-3 shrink-0" strokeWidth={2.4} />
-                )}
-                <span>{t('认错了', 'Wrong')}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => setConfirmFacility(true)}
-                className={`motion-press inline-flex h-9 flex-[1.1_1_auto] cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-[var(--radius-sm)] border px-2 text-[11.5px] font-medium disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS_RING}`}
-                style={toneStyle('brand')}
-                title={t('确认为楼道固定新设施并覆盖该点位基准图（需二次确认）', 'Confirm permanent facility and overwrite spot baseline (requires 2nd click)')}
-              >
-                <RefreshCw className="h-3 w-3 shrink-0" strokeWidth={2.2} />
-                <span>{t('这是新设施', 'New Facility')}</span>
-              </button>
+              {hasPlacerPhoto && (
+                <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--text-dim)]">
+                  {t('仅供参考 · 不做身份识别', 'Reference only · No face ID')}
+                </p>
+              )}
             </div>
           )}
         </div>
-      </div>
+      </Collapsible>
     </article>
   );
 });
@@ -453,12 +685,12 @@ export const CleanupItemCard = memo(function CleanupItemCard({
 function CleanupResolvedStamp({ status }: { status: CleanupItem['review_status'] }) {
   const { t } = useLocale();
   if (status === 'mark_wrong') {
-    return <StatusPill tone="warn" icon={Archive} label={t('已标记认错 · 归档复查', 'Marked Wrong · Archived')} />;
+    return <InlineFlagNote tone="warn" icon={Archive} label={t('已标记误报 · 归档复查', 'Marked Wrong · Archived')} />;
   }
   if (status === 'new_facility') {
-    return <StatusPill tone="brand" icon={RefreshCw} label={t('已确认为新设施 · 基准图已更新', 'New Facility · Baseline Refreshed')} />;
+    return <InlineFlagNote tone="brand" icon={RefreshCw} label={t('已确认为新设施 · 基准已更新', 'Facility · Baseline Refreshed')} />;
   }
-  return <StatusPill tone="clear" icon={CheckCircle2} label={t('已清理 · 恢复畅通', 'Cleared · Corridor Clear')} />;
+  return <InlineFlagNote tone="clear" icon={CheckCircle2} label={t('已清理 · 恢复畅通', 'Cleared · Corridor Clear')} />;
 }
 
 export interface IncidentCardProps {

@@ -12,6 +12,13 @@ import {
   type Rect,
 } from './primitives';
 
+export interface ArchLayout {
+  floorFarY: number;
+  backWall: Rect;
+  arucoRect: Rect | null;
+  signRect: Rect | null;
+}
+
 const TILE_DEPTHS = [0.08, 0.19, 0.33, 0.5, 0.7, 0.9];
 const PANEL_DEPTHS = [0.16, 0.36, 0.6, 0.84];
 const LED_SEGS: readonly (readonly [number, number])[] = [[0.1, 0.24], [0.36, 0.54], [0.68, 0.9]];
@@ -27,30 +34,56 @@ export function drawCorridorArchitecture(
   arucoHighlight: boolean,
   dimFactor: number,
   locale: Locale
-): { floorFarY: number } {
+): ArchLayout {
   const bw = w * 0.38, bh = h * 0.4;
   const bx1 = vpX - bw * 0.5, bx2 = vpX + bw * 0.5;
   const by1 = vpY - bh * 0.45, by2 = vpY + bh * 0.55;
   const tl: Pt = { x: 0, y: 0 }, tr: Pt = { x: w, y: 0 }, bl: Pt = { x: 0, y: h }, br: Pt = { x: w, y: h };
   const btl: Pt = { x: bx1, y: by1 }, btr: Pt = { x: bx2, y: by1 }, bbl: Pt = { x: bx1, y: by2 }, bbr: Pt = { x: bx2, y: by2 };
   const isUnk = presetKind === 'unknown_spot';
+  const ledPower = 1 - dimFactor * 0.88;
 
-  // 1. Perspective room shell (ceiling, terrazzo floor, left/right walls)
-  fillQuad(ctx, [tl, tr, btr, btl], makeGrad(ctx, 0, 0, 0, by1, isUnk ? [[0, '#dcd8cf'], [1, '#c3beb4']] : [[0, '#eef1f5'], [0.65, '#dce2ea'], [1, '#c4ccd7']]));
-  fillQuad(ctx, [bbl, bbr, br, bl], makeGrad(ctx, 0, by2, 0, h, isUnk ? [[0, '#a6a095'], [1, '#bfb8ac']] : [[0, '#a6afb9'], [0.35, '#bec6cf'], [0.75, '#cfd5dd'], [1, '#bcc3cd']]));
+  // 1. Ceiling & polished terrazzo floor
+  fillQuad(
+    ctx,
+    [tl, tr, btr, btl],
+    makeGrad(ctx, 0, 0, 0, by1, isUnk ? [[0, '#dcd8cf'], [1, '#c3beb4']] : [[0, '#eef1f5'], [0.65, '#dce2ea'], [1, '#c4ccd7']])
+  );
+  fillQuad(
+    ctx,
+    [bbl, bbr, br, bl],
+    makeGrad(ctx, 0, by2, 0, h, isUnk ? [[0, '#a6a095'], [1, '#bfb8ac']] : [[0, '#a4adb8'], [0.35, '#bbc3cd'], [0.75, '#cad1da'], [1, '#b8c0ca']])
+  );
 
+  // Dampened terrazzo specular reflections, tile seams, and safety-lane edge stripes
   ctx.save();
   tracePoly(ctx, [bbl, bbr, br, bl]);
   ctx.clip();
-  if (!isUnk) {
-    ctx.fillStyle = makeGrad(ctx, vpX - w * 0.18, by2, vpX + w * 0.18, by2, [
-      [0, 'rgba(255,255,255,0)'],
-      [0.5, `rgba(255,255,255,${(0.24 * (1 - dimFactor * 0.85)).toFixed(3)})`],
-      [1, 'rgba(255,255,255,0)'],
-    ]);
-    ctx.fillRect(0, by2, w, h - by2);
+  if (!isUnk && ledPower > 0.08) {
+    // 3 dampened floor specular pools matching overhead recessed troffers
+    for (let i = 0; i < LED_SEGS.length; i++) {
+      const [d0, d1] = LED_SEGS[i];
+      const dMid = (d0 + d1) * 0.5;
+      const isEmerg = i === 1;
+      const poolAlpha = (dimFactor > 0.5 ? (isEmerg ? 0.055 : 0.01) : 0.14) * (0.75 + dMid * 0.35);
+      const fl = lerpPt(bbl, bl, dMid), fr = lerpPt(bbr, br, dMid);
+      const cx = (fl.x + fr.x) * 0.5, cy = (fl.y + fr.y) * 0.5;
+      const rx = (fr.x - fl.x) * 0.24, ry = Math.max(12, (h - by2) * (0.1 + dMid * 0.12));
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(rx, ry);
+      const refG = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
+      refG.addColorStop(0, `rgba(255, 251, 242, ${poolAlpha.toFixed(3)})`);
+      refG.addColorStop(0.6, `rgba(248, 250, 252, ${(poolAlpha * 0.32).toFixed(3)})`);
+      refG.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = refG;
+      ctx.beginPath();
+      ctx.arc(0, 0, 1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
   }
-  ctx.strokeStyle = 'rgba(71, 85, 105, 0.14)';
+  ctx.strokeStyle = 'rgba(71, 85, 105, 0.13)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   for (const d of TILE_DEPTHS) {
@@ -64,13 +97,21 @@ export function drawCorridorArchitecture(
   ctx.stroke();
   if (!isUnk) {
     for (const [f0, n0] of [[0.085, 0.085], [0.903, 0.9]] as const) {
-      fillQuad(ctx, [lerpPt(bbl, bbr, f0), lerpPt(bl, br, n0), lerpPt(bl, br, n0 + 0.015), lerpPt(bbl, bbr, f0 + 0.012)], 'rgba(217, 164, 38, 0.54)');
+      fillQuad(
+        ctx,
+        [lerpPt(bbl, bbr, f0), lerpPt(bl, br, n0), lerpPt(bl, br, n0 + 0.015), lerpPt(bbl, bbr, f0 + 0.012)],
+        'rgba(217, 164, 38, 0.48)'
+      );
     }
   }
   ctx.restore();
 
-  fillQuad(ctx, [tl, btl, bbl, bl], makeGrad(ctx, 0, 0, bx1, 0, isUnk ? [[0, '#d5d0c7'], [1, '#b6b0a5']] : [[0, '#dfe4eb'], [0.6, '#cfd6df'], [1, '#b4bdc9']]));
-  fillQuad(ctx, [btr, tr, br, bbr], makeGrad(ctx, w, 0, bx2, 0, isUnk ? [[0, '#cfc9bf'], [1, '#afa99e']] : [[0, '#d8dee6'], [0.6, '#c7cfd9'], [1, '#aeb7c4']]));
+  // 2. Left & right walls + scalloped warm-neutral ceiling troffer wall-wash cones
+  fillQuad(ctx, [tl, btl, bbl, bl], makeGrad(ctx, 0, 0, bx1, 0, isUnk ? [[0, '#d5d0c7'], [1, '#b6b0a5']] : [[0, '#dce2e9'], [0.6, '#ccd3dc'], [1, '#b1bac6']]));
+  fillQuad(ctx, [btr, tr, br, bbr], makeGrad(ctx, w, 0, bx2, 0, isUnk ? [[0, '#cfc9bf'], [1, '#afa99e']] : [[0, '#d5dce4'], [0.6, '#c4ccd6'], [1, '#abb4c1']]));
+
+  drawWallWashCones(ctx, [tl, btl, bbl, bl], btl, tl, bbl, bl, dimFactor, ledPower);
+  drawWallWashCones(ctx, [btr, tr, br, bbr], btr, tr, bbr, br, dimFactor, ledPower);
 
   ctx.strokeStyle = 'rgba(51, 65, 85, 0.13)';
   ctx.lineWidth = 1;
@@ -86,7 +127,6 @@ export function drawCorridorArchitecture(
   fillQuad(ctx, [bbr, lerpPt(bbr, btr, 0.06), lerpPt(br, tr, 0.055), br], isUnk ? '#615d56' : '#3f4d61');
 
   // Ceiling recessed linear LED troffers
-  const ledPower = 1 - dimFactor * 0.88;
   for (let i = 0; i < LED_SEGS.length; i++) {
     const [d0, d1] = LED_SEGS[i], isEmerg = i === 1;
     const alpha = dimFactor > 0.5 ? (isEmerg ? 0.32 : 0.06) : 0.94;
@@ -94,18 +134,18 @@ export function drawCorridorArchitecture(
     const r0 = lerpPt(lerpPt(btl, btr, 0.62), lerpPt(tl, tr, 0.61), d0);
     const l1 = lerpPt(lerpPt(btl, btr, 0.38), lerpPt(tl, tr, 0.39), d1);
     const r1 = lerpPt(lerpPt(btl, btr, 0.62), lerpPt(tl, tr, 0.61), d1);
-    fillQuad(ctx, [l0, r0, r1, l1], `rgba(255,253,248,${alpha})`, 'rgba(148,163,184,0.34)');
+    fillQuad(ctx, [l0, r0, r1, l1], `rgba(255,252,246,${alpha})`, 'rgba(148,163,184,0.34)');
     if (ledPower > 0.15 || isEmerg) {
       const cx = (l0.x + r0.x + l1.x + r1.x) * 0.25, cy = (l0.y + r0.y + l1.y + r1.y) * 0.25;
-      const rad = Math.max(22, (r1.x - l1.x) * 1.1);
+      const rad = Math.max(22, (r1.x - l1.x) * 1.15);
       const glow = ctx.createRadialGradient(cx, cy, 2, cx, cy, rad);
-      glow.addColorStop(0, `rgba(255,254,245,${dimFactor > 0.5 ? 0.12 : 0.22})`);
-      glow.addColorStop(1, 'rgba(255,254,245,0)');
+      glow.addColorStop(0, `rgba(255,252,242,${dimFactor > 0.5 ? 0.11 : 0.22})`);
+      glow.addColorStop(1, 'rgba(255,252,242,0)');
       ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.fill();
     }
   }
 
-  // 2. Back wall + soft 4-edge corner ambient occlusion
+  // 3. Back wall + soft 4-edge corner ambient occlusion
   ctx.fillStyle = makeGrad(ctx, bx1, by1, bx1, by2, isUnk ? [[0, '#c7c2b8'], [1, '#b4afa4']] : [[0, '#c0c8d4'], [1, '#aeb8c6']]);
   ctx.fillRect(bx1, by1, bw, bh);
   const aoW = Math.max(10, bw * 0.08), aoH = Math.max(10, bh * 0.12);
@@ -122,16 +162,127 @@ export function drawCorridorArchitecture(
   ctx.lineWidth = 1;
   ctx.strokeRect(bx1, by1, bw, bh);
 
-  // 3. Preset landmark (A stairwell, B fire exit, C static corridor end, or unknown)
-  drawLandmark(ctx, { x: bx1, y: by1, w: bw, h: bh }, { btl, btr, bbl, bbr, tl, tr, bl, br }, vpX, presetKind, arucoId, arucoHighlight, locale);
-  return { floorFarY: by2 };
+  // 4. Preset landmark (A stairwell, B fire exit, C static corridor end, or unknown)
+  const backWall: Rect = { x: bx1, y: by1, w: bw, h: bh };
+  const { arucoRect, signRect } = drawLandmark(
+    ctx,
+    backWall,
+    { btl, btr, bbl, bbr, tl, tr, bl, br },
+    vpX,
+    presetKind,
+    arucoId,
+    arucoHighlight,
+    locale
+  );
+  return { floorFarY: by2, backWall, arucoRect, signRect };
 }
 
-function placePierMarker(ctx: CanvasRenderingContext2D, pierX: number, pierW: number, y: number, id: number, hi: boolean): void {
+/** Scalloped warm-neutral ceiling troffer wall-wash cones clipped to each side wall. */
+function drawWallWashCones(
+  ctx: CanvasRenderingContext2D,
+  wallQuad: readonly [Pt, Pt, Pt, Pt],
+  farTop: Pt,
+  nearTop: Pt,
+  farBot: Pt,
+  nearBot: Pt,
+  dimFactor: number,
+  ledPower: number
+): void {
+  if (ledPower <= 0.08 && dimFactor > 0.8) return;
+  ctx.save();
+  tracePoly(ctx, wallQuad);
+  ctx.clip();
+  for (let i = 0; i < LED_SEGS.length; i++) {
+    const [d0, d1] = LED_SEGS[i];
+    const dMid = (d0 + d1) * 0.5;
+    const isEmerg = i === 1;
+    const peak = dimFactor > 0.5 ? (isEmerg ? 0.05 : 0.008) : 0.135;
+    const pTop = lerpPt(farTop, nearTop, dMid);
+    const pBot = lerpPt(farBot, nearBot, dMid);
+    const p0 = lerpPt(farTop, nearTop, d0);
+    const p1 = lerpPt(farTop, nearTop, d1);
+    const wallH = Math.max(40, pBot.y - pTop.y);
+    const rx = Math.max(24, Math.hypot(p1.x - p0.x, p1.y - p0.y) * 1.15);
+    const ry = wallH * 0.62;
+
+    ctx.save();
+    ctx.translate(pTop.x, pTop.y + wallH * 0.14);
+    ctx.scale(rx, ry);
+    const cone = ctx.createRadialGradient(0, -0.25, 0.04, 0, 0.1, 1);
+    cone.addColorStop(0, `rgba(255, 250, 238, ${peak.toFixed(3)})`);
+    cone.addColorStop(0.5, `rgba(255, 248, 234, ${(peak * 0.36).toFixed(3)})`);
+    cone.addColorStop(1, 'rgba(255, 248, 234, 0)');
+    ctx.fillStyle = cone;
+    ctx.beginPath();
+    ctx.arc(0, 0.1, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function placePierMarker(
+  ctx: CanvasRenderingContext2D,
+  pierX: number,
+  pierW: number,
+  y: number,
+  id: number,
+  hi: boolean
+): Rect {
   const size = Math.max(18, Math.min(28, Math.floor(pierW - 12)));
   const grid = Math.max(3, Math.floor(size / 6)) * 6;
   const outer = grid + Math.max(3, Math.round(grid * 0.15)) * 2;
-  drawArucoPlaque(ctx, pierX + Math.max(2, (pierW - outer) * 0.5), y, size, id, hi);
+  return drawArucoPlaque(ctx, pierX + Math.max(2, (pierW - outer) * 0.5), y, size, id, hi);
+}
+
+function drawHandrailWithBrackets(
+  ctx: CanvasRenderingContext2D,
+  a: Pt,
+  b: Pt,
+  railW: number,
+  color: string,
+  bracketTs: readonly number[],
+  dropY: number
+): void {
+  ctx.save();
+  ctx.lineCap = 'round';
+  // Soft cast wall shadow offset below/behind rail
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.22)';
+  ctx.lineWidth = railW * 1.15;
+  ctx.beginPath();
+  ctx.moveTo(a.x + 2, a.y + dropY + 2);
+  ctx.lineTo(b.x + 2, b.y + dropY + 2);
+  ctx.stroke();
+
+  // Anodized dark-steel wall-mount brackets
+  for (const t of bracketTs) {
+    const p = lerpPt(a, b, t);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = Math.max(1.8, railW * 0.55);
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    ctx.lineTo(p.x + 1.5, p.y + dropY);
+    ctx.stroke();
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.arc(p.x + 1.5, p.y + dropY, Math.max(1.8, railW * 0.58), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Powder-coated tubular handrail + top specular edge
+  ctx.strokeStyle = color;
+  ctx.lineWidth = railW;
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(254, 249, 195, 0.5)';
+  ctx.lineWidth = Math.max(1, railW * 0.26);
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y - railW * 0.22);
+  ctx.lineTo(b.x, b.y - railW * 0.22);
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawLandmark(
@@ -143,7 +294,7 @@ function drawLandmark(
   arucoId: number,
   hi: boolean,
   locale: Locale
-): void {
+): { arucoRect: Rect | null; signRect: Rect | null } {
   const { x: bx1, y: by1, w: bw, h: bh } = back;
   const by2 = by1 + bh, signH = Math.max(15, bh * 0.115);
 
@@ -159,21 +310,42 @@ function drawLandmark(
       ctx.fillStyle = '#737f8e'; ctx.fillRect(sx, sy - sh * 0.66, sw, sh * 0.66);
       ctx.fillStyle = '#334155'; ctx.fillRect(sx, sy - sh * 0.72, sw, 1.4);
     }
-    drawWallSign(ctx, vpX, oy - signH - 8, bw * 0.36, signH, locale === 'zh' ? 'A 楼梯口' : 'A · STAIRWELL', '#0071E3', '#FFFFFF');
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineWidth = Math.max(3.5, bw * 0.024);
-    ctx.strokeStyle = 'rgba(15,23,42,0.28)';
-    ctx.beginPath(); ctx.moveTo(ox + ow * 0.94 + 2, by2 - oh * 0.22 + 3); ctx.lineTo(ox + ow * 0.7 + 2, oy + oh * 0.25 + 3); ctx.stroke();
-    ctx.strokeStyle = '#facc15';
-    ctx.beginPath(); ctx.moveTo(ox + ow * 0.94, by2 - oh * 0.22); ctx.lineTo(ox + ow * 0.7, oy + oh * 0.25); ctx.stroke();
-    const rFar = lerpPt(c.bbr, c.btr, 0.44), rNear = lerpPt(c.br, c.tr, 0.44);
-    ctx.strokeStyle = '#eab308'; ctx.lineWidth = 3.6;
-    ctx.beginPath(); ctx.moveTo(rFar.x, rFar.y); ctx.lineTo(rNear.x, rNear.y); ctx.stroke();
-    ctx.restore();
+
+    // Muted brushed anodized navy plaque (#1E3A5F)
+    const signRect = drawWallSign(
+      ctx,
+      vpX,
+      oy - signH - 8,
+      bw * 0.38,
+      signH,
+      locale === 'zh' ? 'A 楼梯口' : 'A · STAIRWELL',
+      '#244673',
+      '#1E3A5F',
+      '#F8FAFC',
+      { borderColor: 'rgba(226, 232, 240, 0.26)' }
+    );
+
+    drawHandrailWithBrackets(
+      ctx,
+      { x: ox + ow * 0.94, y: by2 - oh * 0.22 },
+      { x: ox + ow * 0.7, y: oy + oh * 0.25 },
+      Math.max(3.4, bw * 0.024),
+      '#facc15',
+      [0.24, 0.76],
+      4.5
+    );
+    drawHandrailWithBrackets(
+      ctx,
+      lerpPt(c.bbr, c.btr, 0.44),
+      lerpPt(c.br, c.tr, 0.44),
+      3.6,
+      '#eab308',
+      [0.18, 0.52, 0.84],
+      6
+    );
     ctx.fillStyle = '#eab308'; ctx.fillRect(ox, by2 - 3, ow, 3);
-    placePierMarker(ctx, bx1, ox - 4 - bx1, oy + oh * 0.24, arucoId, hi);
-    return;
+    const arucoRect = placePierMarker(ctx, bx1, ox - 4 - bx1, oy + oh * 0.24, arucoId, hi);
+    return { arucoRect, signRect };
   }
 
   if (kind === 'fire_exit') {
@@ -187,17 +359,32 @@ function drawLandmark(
     ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(dx + dw * 0.1, barY + barH, dw * 0.8, 2);
     ctx.fillStyle = makeGrad(ctx, 0, barY, 0, barY + barH, [[0, '#f1f5f9'], [0.5, '#cbd5e1'], [1, '#94a3b8']]);
     ctx.fillRect(dx + dw * 0.1, barY, dw * 0.8, barH);
-    drawWallSign(ctx, vpX, dy - signH - 9, bw * 0.4, signH, locale === 'zh' ? 'B 出口门前' : 'B · FIRE EXIT', '#15803d', '#FFFFFF', {
-      borderColor: '#e2e8f0', innerFill: '#22c55e', haloColor: SEMANTIC_COLORS.clear, radius: 3,
-    });
-    fillQuad(ctx, [
-      lerpPt(lerpPt(c.btl, c.bbl, 0.26), lerpPt(c.tl, c.bl, 0.26), 0.44),
-      lerpPt(lerpPt(c.btl, c.bbl, 0.26), lerpPt(c.tl, c.bl, 0.26), 0.22),
-      lerpPt(lerpPt(c.btl, c.bbl, 0.72), lerpPt(c.tl, c.bl, 0.72), 0.22),
-      lerpPt(lerpPt(c.btl, c.bbl, 0.72), lerpPt(c.tl, c.bl, 0.72), 0.44),
-    ], '#b91c1c');
-    placePierMarker(ctx, dx + dw + 4, bx1 + bw - (dx + dw + 4), dy + dh * 0.24, arucoId, hi);
-    return;
+
+    // Muted brushed anodized forest emerald plaque (#14532D)
+    const signRect = drawWallSign(
+      ctx,
+      vpX,
+      dy - signH - 9,
+      bw * 0.4,
+      signH,
+      locale === 'zh' ? 'B 出口门前' : 'B · FIRE EXIT',
+      '#196438',
+      '#14532D',
+      '#F0FDF4',
+      { borderColor: 'rgba(187, 247, 208, 0.3)', haloColor: SEMANTIC_COLORS.clear, radius: 3 }
+    );
+    fillQuad(
+      ctx,
+      [
+        lerpPt(lerpPt(c.btl, c.bbl, 0.26), lerpPt(c.tl, c.bl, 0.26), 0.44),
+        lerpPt(lerpPt(c.btl, c.bbl, 0.26), lerpPt(c.tl, c.bl, 0.26), 0.22),
+        lerpPt(lerpPt(c.btl, c.bbl, 0.72), lerpPt(c.tl, c.bl, 0.72), 0.22),
+        lerpPt(lerpPt(c.btl, c.bbl, 0.72), lerpPt(c.tl, c.bl, 0.72), 0.44),
+      ],
+      '#991b1b'
+    );
+    const arucoRect = placePierMarker(ctx, dx + dw + 4, bx1 + bw - (dx + dw + 4), dy + dh * 0.24, arucoId, hi);
+    return { arucoRect, signRect };
   }
 
   if (kind === 'corridor_end') {
@@ -207,13 +394,25 @@ function drawLandmark(
     ctx.fillRect(dx, dy, dw, dh);
     ctx.strokeStyle = '#334155'; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.moveTo(vpX, dy); ctx.lineTo(vpX, by2); ctx.stroke();
-    drawWallSign(ctx, vpX, dy - pad - signH - 6, bw * 0.4, signH, locale === 'zh' ? 'C 走廊尽头' : 'C · CORRIDOR END', '#1f2937', '#FBBF24', {
-      borderColor: 'rgba(255, 159, 10, 0.55)',
-    });
-    placePierMarker(ctx, bx1, dx - pad - bx1, dy + dh * 0.24, arucoId, hi);
-    return;
+
+    // Muted brushed anodized graphite plaque (#27272A, static)
+    const signRect = drawWallSign(
+      ctx,
+      vpX,
+      dy - pad - signH - 6,
+      bw * 0.4,
+      signH,
+      locale === 'zh' ? 'C 走廊尽头' : 'C · CORRIDOR END',
+      '#323236',
+      '#27272A',
+      '#F5C451',
+      { borderColor: 'rgba(245, 196, 81, 0.36)' }
+    );
+    const arucoRect = placePierMarker(ctx, bx1, dx - pad - bx1, dy + dh * 0.24, arucoId, hi);
+    return { arucoRect, signRect };
   }
 
   ctx.strokeStyle = 'rgba(100, 96, 88, 0.22)'; ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(vpX, by1 + bh * 0.08); ctx.lineTo(vpX, by2); ctx.stroke();
+  return { arucoRect: null, signRect: null };
 }

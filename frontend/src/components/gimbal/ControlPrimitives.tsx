@@ -4,9 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  Compass,
   Lock,
-  Unlock,
 } from 'lucide-react';
 import { useLocale } from '../../i18n';
 import { AnimatedNumber } from '../ui';
@@ -22,7 +20,7 @@ import {
 } from './gimbalMath';
 
 /* ============================================================================
-   Hairline Range Slider (GPU scaleX fill + peer-focus-visible ring)
+   Hairline Range Slider (100% GPU scaleX fill + GPU translate3d thumb carrier)
    ============================================================================ */
 export interface HairlineSliderProps {
   label: string;
@@ -102,13 +100,13 @@ export function HairlineSlider({
             />
           )}
         </label>
-        <span className="telemetry-num shrink-0 rounded-[var(--radius-xs)] bg-[var(--surface-sunken)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
+        <span className="num-mono squircle-xs shrink-0 border border-[var(--border-subtle)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
           {formatValue(draft)}
         </span>
       </div>
 
       <div
-        className={`group relative flex h-6 items-center ${isInactive ? 'opacity-65' : ''}`}
+        className={`group relative flex h-6 items-center ${isInactive ? 'opacity-60' : ''}`}
       >
         {/* Native input sits first as `peer` so keyboard focus lights up the visual thumb */}
         <input
@@ -139,13 +137,30 @@ export function HairlineSlider({
             }
           }}
           onKeyDown={(e) => {
-            if (locked && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
+            if (
+              locked &&
+              ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(
+                e.key
+              )
+            ) {
               e.preventDefault();
               onLockedAttempt?.();
             }
           }}
           onKeyUp={(e) => {
-            if (!locked && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
+            if (
+              !locked &&
+              [
+                'ArrowLeft',
+                'ArrowRight',
+                'ArrowUp',
+                'ArrowDown',
+                'Home',
+                'End',
+                'PageUp',
+                'PageDown',
+              ].includes(e.key)
+            ) {
               handleCommit(parseFloat((e.target as HTMLInputElement).value));
             }
           }}
@@ -166,16 +181,23 @@ export function HairlineSlider({
           />
         </div>
 
-        {/* Visual circular thumb with keyboard peer-focus-visible ring */}
+        {/* Full-width compositor carrier: translate3d(pct%) moves thumb purely on GPU (0 layout left) */}
         <div
-          className="pointer-events-none absolute top-1/2 h-[15px] w-[15px] rounded-full bg-white transition-transform duration-150 group-hover:scale-110 peer-focus-visible:scale-110 peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--sem-brand-solid)] peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-[var(--surface-card)]"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 flex items-center peer-focus-visible:[&>span]:scale-110 peer-focus-visible:[&>span]:ring-2 peer-focus-visible:[&>span]:ring-[var(--focus-ring)] peer-focus-visible:[&>span]:ring-offset-2 peer-focus-visible:[&>span]:ring-offset-[var(--surface-card)]"
           style={{
-            left: `${pct}%`,
-            transform: 'translate3d(-50%, -50%, 0)',
-            boxShadow:
-              '0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.08)',
+            transform: `translate3d(${pct.toFixed(2)}%, 0, 0)`,
+            transition: 'transform 90ms var(--ease-settle)',
           }}
-        />
+        >
+          <span
+            className="block h-[15px] w-[15px] -translate-x-1/2 rounded-full bg-white transition-transform duration-150 group-hover:scale-110"
+            style={{
+              boxShadow:
+                '0 1px 3px rgba(0, 0, 0, 0.26), 0 0 0 0.5px rgba(0, 0, 0, 0.09)',
+            }}
+          />
+        </div>
       </div>
     </div>
   );
@@ -222,7 +244,7 @@ export function CapsuleSwitch({
       aria-busy={busy}
       disabled={disabled || busy}
       onClick={handleClick}
-      className="motion-press flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3.5 py-2.5 text-left hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)] disabled:cursor-not-allowed disabled:opacity-55"
+      className="apple-press squircle-card flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-3 border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3.5 py-2.5 text-left transition-colors duration-150 hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-55"
     >
       <div className="min-w-0">
         <div className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]">
@@ -235,7 +257,7 @@ export function CapsuleSwitch({
           )}
         </div>
         {description && (
-          <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-secondary)]">
+          <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
             {description}
           </div>
         )}
@@ -265,7 +287,7 @@ export function CapsuleSwitch({
 }
 
 /* ============================================================================
-   Servo Axis Readout Card (AnimatedNumber + GPU scaleX centered position bar)
+   Servo Axis Readout Card (AnimatedNumber variant="mono" + Symmetric Detent Bar)
    ============================================================================ */
 export interface ServoAxisCardProps {
   title: string;
@@ -294,78 +316,95 @@ export function ServoAxisCard({
     safeTick <= minLimit + SOFT_LIMIT_MARGIN ||
     safeTick >= maxLimit - SOFT_LIMIT_MARGIN;
 
-  // Center-anchored GPU scaleX bar across 0..4095 (center = 50%)
+  // Symmetric center-anchored GPU scaleX() balance bar (0 fill when centered; crisp center detent pip)
   const halfSpan = SERVO_CENTER;
-  const fillRatio = clamp(Math.abs(delta) / halfSpan, 0, 1);
-  const fillPositive = delta >= 0;
+  const fillRatio = centered ? 0 : clamp(Math.abs(delta) / halfSpan, 0, 1);
+  const fillPositive = delta > 0;
+  const barColor = !torqueEnabled
+    ? 'var(--sem-warn-solid)'
+    : nearLimit
+      ? 'var(--sem-warn-solid)'
+      : 'var(--sem-brand-solid)';
+
+  const offsetText = formatTickOffset(safeTick, locale);
 
   return (
-    <div className="flex flex-col gap-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3 py-2.5">
-      <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-secondary)]">
-        <span className="truncate">{title}</span>
-        <span className="telemetry-num shrink-0 rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]">
-          ID {servoId}
+    <div className="squircle-card flex flex-col gap-1.5 border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2.5">
+      <div className="flex items-center justify-between gap-1.5 whitespace-nowrap">
+        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium">
+          <span className="num-mono text-[11px] font-semibold text-[var(--text-muted)]">
+            ID {servoId}
+          </span>
+          <span className="text-[var(--text-dim)]" aria-hidden="true">
+            ·
+          </span>
+          <span className="text-[var(--text-secondary)]">{title}</span>
         </span>
-      </div>
-
-      <div className="flex items-baseline justify-between gap-2">
-        <div className="telemetry-num flex items-baseline gap-1">
-          <AnimatedNumber
-            value={safeTick}
-            format={(v) => String(Math.round(v))}
-            durationMs={200}
-            className="text-[19px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]"
-          />
-          <span className="text-[11px] text-[var(--text-muted)]">/ 4095</span>
-        </div>
 
         <AnimatedNumber
+          variant="mono"
           value={deg}
           format={formatSignedDeg}
           durationMs={200}
-          className="text-[12px] font-semibold text-[var(--sem-brand-text)]"
+          className="shrink-0 text-[11.5px] font-semibold text-[var(--sem-brand-text)]"
         />
       </div>
 
-      {/* Centered GPU scaleX() balance bar */}
-      <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-segmented)]">
-        <div
-          className="absolute inset-y-0 left-1/2 w-1/2 rounded-r-full"
-          style={{
-            transformOrigin: 'left center',
-            transform: `scaleX(${fillPositive ? Math.max(centered ? 0.02 : 0, fillRatio) : 0})`,
-            backgroundColor: !torqueEnabled
-              ? 'var(--sem-warn-solid)'
-              : nearLimit
-                ? 'var(--sem-warn-solid)'
-                : centered
-                  ? 'var(--sem-clear-solid)'
-                  : 'var(--sem-brand-solid)',
-            transition: 'transform 180ms var(--ease-settle)',
-          }}
+      <div className="flex items-baseline gap-1 whitespace-nowrap">
+        <AnimatedNumber
+          variant="mono"
+          value={safeTick}
+          format={(v) => String(Math.round(v))}
+          durationMs={200}
+          className="text-[18px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]"
         />
-        <div
-          className="absolute inset-y-0 right-1/2 w-1/2 rounded-l-full"
-          style={{
-            transformOrigin: 'right center',
-            transform: `scaleX(${!fillPositive ? fillRatio : 0})`,
-            backgroundColor: !torqueEnabled
-              ? 'var(--sem-warn-solid)'
-              : nearLimit
-                ? 'var(--sem-warn-solid)'
-                : 'var(--sem-brand-solid)',
-            transition: 'transform 180ms var(--ease-settle)',
-          }}
-        />
-        <div
-          className="absolute inset-y-0 left-1/2 w-[1.5px] -translate-x-1/2 bg-[var(--text-primary)] opacity-35"
-          aria-hidden="true"
-        />
+        <span className="num-mono shrink-0 text-[11px] text-[var(--text-dim)]">
+          / 4095
+        </span>
       </div>
 
-      <div className="telemetry-num flex items-center justify-between gap-2 text-[11px]">
+      {/* Symmetric centered balance bar with centered detent pip (no right-biased nub) */}
+      <div className="relative flex h-2.5 w-full items-center">
+        <div className="relative h-[4px] w-full overflow-hidden rounded-full bg-[var(--bg-segmented)]">
+          <div
+            className="absolute inset-y-0 left-1/2 w-1/2 rounded-r-full"
+            style={{
+              transformOrigin: 'left center',
+              transform: `scaleX(${fillPositive ? fillRatio : 0})`,
+              backgroundColor: barColor,
+              transition: 'transform 180ms var(--ease-settle)',
+            }}
+          />
+          <div
+            className="absolute inset-y-0 right-1/2 w-1/2 rounded-l-full"
+            style={{
+              transformOrigin: 'right center',
+              transform: `scaleX(${!fillPositive ? fillRatio : 0})`,
+              backgroundColor: barColor,
+              transition: 'transform 180ms var(--ease-settle)',
+            }}
+          />
+        </div>
+        {/* Symmetric center detent pip */}
         <span
-          className="font-medium"
+          aria-hidden="true"
+          className="pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-full"
+          style={{
+            width: centered ? '5px' : '1.5px',
+            height: centered ? '7px' : '6px',
+            backgroundColor: centered
+              ? torqueEnabled
+                ? 'var(--sem-clear-solid)'
+                : 'var(--sem-warn-solid)'
+              : 'var(--text-dim)',
+            opacity: centered ? 1 : 0.65,
+          }}
+        />
+      </div>
+
+      <div className="flex items-center justify-between gap-2 text-[11px]">
+        <span
+          className={`font-medium ${!nearLimit && !centered ? 'num-mono' : ''}`}
           style={{
             color: nearLimit
               ? 'var(--sem-warn-text)'
@@ -374,23 +413,20 @@ export function ServoAxisCard({
                 : 'var(--text-muted)',
           }}
         >
-          {nearLimit
-            ? t('接近软限位', 'Near Limit')
-            : formatTickOffset(safeTick, locale)}
+          {nearLimit ? t('接近软限位', 'Near Limit') : offsetText}
         </span>
-        <span className="text-[var(--text-muted)]">2048</span>
+        <span className="num-mono text-[var(--text-dim)]">2048</span>
       </div>
     </div>
   );
 }
 
 /* ============================================================================
-   Tactile Servo Jog Pad (>= 36x36px keys, single center 2048 button, Freewheel state)
+   Tactile Servo Jog Pad (3x3 Precision D-Pad, Single Center 2048, Zero Duplicate Chrome)
    ============================================================================ */
 export interface ServoJogPadProps {
   onJog: (dy: number, dp: number) => void;
   onCenter: () => void;
-  onOpenCalibration: () => void;
   torqueEnabled: boolean;
   locked?: boolean;
   onLockedAttempt?: () => void;
@@ -400,7 +436,6 @@ export interface ServoJogPadProps {
 export function ServoJogPad({
   onJog,
   onCenter,
-  onOpenCalibration,
   torqueEnabled,
   locked = false,
   onLockedAttempt,
@@ -408,6 +443,7 @@ export function ServoJogPad({
 }: ServoJogPadProps) {
   const { t } = useLocale();
   const motionBlocked = !torqueEnabled;
+  const stepDeg = ((step / SERVO_CENTER) * 180).toFixed(1);
 
   const guardMove = (fn: () => void) => {
     if (motionBlocked) return;
@@ -419,123 +455,110 @@ export function ServoJogPad({
   };
 
   const keyClass =
-    'motion-press flex h-9 w-9 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-primary)] shadow-[var(--elev-1)] hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)] disabled:cursor-not-allowed disabled:opacity-45';
+    'apple-press squircle-control flex h-[38px] w-[38px] cursor-pointer items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-primary)] shadow-[var(--elev-1)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-40';
 
   return (
-    <div
-      className="flex flex-col gap-2.5 rounded-[var(--radius-md)] border p-3"
-      style={{
-        backgroundColor: motionBlocked
-          ? 'var(--sem-warn-tint)'
-          : 'var(--surface-sunken)',
-        borderColor: motionBlocked
-          ? 'var(--sem-warn-border)'
-          : 'var(--border-subtle)',
-      }}
-    >
-      <div className="flex items-center justify-between gap-3">
-        {/* 3x3 D-pad with single center 2048 button (>= 36x36px touch targets) */}
-        <div className="flex flex-col items-center gap-1">
-          <div className="grid grid-cols-3 gap-1.5">
-            <div />
-            <button
-              type="button"
-              disabled={motionBlocked}
-              onClick={() => guardMove(() => onJog(0, step))}
-              title={t(`向上俯仰（+${step} 刻）`, `Tilt Up (+${step} ticks)`)}
-              aria-label={t(`向上微调 ${step} 刻`, `Tilt up ${step} ticks`)}
-              className={keyClass}
-            >
-              <ChevronUp className="h-4 w-4" strokeWidth={2.2} />
-            </button>
-            <div />
+    <div className="squircle-card flex items-center justify-between gap-4 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3.5 py-3">
+      {/* 3x3 Precision D-pad with single center 2048 button (>= 38x38px targets) */}
+      <div className="grid shrink-0 grid-cols-3 gap-1.5">
+        <div />
+        <button
+          type="button"
+          disabled={motionBlocked}
+          onClick={() => guardMove(() => onJog(0, step))}
+          title={t(`向上俯仰（+${step} 刻）`, `Tilt Up (+${step} ticks)`)}
+          aria-label={t(`向上微调 ${step} 刻`, `Tilt up ${step} ticks`)}
+          className={keyClass}
+        >
+          <ChevronUp className="h-4 w-4" strokeWidth={2.2} />
+        </button>
+        <div />
 
-            <button
-              type="button"
-              disabled={motionBlocked}
-              onClick={() => guardMove(() => onJog(-step, 0))}
-              title={t(`向左偏航（-${step} 刻）`, `Pan Left (-${step} ticks)`)}
-              aria-label={t(`向左微调 ${step} 刻`, `Pan left ${step} ticks`)}
-              className={keyClass}
-            >
-              <ChevronLeft className="h-4 w-4" strokeWidth={2.2} />
-            </button>
+        <button
+          type="button"
+          disabled={motionBlocked}
+          onClick={() => guardMove(() => onJog(-step, 0))}
+          title={t(`向左偏航（-${step} 刻）`, `Pan Left (-${step} ticks)`)}
+          aria-label={t(`向左微调 ${step} 刻`, `Pan left ${step} ticks`)}
+          className={keyClass}
+        >
+          <ChevronLeft className="h-4 w-4" strokeWidth={2.2} />
+        </button>
 
-            <button
-              type="button"
-              disabled={motionBlocked}
-              onClick={() => guardMove(onCenter)}
-              title={t('双轴回中至 2048', 'Center both axes to 2048')}
-              aria-label={t('云台回中至 2048', 'Center gimbal to 2048')}
-              className="motion-press telemetry-num flex h-9 w-9 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] border border-[var(--sem-brand-border)] bg-[var(--sem-brand-tint)] text-[11px] font-semibold text-[var(--sem-brand-text)] hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)] disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              2048
-            </button>
+        <button
+          type="button"
+          disabled={motionBlocked}
+          onClick={() => guardMove(onCenter)}
+          title={t('双轴回中至 2048', 'Center both axes to 2048')}
+          aria-label={t('云台回中至 2048', 'Center gimbal to 2048')}
+          className="apple-press squircle-control num-mono flex h-[38px] w-[38px] cursor-pointer items-center justify-center bg-[var(--action-primary-bg)] text-[11px] font-semibold text-[var(--action-primary-fg)] transition-opacity duration-150 hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          2048
+        </button>
 
-            <button
-              type="button"
-              disabled={motionBlocked}
-              onClick={() => guardMove(() => onJog(step, 0))}
-              title={t(`向右偏航（+${step} 刻）`, `Pan Right (+${step} ticks)`)}
-              aria-label={t(`向右微调 ${step} 刻`, `Pan right ${step} ticks`)}
-              className={keyClass}
-            >
-              <ChevronRight className="h-4 w-4" strokeWidth={2.2} />
-            </button>
+        <button
+          type="button"
+          disabled={motionBlocked}
+          onClick={() => guardMove(() => onJog(step, 0))}
+          title={t(`向右偏航（+${step} 刻）`, `Pan Right (+${step} ticks)`)}
+          aria-label={t(`向右微调 ${step} 刻`, `Pan right ${step} ticks`)}
+          className={keyClass}
+        >
+          <ChevronRight className="h-4 w-4" strokeWidth={2.2} />
+        </button>
 
-            <div />
-            <button
-              type="button"
-              disabled={motionBlocked}
-              onClick={() => guardMove(() => onJog(0, -step))}
-              title={t(`向下俯仰（-${step} 刻）`, `Tilt Down (-${step} ticks)`)}
-              aria-label={t(`向下微调 ${step} 刻`, `Tilt down ${step} ticks`)}
-              className={keyClass}
-            >
-              <ChevronDown className="h-4 w-4" strokeWidth={2.2} />
-            </button>
-            <div />
-          </div>
-          <span className="telemetry-num text-[11px] text-[var(--text-muted)]">
-            {t(`步进 ±${step} 刻`, `Step ±${step} ticks`)}
-          </span>
-        </div>
-
-        {/* Right action column: single Calibrate Midpoint button + status */}
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <button
-            type="button"
-            onClick={onOpenCalibration}
-            className="motion-press inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--sem-brand-border)] bg-[var(--sem-brand-tint)] px-3.5 text-[12px] font-semibold text-[var(--sem-brand-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)]"
-          >
-            <Compass className="h-3.5 w-3.5 shrink-0" />
-            <span>{t('校准中位', 'Calibrate Midpoint')}</span>
-          </button>
-
-          <p className="text-center text-[11px] leading-snug text-[var(--text-secondary)]">
-            {t('EEPROM 中位归零 · ID 1 & 2', 'EEPROM midpoint · ID 1 & 2')}
-          </p>
-
-          {locked && (
-            <p className="inline-flex items-center justify-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
-              <Lock className="h-3 w-3 shrink-0" />
-              <span>{t('需管理员登录控制', 'Admin sign-in required')}</span>
-            </p>
-          )}
-        </div>
+        <div />
+        <button
+          type="button"
+          disabled={motionBlocked}
+          onClick={() => guardMove(() => onJog(0, -step))}
+          title={t(`向下俯仰（-${step} 刻）`, `Tilt Down (-${step} ticks)`)}
+          aria-label={t(`向下微调 ${step} 刻`, `Tilt down ${step} ticks`)}
+          className={keyClass}
+        >
+          <ChevronDown className="h-4 w-4" strokeWidth={2.2} />
+        </button>
+        <div />
       </div>
 
-      {motionBlocked && (
-        <div className="flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--sem-warn-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--sem-warn-text)]">
-          <Unlock className="h-3.5 w-3.5 shrink-0" />
-          <span>
-            {t(
-              '当前处于自由释放状态，重新开启扭矩后可电动微调。',
-              'Freewheel active — engage torque to command servo moves.'
-            )}
+      {/* Right precision readout column (Calibrate lives once in ServoHealthStrip) */}
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <div className="flex flex-col gap-0.5">
+          <span className="type-micro text-[var(--text-muted)]">
+            {t('点动步进', 'JOG STEP')}
           </span>
+          <div className="flex items-baseline gap-1.5">
+            <span className="num-mono text-[15px] font-semibold text-[var(--text-primary)]">
+              ±{step}
+            </span>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              {t('刻', 'ticks')}
+            </span>
+            <span className="num-mono text-[11px] text-[var(--text-dim)]">
+              (±{stepDeg}°)
+            </span>
+          </div>
         </div>
-      )}
+
+        <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+          {motionBlocked
+            ? t(
+                '自由释放状态下已暂停电动点动',
+                'Motorized jog paused while in Freewheel'
+              )
+            : t(
+                '按 2048 双轴回中，方向键按步微调',
+                'Press 2048 to center both axes, arrows to jog'
+              )}
+        </p>
+
+        {locked && !motionBlocked && (
+          <p className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
+            <Lock className="h-3 w-3 shrink-0" />
+            <span>{t('需管理员登录控制', 'Admin sign-in required')}</span>
+          </p>
+        )}
+      </div>
     </div>
   );
 }

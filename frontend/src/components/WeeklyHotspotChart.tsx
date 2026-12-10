@@ -1,16 +1,5 @@
-import React, { useId, useMemo, useState } from 'react';
-import {
-  ArrowRight,
-  ChevronRight,
-  Clock,
-  Info,
-  Lightbulb,
-  Navigation,
-  Radio,
-  Repeat,
-  RotateCw,
-  Sparkles,
-} from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ChevronRight, Sparkles } from 'lucide-react';
 import { useLocale } from '../i18n';
 import { buildInterleavedSchedule } from '../lib/hazard';
 import type { ConnectionMode, PresetSpot, WeeklyHotspot } from '../types/sentinel';
@@ -65,10 +54,10 @@ function buildAxisTicks(maxScale: number): number[] {
 }
 
 /**
- * Truncates long custom spot labels proportionally to visual width (~62px budget in SVG left column)
+ * Truncates long custom spot labels proportionally to the SVG left typographic column (~66px)
  * while keeping standard A/B/C labels ("楼梯口", "出口门前", "走廊尽头", "Stairwell", "Fire Exit", "Corridor End") intact.
  */
-function fitSvgSpotLabel(label: string, maxUnits = 7.2): string {
+function fitSvgSpotLabel(label: string, maxUnits = 7.4): string {
   let units = 0;
   let out = '';
   for (const ch of label) {
@@ -80,6 +69,44 @@ function fitSvgSpotLabel(label: string, maxUnits = 7.2): string {
     units += charUnits;
   }
   return out;
+}
+
+/**
+ * Horizontal bar SVG path with square left edge flush on the x-axis and 2px-rounded right cap.
+ */
+function rightRoundedBarPath(x: number, y: number, w: number, h: number, r = 2): string {
+  if (w <= 0 || h <= 0) return '';
+  const cr = Math.min(r, w, h / 2);
+  const x2 = x + w;
+  const y2 = y + h;
+  return [
+    `M ${x} ${y}`,
+    `H ${x2 - cr}`,
+    `A ${cr} ${cr} 0 0 1 ${x2} ${y + cr}`,
+    `V ${y2 - cr}`,
+    `A ${cr} ${cr} 0 0 1 ${x2 - cr} ${y2}`,
+    `H ${x}`,
+    'Z',
+  ].join(' ');
+}
+
+/**
+ * Vertical sparkline bar SVG path seated flush on the flat baseline with 2px-rounded top corners.
+ */
+function topRoundedBarPath(x: number, baselineY: number, w: number, h: number, r = 2): string {
+  if (w <= 0 || h <= 0) return '';
+  const y = baselineY - h;
+  const cr = Math.min(r, w / 2, h);
+  const x2 = x + w;
+  return [
+    `M ${x} ${baselineY}`,
+    `V ${y + cr}`,
+    `A ${cr} ${cr} 0 0 1 ${x + cr} ${y}`,
+    `H ${x2 - cr}`,
+    `A ${cr} ${cr} 0 0 1 ${x2} ${y + cr}`,
+    `V ${baselineY}`,
+    'Z',
+  ].join(' ');
 }
 
 interface UnifiedSpotHistoryRow {
@@ -98,7 +125,7 @@ interface UnifiedSpotHistoryRow {
   isSimulated: boolean;
 }
 
-interface ActiveDayTooltip {
+interface ScrubTarget {
   spotId: string;
   dayIdx: number;
 }
@@ -115,10 +142,7 @@ function WeeklyHotspotChartInner({
   onSelectSpot,
 }: WeeklyHotspotChartProps) {
   const { locale, t, spotLabel } = useLocale();
-  const rawUid = useId();
-  const uid = useMemo(() => rawUid.replace(/[^a-zA-Z0-9_-]/g, ''), [rawUid]);
-
-  const [activeDay, setActiveDay] = useState<ActiveDayTooltip | null>(null);
+  const [scrubDay, setScrubDay] = useState<ScrubTarget | null>(null);
   const [focusedAxisSpot, setFocusedAxisSpot] = useState<string | null>(null);
 
   const safeRepeatThreshold = Math.max(
@@ -129,7 +153,7 @@ function WeeklyHotspotChartInner({
   const weekdays = locale === 'zh' ? WEEKDAYS_ZH : WEEKDAYS_EN;
   const weekdaysShort = locale === 'zh' ? WEEKDAYS_SHORT_ZH : WEEKDAYS_SHORT_EN;
 
-  // Step 1: Build base rows without nextVisits so fallback schedule can compute exact interleaved visit counts
+  // Step 1: Build base rows without nextVisits so fallback schedule computes exact interleaved visit counts
   const baseRows = useMemo<Omit<UnifiedSpotHistoryRow, 'nextVisits'>[]>(() => {
     const hotspotById = new Map<string, WeeklyHotspot>();
     for (const h of hotspots) {
@@ -183,7 +207,7 @@ function WeeklyHotspotChartInner({
     }));
   }, [presets, hotspots, safeRepeatThreshold, connection]);
 
-  // Step 2: Effective interleaved schedule (mirrors backend B -> A -> B -> C, NEVER consecutive B -> B)
+  // Step 2: Interleaved schedule matching backend (B -> A -> B -> C, never consecutive B -> B)
   const effectiveSchedule = useMemo<string[]>(() => {
     if (patrolSchedule.length > 0) {
       return patrolSchedule;
@@ -209,7 +233,7 @@ function WeeklyHotspotChartInner({
     return map;
   }, [effectiveSchedule]);
 
-  // Step 3: Enrich rows with exact scheduled visits
+  // Step 3: Enrich rows with scheduled next-round visits
   const rows = useMemo<UnifiedSpotHistoryRow[]>(
     () =>
       baseRows.map((row) => ({
@@ -219,7 +243,7 @@ function WeeklyHotspotChartInner({
     [baseRows, scheduleCountMap]
   );
 
-  // Locate ONE unambiguous index for the live nextSpotId pointer in effectiveSchedule
+  // Resolve ONE unambiguous index for the upcoming nextSpotId step in effectiveSchedule
   const activeNextScheduleIdx = useMemo(() => {
     if (!nextSpotId || effectiveSchedule.length === 0) {
       return -1;
@@ -236,7 +260,7 @@ function WeeklyHotspotChartInner({
   }, [effectiveSchedule, activeSpotId, nextSpotId]);
 
   const summary = useMemo(() => {
-    // Honest Provenance Truth: live_hardware ALWAYS reports live telemetry even if hotspots is empty
+    // Honest Provenance Truth: live_hardware ALWAYS reports live telemetry even when hotspots is empty
     const isSimulated =
       connection === 'live_hardware'
         ? false
@@ -249,11 +273,11 @@ function WeeklyHotspotChartInner({
     const repeatSpotCount = rows.filter((r) => r.repeatDumping).length;
     const totalRedumps = rows.reduce((acc, r) => acc + r.redumpCount, 0);
 
-    // Threshold rule ALWAYS sits clearly inside the plot (never pinned at right edge)
+    // Threshold vertical rule ALWAYS sits clearly inside the plot (never pinned at right edge)
     const maxRedumpScale = Math.max(safeRepeatThreshold + 1, ...rows.map((r) => r.redumpCount), 3);
     const axisTicks = buildAxisTicks(maxRedumpScale);
 
-    // Single shared global maxDay across ALL spots for honest cross-spot sparkline comparison
+    // ONE shared global maxDay across all spots so 7-day sparklines are honestly comparable
     let globalMaxDay = 0;
     for (const row of rows) {
       for (const count of row.dailyCounts) {
@@ -295,181 +319,135 @@ function WeeklyHotspotChartInner({
     };
   }, [connection, hotspots, rows, safeRepeatThreshold]);
 
-  // Axis-backed Repeat-Dumping SVG geometry
+  // Part 1 — Apple Health / Stripe Repeat-Dumping Axis SVG geometry
   const axisSvgW = 320;
-  const plotLeft = 94;
-  const plotRight = 278;
+  const plotLeft = 86;
+  const plotRight = 282;
   const plotW = plotRight - plotLeft;
-  const plotTop = 24;
-  const axisRowH = 30;
-  const axisBarH = 12;
+  const plotTop = 20;
+  const axisRowH = 26;
+  const axisBarH = 7;
   const plotBottom = plotTop + rows.length * axisRowH;
-  const axisSvgH = plotBottom + 24;
+  const axisSvgH = plotBottom + 18;
   const thresholdX = plotLeft + (safeRepeatThreshold / summary.maxRedumpScale) * plotW;
   const thresholdLabel = t(`门槛 ≥${safeRepeatThreshold}`, `Limit ≥${safeRepeatThreshold}`);
-  const thresholdPillW = (locale === 'zh' ? 54 : 58) + (safeRepeatThreshold >= 10 ? 6 : 0);
-  const thresholdPillCx = Math.max(
-    plotLeft + thresholdPillW / 2,
-    Math.min(axisSvgW - thresholdPillW / 2 - 2, thresholdX)
-  );
-
-  const gradRepeatId = `${uid}-redump-repeat`;
-  const gradProgressId = `${uid}-redump-progress`;
+  const thresholdLabelX = Math.max(plotLeft + 24, Math.min(axisSvgW - 24, thresholdX));
 
   return (
     <section
-      className="flex flex-col gap-3"
-      aria-label={t('点位历史与反复堆放调度', 'Spot History and Repeat-Dumping Schedule')}
+      className="flex flex-col"
+      data-provenance={summary.isSimulated ? 'simulated' : 'live'}
+      aria-label={t(
+        `点位历史与反复堆放调度（${summary.isSimulated ? '集成仿真' : '实测日志'}）`,
+        `Spot History and Repeat-Dumping Schedule (${summary.isSimulated ? 'Integration Sim' : 'Live Telemetry'})`
+      )}
     >
-      {/* Header + Honest Provenance Pill */}
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h3 className="text-[15px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            {t('历史与反复堆放调度', 'History & Repeat-Dumping')}
-          </h3>
-          <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-            {t(
-              '按“清了又堆”历史自动重排下一轮巡查顺序与频次',
-              'Auto-adjusts next-round order & cadence from clear-and-redump history'
-            )}
-          </p>
-        </div>
-
-        {summary.isSimulated ? (
-          <span
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--sem-review-border)] bg-[var(--sem-review-tint)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--sem-review-text)]"
-            title={t(
-              '诚实说明：当前为流程集成仿真数据（仅验证排序与复堆排程流程，不代表真实模型准确率或真实楼栋统计），接入实机后自动切换为实测日志。',
-              'Honesty notice: Integration simulation data (verifies ranking & scheduling flow only — not real model accuracy or building stats); switches automatically on live hardware.'
-            )}
-          >
-            <Info className="h-3 w-3 shrink-0" strokeWidth={2.1} />
-            <span>{t('集成仿真（非准确率）', 'Integration Sim (Not Accuracy)')}</span>
-          </span>
-        ) : (
-          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--sem-clear-border)] bg-[var(--sem-clear-tint)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--sem-clear-text)]">
-            <Radio className="h-3 w-3 shrink-0" strokeWidth={2.2} />
-            <span>{t('实测日志', 'Live Telemetry')}</span>
-          </span>
-        )}
-      </div>
-
-      {/* 3-Cell Summary Strip */}
-      <div className="grid grid-cols-3 gap-2">
-        {/* Current Round + Live Next Stop */}
-        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-2 shadow-[var(--elev-1)]">
-          <div className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
-            <RotateCw
-              className="h-3 w-3 shrink-0 text-[var(--sem-brand-text)]"
-              strokeWidth={2.1}
-            />
-            <span className="truncate">{t('当前轮次', 'Round')}</span>
-          </div>
-          <div className="mt-1 flex items-baseline justify-between gap-1">
+      {/* 1. Unified Hairline 3-Col Metric Band (De-nested, matches OpsAnalytics) */}
+      <div className="grid grid-cols-3 divide-x divide-[var(--border-subtle)] border-b border-[var(--border-subtle)] pb-3 pt-1">
+        {/* Current Round */}
+        <div className="pr-2.5">
+          <div className="type-micro text-[var(--text-muted)]">{t('当前轮次', 'Round')}</div>
+          <div className="mt-1 flex items-baseline gap-1">
             <span
-              className="font-mono text-[16px] font-semibold tracking-[-0.02em] text-[var(--text-primary)] tabular-nums"
+              className="num-display text-[22px] font-semibold leading-none tracking-[-0.03em] text-[var(--text-primary)]"
               aria-label={t(`第 ${patrolRound} 轮`, `Round ${patrolRound}`)}
             >
               {locale === 'zh' ? (
-                <>
-                  第 <AnimatedNumber value={patrolRound} format={formatInt} /> 轮
-                </>
+                <AnimatedNumber value={patrolRound} format={formatInt} />
               ) : (
                 <>
                   R<AnimatedNumber value={patrolRound} format={formatInt} />
                 </>
               )}
             </span>
+            {locale === 'zh' && (
+              <span className="text-[11px] text-[var(--text-muted)]">轮</span>
+            )}
             {nextSpotId && (
               <span
-                className="shrink-0 font-mono text-[11px] font-semibold text-[var(--sem-brand-text)] tabular-nums"
+                className="num-mono ml-0.5 text-[11px] font-medium text-[var(--text-dim)]"
                 title={t(`下一站：点位 ${nextSpotId}`, `Next stop: Spot ${nextSpotId}`)}
               >
-                → {nextSpotId}
+                →{nextSpotId}
               </span>
             )}
           </div>
         </div>
 
-        {/* Repeat-Dumping Spots Count (neutral slate when 0, amber only when > 0) */}
-        <div
-          className={[
-            'rounded-[var(--radius-md)] border px-2.5 py-2 shadow-[var(--elev-1)] transition-colors duration-150',
-            summary.repeatSpotCount > 0
-              ? 'border-[var(--sem-warn-border)] bg-[var(--sem-warn-tint)]'
-              : 'border-[var(--border-subtle)] bg-[var(--surface-card)]',
-          ].join(' ')}
-        >
-          <div
-            className={[
-              'flex items-center gap-1 text-[11px] font-medium',
-              summary.repeatSpotCount > 0
-                ? 'text-[var(--sem-warn-text)]'
-                : 'text-[var(--text-muted)]',
-            ].join(' ')}
-          >
-            <Repeat className="h-3 w-3 shrink-0" strokeWidth={2.1} />
-            <span className="truncate">{t('反复堆放', 'Repeat')}</span>
-          </div>
-          <div className="mt-1 flex items-baseline justify-between gap-1">
+        {/* Repeat-Dumping Spots */}
+        <div className="px-2.5">
+          <div className="type-micro text-[var(--text-muted)]">{t('反复堆放', 'Repeat')}</div>
+          <div className="mt-1 flex items-baseline gap-1.5">
             <AnimatedNumber
               value={summary.repeatSpotCount}
               format={formatInt}
               className={[
-                'text-[18px] font-semibold tracking-[-0.03em]',
+                'num-display text-[22px] font-semibold leading-none tracking-[-0.03em]',
                 summary.repeatSpotCount > 0
                   ? 'text-[var(--sem-warn-text)]'
-                  : 'text-[var(--text-primary)]',
+                  : 'text-[var(--text-muted)]',
               ].join(' ')}
             />
-            <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
-              {t(`≥${safeRepeatThreshold} 次`, `≥${safeRepeatThreshold}×`)}
+            <span className="num-mono text-[11px] text-[var(--text-dim)]">
+              ≥{safeRepeatThreshold}
             </span>
           </div>
         </div>
 
         {/* Total Clear-and-Redump Cycles */}
-        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-2 shadow-[var(--elev-1)]">
-          <div className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
-            <Clock className="h-3 w-3 shrink-0" strokeWidth={2} />
-            <span className="truncate">{t('清了又堆', 'Redumps')}</span>
-          </div>
-          <div className="mt-1 flex items-baseline justify-between gap-1">
+        <div className="pl-2.5">
+          <div className="type-micro text-[var(--text-muted)]">{t('清了又堆', 'Redumps')}</div>
+          <div className="mt-1 flex items-baseline gap-1">
             <AnimatedNumber
               value={summary.totalRedumps}
               format={formatInt}
-              className="text-[18px] font-semibold tracking-[-0.03em] text-[var(--text-primary)]"
+              className={[
+                'num-display text-[22px] font-semibold leading-none tracking-[-0.03em]',
+                summary.totalRedumps > 0
+                  ? 'text-[var(--text-primary)]'
+                  : 'text-[var(--text-muted)]',
+              ].join(' ')}
             />
-            <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
-              {t('次', 'cycles')}
-            </span>
+            <span className="text-[11px] text-[var(--text-dim)]">{t('次', 'cyc')}</span>
           </div>
         </div>
       </div>
 
-      {/* Interleaved Next-Round Patrol Schedule Ribbon */}
+      {/* 2. Architectural Railway Schedule Ribbon (Transparent hairline track) */}
       {effectiveSchedule.length > 0 && (
-        <div className="rounded-[var(--radius-md)] border border-[var(--sem-brand-border)] bg-[var(--sem-brand-tint)] px-3 py-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
-              <Navigation
-                className="h-3.5 w-3.5 shrink-0 text-[var(--sem-brand-text)]"
-                strokeWidth={2.2}
-              />
-              <span>{t('下一轮自动巡查排程', 'Next-Round Auto Schedule')}</span>
+        <div className="border-b border-[var(--border-subtle)] py-2.5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <span className="type-micro text-[var(--text-muted)]">
+              {t('巡查排程', 'Patrol Route')}
             </span>
-            <span className="font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
+            <span className="text-[11px] text-[var(--text-dim)]">
               {safeRepeatThreshold === 2
-                ? t('演示 ≥2 次（部署 7 天 ≥3 次）', 'Demo ≥2× (Deploy ≥3× / 7d)')
-                : t(
-                    `部署门槛 7 天 ≥${safeRepeatThreshold} 次`,
-                    `Deploy ≥${safeRepeatThreshold}× / 7d`
+                ? locale === 'zh' ? (
+                    <>
+                      演示 <span className="num-mono">≥2</span> 次 · 部署{' '}
+                      <span className="num-mono">7</span> 天 <span className="num-mono">≥3</span> 次
+                    </>
+                  ) : (
+                    <>
+                      Demo <span className="num-mono">≥2×</span> · Deploy{' '}
+                      <span className="num-mono">≥3× / 7d</span>
+                    </>
+                  )
+                : locale === 'zh' ? (
+                    <>
+                      部署 <span className="num-mono">7</span> 天{' '}
+                      <span className="num-mono">≥{safeRepeatThreshold}</span> 次
+                    </>
+                  ) : (
+                    <>
+                      Deploy <span className="num-mono">≥{safeRepeatThreshold}× / 7d</span>
+                    </>
                   )}
             </span>
           </div>
 
           <div
-            className="mt-2 flex flex-wrap items-center gap-1.5"
+            className="mt-2.5 flex flex-wrap items-start gap-y-2"
             role="list"
             aria-label={t('巡查点位顺序', 'Patrol spot sequence')}
           >
@@ -480,59 +458,61 @@ function WeeklyHotspotChartInner({
               const isRepeat = Boolean(row?.repeatDumping);
               const localized = row ? spotLabel(row.spotName) : spotId;
 
-              const pillToneClass = isLiveNext
-                ? 'border-[var(--sem-brand-solid)] bg-[var(--surface-card)] text-[var(--sem-brand-text)] shadow-[inset_0_0_0_1px_var(--sem-brand-border)]'
-                : isRepeat
-                  ? 'border-[var(--sem-warn-border)] bg-[var(--sem-warn-tint)] text-[var(--sem-warn-text)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]';
-
               return (
                 <div
                   key={`${spotId}-${idx}`}
                   role="listitem"
-                  className="inline-flex items-center gap-1"
+                  className="inline-flex items-start"
                 >
-                  <button
-                    type="button"
-                    onClick={() => onSelectSpot?.(spotId)}
-                    disabled={!onSelectSpot}
-                    className={[
-                      'motion-press inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sem-brand-solid)]',
-                      onSelectSpot ? 'cursor-pointer' : 'cursor-default',
-                      pillToneClass,
-                    ].join(' ')}
-                    title={t(
-                      `${spotId} ${localized}${isFirst ? ' · 本轮首检' : ''}${isLiveNext ? ' · 当前下一站' : ''}${isRepeat ? ' · 反复堆放间隔双检' : ''}`,
-                      `${spotId} ${localized}${isFirst ? ' · Cycle 1st stop' : ''}${isLiveNext ? ' · Live next stop' : ''}${isRepeat ? ' · Repeat-dumping 2× interleaved' : ''}`
-                    )}
-                  >
-                    {isLiveNext && (
-                      <span
-                        aria-hidden="true"
-                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--sem-brand-solid)]"
-                      />
-                    )}
-                    {isRepeat && !isLiveNext && (
-                      <Repeat className="h-2.5 w-2.5 shrink-0" strokeWidth={2.3} />
-                    )}
-                    <span>{spotId}</span>
-                    {isFirst && (
-                      <span className="rounded-full bg-[var(--surface-sunken)] px-1 py-[0.5px] font-sans text-[10px] font-medium text-[var(--text-secondary)]">
-                        {t('首检', '1st')}
+                  <div className="flex flex-col items-center">
+                    <button
+                      type="button"
+                      onClick={() => onSelectSpot?.(spotId)}
+                      disabled={!onSelectSpot}
+                      className={[
+                        'apple-press inline-flex h-7 min-w-[28px] items-center justify-center rounded-full border px-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                        onSelectSpot ? 'cursor-pointer' : 'cursor-default',
+                        isLiveNext
+                          ? 'border-[var(--sem-brand-solid)] bg-[var(--surface-card)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--sem-brand-solid)]'
+                          : 'border-[var(--border-strong)] bg-transparent text-[var(--text-secondary)] hover:border-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                      ].join(' ')}
+                      title={t(
+                        `${spotId} ${localized}${isFirst ? ' · 本轮首检' : ''}${isLiveNext ? ' · 当前下一站' : ''}${isRepeat ? ' · 反复堆放间隔双检' : ''}`,
+                        `${spotId} ${localized}${isFirst ? ' · Cycle 1st stop' : ''}${isLiveNext ? ' · Live next stop' : ''}${isRepeat ? ' · Repeat-dumping 2× interleaved' : ''}`
+                      )}
+                    >
+                      <span className="num-mono text-[12px] font-semibold leading-none">
+                        {spotId}
                       </span>
-                    )}
-                    {isLiveNext && (
-                      <span className="font-sans text-[10px] font-semibold text-[var(--sem-brand-text)]">
-                        {t('下一站', 'Next')}
-                      </span>
-                    )}
-                  </button>
+                      {isRepeat && (
+                        <sup className="num-mono ml-0.5 -top-0.5 text-[9.5px] font-semibold leading-none text-[var(--sem-warn-text)]">
+                          2×
+                        </sup>
+                      )}
+                    </button>
+
+                    <span className="mt-1 h-3.5 text-[10px] leading-[14px]">
+                      {isLiveNext && isFirst ? (
+                        <span className="font-medium text-[var(--sem-brand-text)]">
+                          {t('首·下站', '1st·Next')}
+                        </span>
+                      ) : isLiveNext ? (
+                        <span className="font-medium text-[var(--sem-brand-text)]">
+                          {t('下一站', 'Next')}
+                        </span>
+                      ) : isFirst ? (
+                        <span className="text-[var(--text-dim)]">{t('首检', '1st')}</span>
+                      ) : null}
+                    </span>
+                  </div>
+
                   {idx < effectiveSchedule.length - 1 && (
-                    <ArrowRight
+                    <span
                       aria-hidden="true"
-                      className="h-3 w-3 shrink-0 text-[var(--text-muted)]"
-                      strokeWidth={2}
-                    />
+                      className="mx-1 mt-[13.5px] flex items-center"
+                    >
+                      <span className="h-px w-4 bg-[var(--border-strong)]" />
+                    </span>
                   )}
                 </div>
               );
@@ -541,38 +521,38 @@ function WeeklyHotspotChartInner({
         </div>
       )}
 
-      {/* Main Axis-Backed Pure-SVG Repeat-Dumping & Shared-Scale 7-Day Trend Card */}
+      {/* 3. Main Pure-SVG Repeat-Dumping Axis + Shared-Scale 7-Day Sparklines */}
       {rows.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-6 py-10 text-center shadow-[var(--elev-1)]">
-          <Sparkles className="h-6 w-6 text-[var(--text-muted)]" strokeWidth={1.7} />
-          <p className="mt-2.5 text-[13px] font-medium text-[var(--text-primary)]">
+        <div className="flex flex-col items-center justify-center border-b border-[var(--border-subtle)] px-6 py-10 text-center">
+          <Sparkles className="h-5 w-5 text-[var(--text-dim)]" strokeWidth={1.7} />
+          <p className="mt-2 text-[13px] font-medium text-[var(--text-secondary)]">
             {t('暂无点位历史记录', 'No spot history yet')}
           </p>
         </div>
       ) : (
-        <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3 shadow-[var(--elev-1)]">
-          {/* Part 1: Axis-Backed Pure-SVG Repeat-Dumping Comparison Chart */}
-          <div>
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2 text-[11px] text-[var(--text-secondary)]">
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="inline-flex items-center gap-1.5">
+        <>
+          {/* Part 1 — Apple Health / Stripe Flat Axis SVG */}
+          <div className="border-b border-[var(--border-subtle)] py-3">
+            <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+              <span className="type-micro text-[var(--text-muted)]">
+                {t('清了又堆进度', 'Redump Progress')}
+              </span>
+              <div className="flex items-center gap-3 text-[11px] text-[var(--text-dim)]">
+                <span className="inline-flex items-center gap-1">
                   <span
                     aria-hidden="true"
-                    className="h-2 w-2 rounded-full bg-[var(--sem-danger-solid)]"
+                    className="h-1.5 w-1.5 rounded-[1px] bg-[var(--sem-danger-solid)]"
                   />
-                  <span>{t('已达反复堆放', 'Repeat Triggered')}</span>
+                  <span>{t('已达复堆', 'Repeat')}</span>
                 </span>
-                <span className="inline-flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-1">
                   <span
                     aria-hidden="true"
-                    className="h-2 w-2 rounded-full bg-[var(--sem-warn-solid)]"
+                    className="h-1.5 w-1.5 rounded-[1px] bg-[var(--sem-warn-solid)]"
                   />
-                  <span>{t('复堆累计', 'Redump Count')}</span>
+                  <span>{t('累计', 'Count')}</span>
                 </span>
               </div>
-              <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
-                {t('清了又堆进度', 'Redump Axis')}
-              </span>
             </div>
 
             <svg
@@ -584,21 +564,7 @@ function WeeklyHotspotChartInner({
                 `Clear-and-redump comparison chart across spots, threshold ${safeRepeatThreshold}, axis 0 to ${summary.maxRedumpScale}`
               )}
             >
-              <defs>
-                <linearGradient id={gradRepeatId} x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" style={{ stopColor: 'var(--sem-warn-solid)' }} />
-                  <stop offset="100%" style={{ stopColor: 'var(--sem-danger-solid)' }} />
-                </linearGradient>
-                <linearGradient id={gradProgressId} x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop
-                    offset="0%"
-                    style={{ stopColor: 'var(--sem-warn-solid)', stopOpacity: 0.78 }}
-                  />
-                  <stop offset="100%" style={{ stopColor: 'var(--sem-warn-solid)' }} />
-                </linearGradient>
-              </defs>
-
-              {/* Vertical Gridlines & Bottom Numeric Ticks */}
+              {/* Crisp 0.5px Vertical Gridlines & Bottom Numeric Ticks (zero 4px tick stubs) */}
               {summary.axisTicks.map((tick) => {
                 const tx = plotLeft + (tick / summary.maxRedumpScale) * plotW;
                 const isZero = tick === 0;
@@ -610,26 +576,18 @@ function WeeklyHotspotChartInner({
                       x2={tx}
                       y2={plotBottom}
                       stroke={isZero ? 'var(--border-strong)' : 'var(--border-subtle)'}
-                      strokeWidth={isZero ? '1.2' : '1'}
-                    />
-                    <line
-                      x1={tx}
-                      y1={plotBottom}
-                      x2={tx}
-                      y2={plotBottom + 4}
-                      stroke="var(--border-strong)"
-                      strokeWidth="1"
+                      strokeWidth={isZero ? '0.75' : '0.5'}
                     />
                     <text
                       x={tx}
-                      y={plotBottom + 17}
+                      y={plotBottom + 14}
                       textAnchor="middle"
-                      fontSize="10.5"
-                      fontWeight={tick === safeRepeatThreshold ? '600' : '500'}
+                      fontSize="10"
+                      fontWeight={tick === safeRepeatThreshold ? '600' : '400'}
                       fill={
                         tick === safeRepeatThreshold
                           ? 'var(--sem-danger-text)'
-                          : 'var(--text-secondary)'
+                          : 'var(--text-dim)'
                       }
                       style={{
                         fontFamily: 'var(--font-mono)',
@@ -642,28 +600,17 @@ function WeeklyHotspotChartInner({
                 );
               })}
 
-              {/* Horizontal Baseline Axis + Axis Unit Hint */}
+              {/* Subtle Bottom Axis Rule */}
               <line
                 x1={plotLeft}
                 y1={plotBottom}
                 x2={plotRight}
                 y2={plotBottom}
-                stroke="var(--border-strong)"
-                strokeWidth="1"
+                stroke="var(--border-subtle)"
+                strokeWidth="0.75"
               />
-              <text
-                x={4}
-                y={plotBottom + 17}
-                textAnchor="start"
-                fontSize="10"
-                fontWeight="500"
-                fill="var(--text-muted)"
-                style={{ fontFamily: 'var(--font-sans)' }}
-              >
-                {t('复堆次数', 'Redumps')}
-              </text>
 
-              {/* Spot Horizontal Bars */}
+              {/* Spot Horizontal Bars (Clean typographic left column, 7px square-left/2px-right bars, honest empty zero) */}
               {rows.map((row, idx) => {
                 const rowY = plotTop + idx * axisRowH;
                 const barY = rowY + (axisRowH - axisBarH) / 2;
@@ -673,17 +620,20 @@ function WeeklyHotspotChartInner({
                 const isSelected = activeSpotId === row.spotId;
                 const isAxisFocused = focusedAxisSpot === row.spotId;
 
-                // Strictly proportional width when > 0; honest zero-baseline marker when === 0
                 const barW =
                   row.redumpCount > 0
-                    ? Math.max(4, Math.min(plotW, (row.redumpCount / summary.maxRedumpScale) * plotW))
+                    ? Math.max(3, Math.min(plotW, (row.redumpCount / summary.maxRedumpScale) * plotW))
                     : 0;
+
+                const barFill = row.repeatDumping
+                  ? 'var(--sem-danger-solid)'
+                  : 'var(--sem-warn-solid)';
 
                 const valueFill = row.repeatDumping
                   ? 'var(--sem-danger-text)'
                   : row.redumpCount > 0
                     ? 'var(--sem-warn-text)'
-                    : 'var(--text-muted)';
+                    : 'var(--text-dim)';
 
                 return (
                   <g
@@ -709,7 +659,9 @@ function WeeklyHotspotChartInner({
                     }
                     role={onSelectSpot ? 'button' : undefined}
                     tabIndex={onSelectSpot ? 0 : undefined}
-                    className={onSelectSpot ? 'cursor-pointer focus-visible:outline-none' : undefined}
+                    className={
+                      onSelectSpot ? 'group cursor-pointer focus-visible:outline-none' : undefined
+                    }
                     aria-label={t(
                       `点位 ${row.spotId} ${localizedName}：清了又堆 ${row.redumpCount} 次，门槛 ${safeRepeatThreshold} 次`,
                       `Spot ${row.spotId} ${localizedName}: ${row.redumpCount} of ${safeRepeatThreshold} redumps`
@@ -722,90 +674,70 @@ function WeeklyHotspotChartInner({
                       )}
                     </title>
 
-                    {/* Row Selection & Keyboard Focus Highlight */}
+                    {/* Subtle Selection / Hover / Keyboard Focus Row Highlight */}
                     <rect
-                      x={1}
-                      y={rowY + 2}
-                      width={axisSvgW - 2}
-                      height={axisRowH - 4}
-                      rx={8}
-                      fill={isSelected ? 'var(--sem-brand-tint)' : 'transparent'}
-                      stroke={isAxisFocused ? 'var(--sem-brand-solid)' : 'none'}
-                      strokeWidth={isAxisFocused ? '1.5' : '0'}
+                      x={0}
+                      y={rowY + 1}
+                      width={axisSvgW}
+                      height={axisRowH - 2}
+                      rx={6}
+                      className={
+                        onSelectSpot && !isSelected
+                          ? 'fill-transparent transition-colors duration-150 group-hover:fill-[var(--surface-control)]'
+                          : undefined
+                      }
+                      fill={isSelected ? 'var(--surface-control)' : undefined}
+                      stroke={isAxisFocused ? 'var(--focus-ring)' : 'none'}
+                      strokeWidth={isAxisFocused ? '1.25' : '0'}
                     />
 
-                    {/* Spot ID Chip */}
-                    <rect
-                      x={4}
-                      y={rowY + 6}
-                      width={20}
-                      height={18}
-                      rx={5}
-                      fill={isSelected ? 'var(--sem-brand-tint)' : 'var(--surface-sunken)'}
-                      stroke={isSelected ? 'var(--sem-brand-border)' : 'var(--border-subtle)'}
-                      strokeWidth="1"
-                    />
+                    {/* Clean Typographic Spot ID + Name (no boxed SVG chips) */}
                     <text
-                      x={14}
+                      x={4}
                       y={centerY + 3.5}
-                      textAnchor="middle"
-                      fontSize="10.5"
+                      textAnchor="start"
+                      fontSize="11"
                       fontWeight="700"
                       fill={isSelected ? 'var(--sem-brand-text)' : 'var(--text-primary)'}
                       style={{ fontFamily: 'var(--font-mono)' }}
                     >
                       {row.spotId}
                     </text>
-
-                    {/* Localized Spot Name */}
                     <text
-                      x={29}
+                      x={19}
                       y={centerY + 3.5}
                       textAnchor="start"
-                      fontSize="10.5"
-                      fontWeight="500"
-                      fill="var(--text-primary)"
+                      fontSize="11"
+                      fontWeight={isSelected ? '600' : '400'}
+                      fill={isSelected ? 'var(--text-primary)' : 'var(--text-secondary)'}
                       style={{ fontFamily: 'var(--font-sans)' }}
                     >
                       {shortName}
                     </text>
 
-                    {/* Full-Scale Track */}
-                    <rect
-                      x={plotLeft}
-                      y={barY}
-                      width={plotW}
-                      height={axisBarH}
-                      rx={6}
-                      fill="var(--surface-sunken)"
+                    {/* Full-Scale Track (7px, square-left / 2px-rounded right) */}
+                    <path
+                      d={rightRoundedBarPath(plotLeft, barY, plotW, axisBarH, 2)}
+                      fill="var(--surface-control)"
                     />
 
-                    {/* Honest Value Bar or Subtle 0-Baseline Marker */}
-                    {barW > 0 ? (
-                      <rect
-                        x={plotLeft}
-                        y={barY}
-                        width={barW}
-                        height={axisBarH}
-                        rx={6}
-                        fill={
-                          row.repeatDumping ? `url(#${gradRepeatId})` : `url(#${gradProgressId})`
-                        }
-                      />
-                    ) : (
-                      <rect
-                        x={plotLeft}
-                        y={barY + 1}
-                        width={3}
-                        height={axisBarH - 2}
-                        rx={1.5}
-                        fill="var(--border-strong)"
+                    {/* Flat Architectural Value Bar (0 stays cleanly empty on the track) */}
+                    {barW > 0 && (
+                      <path
+                        d={rightRoundedBarPath(plotLeft, barY, barW, axisBarH, 2)}
+                        fill={barFill}
+                        className="svg-bar-grow-x"
+                        style={{
+                          transformBox: 'fill-box',
+                          transformOrigin: 'left center',
+                          animationDelay: `${idx * 45}ms`,
+                        }}
                       />
                     )}
 
                     {/* Right-Aligned Value Readout */}
                     <text
-                      x={axisSvgW - 4}
+                      x={axisSvgW - 2}
                       y={centerY + 3.5}
                       textAnchor="end"
                       fontSize="10.5"
@@ -822,36 +754,26 @@ function WeeklyHotspotChartInner({
                 );
               })}
 
-              {/* Dashed Threshold Rule + >=10px Callout Pill (Always Inside Plot) */}
+              {/* 1px 2-2 Dashed Threshold Rule + Crisp 10px Inline Crimson Label (No Cramped Pill) */}
               <g pointerEvents="none">
                 <line
                   x1={thresholdX}
-                  y1={plotTop - 5}
+                  y1={plotTop - 4}
                   x2={thresholdX}
-                  y2={plotBottom + 3}
+                  y2={plotBottom + 2}
                   stroke="var(--sem-danger-solid)"
-                  strokeWidth="1.4"
-                  strokeDasharray="3.5 2.5"
-                />
-                <rect
-                  x={thresholdPillCx - thresholdPillW / 2}
-                  y={2}
-                  width={thresholdPillW}
-                  height={17}
-                  rx={8.5}
-                  fill="var(--sem-danger-tint)"
-                  stroke="var(--sem-danger-border)"
                   strokeWidth="1"
+                  strokeDasharray="2 2"
                 />
                 <text
-                  x={thresholdPillCx}
-                  y={13.5}
+                  x={thresholdLabelX}
+                  y={11.5}
                   textAnchor="middle"
                   fontSize="10"
                   fontWeight="600"
                   fill="var(--sem-danger-text)"
                   style={{
-                    fontFamily: 'var(--font-mono)',
+                    fontFamily: locale === 'zh' ? 'var(--font-sans)' : 'var(--font-mono)',
                     fontVariantNumeric: 'tabular-nums',
                   }}
                 >
@@ -861,354 +783,386 @@ function WeeklyHotspotChartInner({
             </svg>
           </div>
 
-          {/* Part 2: Shared-Scale 7-Day Sparkline Rows */}
-          <div className="mt-3 border-t border-[var(--border-subtle)] pt-3">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="font-semibold text-[var(--text-primary)]">
-                {t('近 7 日堆放趋势（各点同尺度）', '7-Day Clutter Trend (Shared Scale)')}
+          {/* Part 2 — Apple Health Shared-Scale 7-Day Sparklines (Flush divide-y rows + zero-jitter inline scrub) */}
+          <div className="border-b border-[var(--border-subtle)] pt-3">
+            <div className="mb-1 flex flex-wrap items-baseline justify-between gap-2">
+              <span className="type-micro text-[var(--text-muted)]">
+                {t('近 7 日堆放趋势', '7-Day Trend')}
               </span>
-              <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+              <span className="text-[11px] text-[var(--text-dim)]">
                 {summary.globalMaxDay > 0
-                  ? t(`日峰值上限 ${summary.globalMaxDay} 次`, `Scale max ${summary.globalMaxDay} / d`)
-                  : t('近 7 日暂无堆放', 'No clutter in 7d')}
+                  ? locale === 'zh' ? (
+                      <>
+                        同尺度 · 日峰值 <span className="num-mono">{summary.globalMaxDay}</span> 次
+                      </>
+                    ) : (
+                      <>
+                        Shared scale · max <span className="num-mono">{summary.globalMaxDay}/d</span>
+                      </>
+                    )
+                  : t('同尺度 · 暂无记录', 'Shared scale · 0/d')}
               </span>
             </div>
 
-            <div className="flex flex-col gap-2">
-              {rows.map((row) => {
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {rows.map((row, rowIdx) => {
                 const daily = row.dailyCounts;
                 const rowPeakVal = Math.max(0, ...daily);
                 const peakDayIdx = rowPeakVal > 0 ? daily.indexOf(rowPeakVal) : -1;
                 const localizedName = spotLabel(row.spotName);
                 const isSelected = activeSpotId === row.spotId;
-                const isNext = nextSpotId === row.spotId;
-                const activeDayIdx = activeDay?.spotId === row.spotId ? activeDay.dayIdx : null;
+                const activeDayIdx = scrubDay?.spotId === row.spotId ? scrubDay.dayIdx : null;
                 const scaleDenom = Math.max(1, summary.globalMaxDay);
 
-                // Pixel-exact tooltip placement above active bar (never overflows left/right edge)
-                const tooltipPositionStyle: React.CSSProperties | undefined =
-                  activeDayIdx === null
-                    ? undefined
-                    : activeDayIdx <= 1
-                      ? { left: 0 }
-                      : activeDayIdx >= 5
-                        ? { right: 0 }
-                        : { left: `${activeDayIdx * 20 + 10}px`, transform: 'translateX(-50%)' };
-
-                const caretPositionStyle: React.CSSProperties | undefined =
-                  activeDayIdx === null
-                    ? undefined
-                    : activeDayIdx === 0
-                      ? { left: '6px' }
-                      : activeDayIdx === 1
-                        ? { left: '26px' }
-                        : activeDayIdx === 5
-                          ? { right: '26px' }
-                          : activeDayIdx === 6
-                            ? { right: '6px' }
-                            : { left: '50%', transform: 'translateX(-50%) rotate(45deg)' };
-
-                const rowHeaderInner = (
-                  <>
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="shrink-0 whitespace-nowrap rounded-[var(--radius-xs)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--text-primary)] shadow-[var(--elev-1)] tabular-nums">
-                        {row.spotId}
-                      </span>
-                      <span className="truncate text-[12px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-                        {localizedName}
-                      </span>
-                      <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)] tabular-nums">
-                        ×{row.locationCoeff}
-                      </span>
-                      {row.repeatDumping && (
-                        <span className="shrink-0 whitespace-nowrap rounded-full border border-[var(--sem-warn-border)] bg-[var(--sem-warn-tint)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--sem-warn-text)]">
-                          {t('反复堆放', 'Repeat')}
-                        </span>
-                      )}
-                      {isNext && (
-                        <span className="shrink-0 whitespace-nowrap rounded-full border border-[var(--sem-brand-border)] bg-[var(--sem-brand-tint)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--sem-brand-text)]">
-                          {t('下一站', 'Next')}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1 font-mono text-[11px] tabular-nums">
+                const spotHeaderInner = (
+                  <div className="flex min-w-0 items-baseline gap-1.5">
+                    <span
+                      className={[
+                        'num-mono shrink-0 text-[12px] font-bold',
+                        isSelected ? 'text-[var(--sem-brand-text)]' : 'text-[var(--text-primary)]',
+                      ].join(' ')}
+                    >
+                      {row.spotId}
+                    </span>
+                    <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                      {localizedName}
+                    </span>
+                    <span className="num-mono shrink-0 text-[11px] text-[var(--text-dim)]">
+                      ×{row.locationCoeff}
+                    </span>
+                    {row.repeatDumping && (
                       <span
-                        className={[
-                          'rounded-full px-1.5 py-0.5 text-[10.5px] font-semibold',
-                          row.nextVisits >= 2
-                            ? 'border border-[var(--sem-warn-border)] bg-[var(--sem-warn-tint)] text-[var(--sem-warn-text)]'
-                            : 'bg-[var(--surface-card)] text-[var(--text-secondary)]',
-                        ].join(' ')}
+                        className="num-mono shrink-0 text-[10.5px] font-semibold text-[var(--sem-warn-text)]"
                         title={t(
-                          row.nextVisits >= 2
-                            ? '反复堆放点位：下一轮排最前，间隔巡查 2 次且停留时间加倍'
-                            : '常规点位：每轮巡查 1 次',
-                          row.nextVisits >= 2
-                            ? 'Repeat-dumping spot: moved first, 2 interleaved visits & doubled dwell'
-                            : 'Standard spot: 1 visit per round'
+                          '反复堆放点位：下一轮排最前，间隔巡查 2 次且停留时间加倍',
+                          'Repeat-dumping spot: moved first, 2 interleaved visits & doubled dwell'
                         )}
                       >
-                        {t(`下轮 ${row.nextVisits}×`, `${row.nextVisits}× / rd`)}
+                        {row.nextVisits}×
                       </span>
-                      {onSelectSpot && (
-                        <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)]" />
-                      )}
-                    </div>
-                  </>
+                    )}
+                    {onSelectSpot && (
+                      <ChevronRight
+                        aria-hidden="true"
+                        className="h-3 w-3 shrink-0 text-[var(--text-dim)] opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                      />
+                    )}
+                  </div>
                 );
 
                 return (
                   <div
                     key={row.spotId}
                     className={[
-                      'rounded-[var(--radius-md)] border p-2.5 transition-colors duration-150',
-                      isSelected
-                        ? 'border-[var(--sem-brand-border)] bg-[var(--sem-brand-tint)] shadow-[inset_0_0_0_1px_var(--sem-brand-border)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--surface-sunken)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-control)]',
+                      'flex items-center justify-between gap-2 py-2.5 transition-colors duration-150',
+                      isSelected ? 'bg-[var(--surface-control)]/50 -mx-1.5 px-1.5 squircle-xs' : '',
                     ].join(' ')}
                   >
-                    {/* Spot Row Header (separate interactive target from sparkline bars) */}
-                    {onSelectSpot ? (
-                      <button
-                        type="button"
-                        onClick={() => onSelectSpot(row.spotId)}
-                        className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-xs)] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sem-brand-solid)]"
-                      >
-                        {rowHeaderInner}
-                      </button>
-                    ) : (
-                      <div className="flex items-center justify-between gap-2">{rowHeaderInner}</div>
-                    )}
-
-                    {/* Bottom Strip: Weekly Summary + Shared-Scale 7-Day Sparkline w/ Floating Popover */}
-                    <div className="mt-2 flex items-end justify-between gap-2">
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        <div className="truncate font-mono text-[11px] font-medium text-[var(--text-primary)] tabular-nums">
-                          {peakDayIdx >= 0
-                            ? t(
-                                `周累计 ${row.totalBlocks} 次 · 峰值 ${weekdays[peakDayIdx]}`,
-                                `${row.totalBlocks} / wk · Peak ${weekdays[peakDayIdx]}`
-                              )
-                            : t(
-                                `周累计 ${row.totalBlocks} 次 · 暂无高峰`,
-                                `${row.totalBlocks} / wk · No peak`
-                              )}
-                        </div>
-                        <div className="font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
-                          {t(
-                            `清了又堆：${row.redumpCount} / ${safeRepeatThreshold} 次`,
-                            `Redumps: ${row.redumpCount} / ${safeRepeatThreshold}`
-                          )}
-                        </div>
-                      </div>
-
-                      {/* 7-Day Shared-Scale Sparkline + Anchored Hover/Focus Floating Tooltip */}
-                      <div
-                        className="relative shrink-0"
-                        onMouseLeave={() =>
-                          setActiveDay((prev) => (prev?.spotId === row.spotId ? null : prev))
-                        }
-                        onBlur={(e) => {
-                          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                            setActiveDay((prev) => (prev?.spotId === row.spotId ? null : prev));
-                          }
-                        }}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {activeDayIdx !== null && (
-                          <div
-                            role="tooltip"
-                            style={tooltipPositionStyle}
-                            className="pointer-events-none absolute -top-1.5 z-20 -translate-y-full whitespace-nowrap rounded-[var(--radius-xs)] border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2 py-1 font-mono text-[11px] font-medium text-[var(--text-primary)] shadow-[var(--elev-3)] tabular-nums"
-                          >
-                            <span>{weekdays[activeDayIdx]}</span>
-                            <span className="mx-1 text-[var(--text-muted)]">·</span>
-                            <span className="font-semibold text-[var(--sem-brand-text)]">
-                              {t(`${daily[activeDayIdx]} 次`, `${daily[activeDayIdx]} events`)}
-                            </span>
-                            <span
-                              aria-hidden="true"
-                              style={caretPositionStyle}
-                              className={[
-                                'absolute top-full -mt-[4px] h-2 w-2 border-b border-r border-[var(--border-strong)] bg-[var(--surface-elevated)]',
-                                activeDayIdx <= 1 || activeDayIdx >= 5 ? 'rotate-45' : '',
-                              ].join(' ')}
-                            />
-                          </div>
-                        )}
-
-                        <svg
-                          viewBox="0 0 140 42"
-                          className="block h-[42px] w-[140px] shrink-0 overflow-visible select-none"
-                          role="group"
-                          aria-label={t(
-                            `${row.spotId} 周一至周日堆放趋势（同尺度）`,
-                            `7-day clutter trend Monday to Sunday for ${row.spotId} (shared scale)`
-                          )}
+                    {/* Left Column: Clean Spot Header + Zero-Jitter Inline Scrub Readout */}
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      {onSelectSpot ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectSpot(row.spotId)}
+                          className="group inline-flex max-w-full cursor-pointer items-center text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] squircle-xs"
                         >
-                          {/* Crisp 1px Baseline Rule */}
-                          <line
-                            x1={2}
-                            y1={26}
-                            x2={138}
-                            y2={26}
-                            stroke="var(--border-strong)"
-                            strokeWidth="1"
-                          />
+                          {spotHeaderInner}
+                        </button>
+                      ) : (
+                        spotHeaderInner
+                      )}
 
-                          {daily.map((count, idx) => {
-                            const slotX = idx * 20;
-                            const barX = slotX + 5;
-                            const maxBarH = 22;
-                            const barH =
-                              count > 0
-                                ? Math.max(3, Math.round((count / scaleDenom) * maxBarH))
-                                : 2;
-                            const barY = 26 - barH;
-                            const isActive = activeDayIdx === idx;
-                            const isGlobalPeak =
-                              count > 0 && summary.globalMaxDay > 0 && count === summary.globalMaxDay;
-                            const isRowPeak = count > 0 && idx === peakDayIdx;
+                      {/* Fixed-height single line: swaps seamlessly between weekly summary and active day scrub */}
+                      <div className="mt-1 flex h-[18px] items-center truncate text-[11.5px] leading-[18px]">
+                        {activeDayIdx !== null ? (
+                          <span className="inline-flex items-center text-[var(--text-primary)]">
+                            <span className="font-medium">{weekdays[activeDayIdx]}</span>
+                            <span className="mx-1.5 text-[var(--text-dim)]">·</span>
+                            {locale === 'zh' ? (
+                              <>
+                                <span className="num-mono font-semibold">
+                                  {daily[activeDayIdx]}
+                                </span>
+                                <span className="ml-0.5 text-[var(--text-secondary)]">次</span>
+                              </>
+                            ) : (
+                              <span className="num-mono font-semibold">
+                                {daily[activeDayIdx]}×
+                              </span>
+                            )}
+                          </span>
+                        ) : peakDayIdx >= 0 ? (
+                          <span className="inline-flex items-center truncate text-[var(--text-secondary)]">
+                            {locale === 'zh' ? (
+                              <>
+                                <span>周累计</span>
+                                <span className="num-mono mx-1 font-medium text-[var(--text-primary)]">
+                                  {row.totalBlocks}
+                                </span>
+                                <span>次</span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="num-mono font-medium text-[var(--text-primary)]">
+                                  {row.totalBlocks}
+                                </span>
+                                <span className="ml-1">/ wk</span>
+                              </>
+                            )}
+                            <span className="mx-1.5 text-[var(--text-dim)]">·</span>
+                            <span className="truncate text-[var(--text-muted)]">
+                              {t(`峰值 ${weekdays[peakDayIdx]}`, `Peak ${weekdays[peakDayIdx]}`)}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center text-[var(--text-muted)]">
+                            {locale === 'zh' ? (
+                              <>
+                                <span>周累计</span>
+                                <span className="num-mono mx-1">{row.totalBlocks}</span>
+                                <span>次 · 暂无高峰</span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="num-mono">{row.totalBlocks}</span>
+                                <span className="ml-1">/ wk · No peak</span>
+                              </>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    </div>
 
-                            const barFill = isActive
-                              ? 'var(--sem-brand-solid)'
-                              : isGlobalPeak
-                                ? 'var(--sem-danger-solid)'
-                                : isRowPeak
-                                  ? 'var(--sem-warn-solid)'
-                                  : count > 0
-                                    ? 'var(--text-muted)'
-                                    : 'var(--border-subtle)';
+                    {/* Right Column: Apple Health 154x48 Shared-Scale Sparkline (2-tone + 1px scrub column) */}
+                    <div
+                      className="shrink-0"
+                      onMouseLeave={() =>
+                        setScrubDay((prev) => (prev?.spotId === row.spotId ? null : prev))
+                      }
+                      onBlur={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setScrubDay((prev) => (prev?.spotId === row.spotId ? null : prev));
+                        }
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <svg
+                        viewBox="0 0 154 48"
+                        className="block h-[48px] w-[154px] shrink-0 overflow-visible select-none"
+                        role="group"
+                        aria-label={t(
+                          `${row.spotId} 周一至周日堆放趋势（同尺度）`,
+                          `7-day clutter trend Monday to Sunday for ${row.spotId} (shared scale)`
+                        )}
+                      >
+                        {/* Crisp 0.75px Baseline Rule */}
+                        <line
+                          x1={2}
+                          y1={32}
+                          x2={152}
+                          y2={32}
+                          stroke="var(--border-strong)"
+                          strokeWidth="0.75"
+                        />
 
-                            const labelFill = isActive
-                              ? 'var(--sem-brand-text)'
-                              : isGlobalPeak
-                                ? 'var(--sem-danger-text)'
-                                : isRowPeak
-                                  ? 'var(--text-primary)'
-                                  : 'var(--text-secondary)';
+                        {daily.map((count, idx) => {
+                          const slotX = idx * 22;
+                          const cx = slotX + 11;
+                          const barX = cx - 4;
+                          const maxBarH = 28;
+                          const barH =
+                            count > 0
+                              ? Math.max(3, Math.round((count / scaleDenom) * maxBarH))
+                              : 0;
+                          const isActive = activeDayIdx === idx;
+                          const isGlobalPeak =
+                            count > 0 && summary.globalMaxDay > 0 && count === summary.globalMaxDay;
 
-                            return (
-                              <g
-                                key={WEEKDAYS_EN[idx]}
-                                role="button"
-                                tabIndex={0}
-                                aria-pressed={isActive}
-                                aria-label={t(
-                                  `${row.spotId} ${weekdays[idx]}：${count} 次堆放`,
-                                  `${row.spotId} ${weekdays[idx]}: ${count} events`
-                                )}
-                                onMouseEnter={() =>
-                                  setActiveDay({ spotId: row.spotId, dayIdx: idx })
-                                }
-                                onFocus={() => setActiveDay({ spotId: row.spotId, dayIdx: idx })}
-                                onClick={(e) => {
+                          // Strict 2-tone restraint: neutral ink@16% + ONE vermilion peak + Machined Ink on scrub
+                          const barFill = isActive
+                            ? 'var(--action-primary-bg)'
+                            : isGlobalPeak
+                              ? 'var(--sem-danger-solid)'
+                              : 'var(--text-primary)';
+                          const barOpacity = isActive || isGlobalPeak ? 1 : 0.16;
+
+                          const labelFill = isActive
+                            ? 'var(--text-primary)'
+                            : isGlobalPeak
+                              ? 'var(--sem-danger-text)'
+                              : 'var(--text-dim)';
+
+                          return (
+                            <g
+                              key={WEEKDAYS_EN[idx]}
+                              role="button"
+                              tabIndex={0}
+                              aria-pressed={isActive}
+                              aria-label={t(
+                                `${row.spotId} ${weekdays[idx]}：${count} 次堆放`,
+                                `${row.spotId} ${weekdays[idx]}: ${count} events`
+                              )}
+                              onMouseEnter={() =>
+                                setScrubDay({ spotId: row.spotId, dayIdx: idx })
+                              }
+                              onFocus={() => setScrubDay({ spotId: row.spotId, dayIdx: idx })}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setScrubDay((prev) =>
+                                  prev && prev.spotId === row.spotId && prev.dayIdx === idx
+                                    ? null
+                                    : { spotId: row.spotId, dayIdx: idx }
+                                );
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
                                   e.stopPropagation();
-                                  setActiveDay((prev) =>
+                                  setScrubDay((prev) =>
                                     prev && prev.spotId === row.spotId && prev.dayIdx === idx
                                       ? null
                                       : { spotId: row.spotId, dayIdx: idx }
                                   );
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    setActiveDay((prev) =>
-                                      prev && prev.spotId === row.spotId && prev.dayIdx === idx
-                                        ? null
-                                        : { spotId: row.spotId, dayIdx: idx }
-                                    );
-                                  } else if (e.key === 'Escape') {
-                                    e.stopPropagation();
-                                    setActiveDay(null);
-                                  }
-                                }}
-                                className="cursor-pointer focus-visible:outline-none"
-                              >
-                                {/* Full-Slot Hit Target & Active Tint Column */}
-                                <rect
-                                  x={slotX + 1}
-                                  y={1}
-                                  width={18}
-                                  height={40}
-                                  rx={5}
-                                  fill={isActive ? 'var(--sem-brand-tint)' : 'transparent'}
-                                  stroke={isActive ? 'var(--sem-brand-border)' : 'none'}
-                                  strokeWidth={isActive ? '1' : '0'}
+                                } else if (e.key === 'Escape') {
+                                  e.stopPropagation();
+                                  setScrubDay(null);
+                                }
+                              }}
+                              className="cursor-pointer focus-visible:outline-none"
+                            >
+                              {/* Full-Slot Hit Target + Subtle Active Band */}
+                              <rect
+                                x={slotX + 1}
+                                y={1}
+                                width={20}
+                                height={46}
+                                rx={5}
+                                fill={isActive ? 'var(--surface-control)' : 'transparent'}
+                              />
+
+                              {/* Crisp 1px Vertical Scrub Hairline on Hover/Focus */}
+                              {isActive && (
+                                <line
+                                  x1={cx}
+                                  y1={3}
+                                  x2={cx}
+                                  y2={32}
+                                  stroke="var(--border-strong)"
+                                  strokeWidth="1"
+                                  pointerEvents="none"
                                 />
-                                {/* Shared-Scale Bar */}
-                                <rect
-                                  x={barX}
-                                  y={barY}
-                                  width={10}
-                                  height={barH}
-                                  rx={count > 0 ? 3 : 1}
+                              )}
+
+                              {/* Top-Rounded 8px Bar Seated Flush on Baseline (0 stays cleanly empty; scrub anchor dot on active 0) */}
+                              {barH > 0 ? (
+                                <path
+                                  d={topRoundedBarPath(barX, 32, 8, barH, 2)}
                                   fill={barFill}
-                                  style={{ transition: 'fill 150ms ease' }}
-                                />
-                                {/* >=10px High-Contrast Weekday Tick */}
-                                <text
-                                  x={slotX + 10}
-                                  y={38}
-                                  textAnchor="middle"
-                                  fontSize="10"
-                                  fontWeight={isActive || isRowPeak ? '600' : '500'}
-                                  fill={labelFill}
+                                  fillOpacity={barOpacity}
+                                  className="svg-bar-grow-y"
                                   style={{
-                                    fontFamily:
-                                      locale === 'zh' ? 'var(--font-sans)' : 'var(--font-mono)',
+                                    transformBox: 'fill-box',
+                                    transformOrigin: 'center bottom',
+                                    animationDelay: `${Math.min(rowIdx, 3) * 30 + idx * 25}ms`,
+                                    transition: 'fill 140ms ease, fill-opacity 140ms ease',
                                   }}
-                                >
-                                  {weekdaysShort[idx]}
-                                </text>
-                              </g>
-                            );
-                          })}
-                        </svg>
-                      </div>
+                                />
+                              ) : isActive ? (
+                                <circle
+                                  cx={cx}
+                                  cy={32}
+                                  r={2.25}
+                                  fill="var(--action-primary-bg)"
+                                  pointerEvents="none"
+                                />
+                              ) : null}
+
+                              {/* Crisp 10px Weekday Tick */}
+                              <text
+                                x={cx}
+                                y={44}
+                                textAnchor="middle"
+                                fontSize="10"
+                                fontWeight={isActive || isGlobalPeak ? '600' : '500'}
+                                fill={labelFill}
+                                style={{
+                                  fontFamily:
+                                    locale === 'zh' ? 'var(--font-sans)' : 'var(--font-mono)',
+                                }}
+                              >
+                                {weekdaysShort[idx]}
+                              </text>
+                            </g>
+                          );
+                        })}
+                      </svg>
                     </div>
                   </div>
                 );
               })}
             </div>
           </div>
-        </div>
+        </>
       )}
 
-      {/* Self-Adjustment Decision Callout (Factual, Zero PR Hype) */}
+      {/* 4. Quiet border-l-2 Editorial Decision Note (Zero blue wash, zero PR hype) */}
       {summary.topRow && (
-        <div className="rounded-[var(--radius-md)] border border-[var(--sem-brand-border)] bg-[var(--sem-brand-tint)] p-3">
-          <div className="flex items-start gap-2.5">
-            <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-card)] text-[var(--sem-brand-text)] shadow-[var(--elev-1)]">
-              <Lightbulb className="h-3.5 w-3.5" strokeWidth={2.2} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[12px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-                {summary.topRow.repeatDumping
-                  ? t(
-                      `自动重点关注：${summary.topRow.spotId} · ${spotLabel(summary.topRow.spotName)}（反复堆放）`,
-                      `Auto-Prioritized: ${summary.topRow.spotId} · ${spotLabel(summary.topRow.spotName)} (Repeat Dumping)`
-                    )
-                  : t(
-                      `最高堆放压力：${summary.topRow.spotId} · ${spotLabel(summary.topRow.spotName)}`,
-                      `Highest Pressure Spot: ${summary.topRow.spotId} · ${spotLabel(summary.topRow.spotName)}`
-                    )}
-              </div>
-              <p className="mt-0.5 text-[11px] leading-[1.55] text-[var(--text-secondary)]">
-                {summary.topRow.repeatDumping
-                  ? t(
-                      `该点位已累计“清了又堆” ${summary.topRow.redumpCount} 次（达到 ≥${safeRepeatThreshold} 次门槛）。系统已将其自动排至下一轮巡查最前，单轮间隔巡查 2 次并加倍停留时间，便于物业优先复核。`,
-                      `Logged ${summary.topRow.redumpCount} clear-and-redump cycles (≥${safeRepeatThreshold} threshold). Automatically scheduled first next round with 2 interleaved visits and doubled dwell for priority follow-up.`
-                    )
-                  : t(
-                      `当前各点位按常规频次巡查；一旦任意点位“清了又堆”累计达到 ${safeRepeatThreshold} 次，系统将自动标记“反复堆放”并将其排至下一轮最前（单轮间隔 2 次）。`,
-                      `All spots currently run on standard cadence. Once any spot reaches ${safeRepeatThreshold} clear-and-redump cycles, it is flagged Repeat Dumping and auto-scheduled first next round (2 interleaved visits).`
-                    )}
-              </p>
-            </div>
+        <div
+          className={[
+            'mt-3 border-l-2 py-0.5 pl-3',
+            summary.topRow.repeatDumping
+              ? 'border-[var(--sem-warn-solid)]'
+              : 'border-[var(--border-strong)]',
+          ].join(' ')}
+        >
+          <div className="text-[12px] font-medium text-[var(--text-primary)]">
+            {summary.topRow.repeatDumping
+              ? t(
+                  `重点复核：${summary.topRow.spotId} ${spotLabel(summary.topRow.spotName)}（反复堆放）`,
+                  `Priority Follow-Up: ${summary.topRow.spotId} ${spotLabel(summary.topRow.spotName)} (Repeat Dumping)`
+                )
+              : t(
+                  `最高堆放压力：${summary.topRow.spotId} ${spotLabel(summary.topRow.spotName)}`,
+                  `Highest Pressure: ${summary.topRow.spotId} ${spotLabel(summary.topRow.spotName)}`
+                )}
           </div>
+          <p className="mt-0.5 text-[11.5px] leading-[var(--body-lh,1.5)] text-[var(--text-muted)]">
+            {summary.topRow.repeatDumping
+              ? locale === 'zh' ? (
+                  <>
+                    累计“清了又堆”{' '}
+                    <span className="num-mono font-medium text-[var(--text-secondary)]">
+                      {summary.topRow.redumpCount}
+                    </span>{' '}
+                    次（门槛 <span className="num-mono">≥{safeRepeatThreshold}</span>{' '}
+                    次），已排至下一轮首检并间隔巡查 <span className="num-mono">2</span> 次。
+                  </>
+                ) : (
+                  <>
+                    Logged{' '}
+                    <span className="num-mono font-medium text-[var(--text-secondary)]">
+                      {summary.topRow.redumpCount}
+                    </span>{' '}
+                    clear-and-redump cycles (<span className="num-mono">≥{safeRepeatThreshold}</span>{' '}
+                    threshold); scheduled first next round with{' '}
+                    <span className="num-mono">2</span> interleaved visits and doubled dwell.
+                  </>
+                )
+              : locale === 'zh' ? (
+                  <>
+                    各点位按常规频次巡查；任意点位“清了又堆”达到{' '}
+                    <span className="num-mono">{safeRepeatThreshold}</span>{' '}
+                    次后自动标记并排至下一轮首检（间隔 <span className="num-mono">2</span> 次）。
+                  </>
+                ) : (
+                  <>
+                    All spots run on standard cadence. Reaching{' '}
+                    <span className="num-mono">{safeRepeatThreshold}</span> clear-and-redump cycles
+                    flags Repeat Dumping and schedules <span className="num-mono">2</span>{' '}
+                    interleaved visits next round.
+                  </>
+                )}
+          </p>
         </div>
       )}
     </section>

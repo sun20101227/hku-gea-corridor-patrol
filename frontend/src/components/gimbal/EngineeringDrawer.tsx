@@ -32,12 +32,14 @@ export function VisionThresholdsPanel({
     );
 
   return (
-    <div className="flex flex-col gap-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-3.5">
-      <div className="text-[12px] text-[var(--text-secondary)]">
-        <span className="font-semibold text-[var(--text-primary)]">
+    <div className="squircle-card flex flex-col gap-3.5 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-3.5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
+        <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
           {t('基准差分与画质门控', 'Baseline Diff & Quality Gates')}
-        </span>{' '}
-        · {t('实时楼道巡查判别阈值', 'real-time corridor inspection thresholds')}
+        </span>
+        <span className="text-[11px] text-[var(--text-muted)]">
+          {t('实时楼道巡查判别阈值', 'Real-time corridor inspection thresholds')}
+        </span>
       </div>
 
       <div className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
@@ -57,11 +59,13 @@ export function VisionThresholdsPanel({
 
         {modelConf != null ? (
           <div className="flex flex-col gap-1 text-[12px]">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-[var(--text-primary)]">
                 {t('两类检测置信度', 'Detection Confidence')}
               </span>
-              <span className="telemetry-num font-semibold">{modelConf.toFixed(2)}</span>
+              <span className="num-mono squircle-xs border border-[var(--border-subtle)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)]">
+                {modelConf.toFixed(2)}
+              </span>
             </div>
             <span className="text-[11px] leading-snug text-[var(--text-muted)]">
               {t(
@@ -170,7 +174,7 @@ export function PidEngineeringDrawer({
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className="motion-press inline-flex min-h-[36px] cursor-pointer items-center gap-2 rounded-full px-2 py-1 text-left text-[12px] font-semibold text-[var(--text-primary)] hover:text-[var(--sem-brand-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)]"
+          className="apple-press squircle-control inline-flex min-h-[34px] cursor-pointer items-center gap-2 px-2 py-1 text-left text-[12px] font-semibold text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
         >
           <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
           <span>{t('PID 追踪增益', 'PID Tracking Gains')}</span>
@@ -184,28 +188,46 @@ export function PidEngineeringDrawer({
         </button>
 
         {!open && (
-          <span className="telemetry-num hidden text-[11px] text-[var(--text-muted)] sm:inline">
-            Kp {pid.kp_x.toFixed(2)} / {pid.kp_y.toFixed(2)} ·{' '}
-            {t('死区', 'Deadzone')} {pid.deadzone} px · {t('上限', 'Max')}{' '}
-            {pid.max_output}
-          </span>
+          <div className="hidden items-center gap-3 text-[11px] text-[var(--text-muted)] sm:inline-flex">
+            <span>
+              <span className="num-mono text-[var(--text-secondary)]">
+                Kp {pid.kp_x.toFixed(2)}/{pid.kp_y.toFixed(2)}
+              </span>
+            </span>
+            <span className="h-3 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+            <span>
+              {t('死区', 'Deadzone')}{' '}
+              <span className="num-mono text-[var(--text-secondary)]">
+                {pid.deadzone}px
+              </span>
+            </span>
+            <span className="h-3 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+            <span>
+              {t('上限', 'Max')}{' '}
+              <span className="num-mono text-[var(--text-secondary)]">
+                {pid.max_output}
+              </span>
+            </span>
+          </div>
         )}
       </div>
 
       <Collapsible open={open} innerClassName="pt-3">
-        <div className="flex flex-col gap-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-[12px] text-[var(--text-secondary)]">
-              <span className="font-semibold text-[var(--text-primary)]">
+        <div className="squircle-card flex flex-col gap-3.5 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
+            <div className="flex flex-wrap items-baseline gap-2">
+              <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
                 {t('双轴闭环 PID 追踪参数', 'Dual-Axis Closed-Loop PID')}
-              </span>{' '}
-              · {t('兼容官方追踪器算法', 'matches official tracker control loop')}
+              </span>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                {t('兼容官方追踪器算法', 'Matches official tracker control loop')}
+              </span>
             </div>
 
             <button
               type="button"
               onClick={handleReset}
-              className="motion-press inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--surface-control)] px-3 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-control-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)]"
+              className="apple-press squircle-control inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
             >
               <RotateCcw className="h-3 w-3" />
               <span>{t('恢复默认', 'Reset Defaults')}</span>

@@ -38,12 +38,13 @@ import {
 } from './i18n';
 import { useSentinel } from './hooks/useSentinel';
 import { getScenarioSpec, SCENARIO_BY_HOTKEY } from './lib/scenarios';
-import { isAnyModalOpen } from './motion';
+import { isAnyModalOpen, useReducedMotion } from './motion';
 import { TopBar } from './components/TopBar';
 import { DetectorBanner } from './components/DetectorBanner';
 import { VisionViewport } from './components/VisionViewport';
 import { GimbalHud } from './components/GimbalHud';
 import { OpsAnalytics } from './components/OpsAnalytics';
+import { Collapsible } from './components/ui';
 import type {
   ActionResult,
   CleanupAction,
@@ -90,6 +91,7 @@ interface ToastDescriptor {
 
 const MAX_TOASTS = 3;
 const TOAST_EXIT_MS = 170;
+const THEME_TRANSITION_MS = 260;
 
 function getInitialTheme(): ThemeMode {
   try {
@@ -251,8 +253,12 @@ function getToneBg(tone: ToastTone): string {
     case 'error':
       return 'var(--sem-danger-solid)';
     default:
-      return 'var(--sem-brand-solid)';
+      return 'var(--action-primary-bg)';
   }
+}
+
+function getToneFg(tone: ToastTone): string {
+  return tone === 'info' ? 'var(--action-primary-fg)' : '#ffffff';
 }
 
 function ToastBadge({ kind, tone }: { kind: ToastKind; tone: ToastTone }) {
@@ -295,8 +301,11 @@ function ToastBadge({ kind, tone }: { kind: ToastKind; tone: ToastTone }) {
 
   return (
     <span
-      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white"
-      style={{ backgroundColor: getToneBg(tone) }}
+      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
+      style={{
+        backgroundColor: getToneBg(tone),
+        color: getToneFg(tone),
+      }}
       aria-hidden="true"
     >
       {icon}
@@ -308,6 +317,7 @@ export function App() {
   const { locale, toggleLocale, t, spotLabel } = useLocale();
   const { data, overlay, setOverlay, streamUrl, actions, linkLost } = useSentinel();
   const { isWriteLocked, modalOpen: authModalOpen, openSignIn } = useAuth();
+  const reducedMotion = useReducedMotion();
 
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [projectorMode, setProjectorMode] = useState(false);
@@ -319,6 +329,7 @@ export function App() {
 
   const toastTimersRef = useRef<Map<number, number>>(new Map());
   const toastExitTimersRef = useRef<Map<number, number>>(new Map());
+  const themeTransitionTimerRef = useRef<number | null>(null);
   const toastSeqRef = useRef(0);
   const lastToastDedupRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -333,6 +344,7 @@ export function App() {
     calibrationOpen,
     authModalOpen,
     isWriteLocked,
+    reducedMotion,
   });
 
   useEffect(() => {
@@ -343,14 +355,22 @@ export function App() {
       calibrationOpen,
       authModalOpen,
       isWriteLocked,
+      reducedMotion,
     };
-  }, [data, locale, projectorMode, calibrationOpen, authModalOpen, isWriteLocked]);
+  }, [data, locale, projectorMode, calibrationOpen, authModalOpen, isWriteLocked, reducedMotion]);
 
   const ambientState = useMemo(() => resolveAmbientState(data), [data]);
 
   const activeSpot = useMemo(
     () => data.presets.find((p) => p.id === data.active_spot_id) ?? null,
     [data.presets, data.active_spot_id]
+  );
+
+  const hasDetectorBanner = Boolean(
+    data.detector &&
+      data.connection !== 'standalone_demo' &&
+      (data.detector.fallback_reason ||
+        (data.detector.kind === 'ultralytics' && data.detector.people_masking === false))
   );
 
   // Sync document title to active locale (Section 2 monster maker brand)
@@ -373,7 +393,7 @@ export function App() {
     }
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', theme === 'dark' ? '#000000' : '#f5f5f7');
+      meta.setAttribute('content', theme === 'dark' ? '#08090e' : '#e5e8f0');
     }
   }, [theme]);
 
@@ -404,7 +424,7 @@ export function App() {
     };
   }, []);
 
-  // Clean up pending toast timers on unmount
+  // Clean up pending toast & theme transition timers on unmount
   useEffect(() => {
     const timers = toastTimersRef.current;
     const exitTimers = toastExitTimersRef.current;
@@ -413,6 +433,11 @@ export function App() {
       timers.clear();
       exitTimers.forEach((timerId) => window.clearTimeout(timerId));
       exitTimers.clear();
+      if (themeTransitionTimerRef.current !== null) {
+        window.clearTimeout(themeTransitionTimerRef.current);
+        themeTransitionTimerRef.current = null;
+        document.documentElement.classList.remove('theme-transitioning');
+      }
     };
   }, []);
 
@@ -421,6 +446,17 @@ export function App() {
     if (liveTimer !== undefined) {
       window.clearTimeout(liveTimer);
       toastTimersRef.current.delete(id);
+    }
+
+    // Honor prefers-reduced-motion: 0ms unmount so no ghost pointer-events layer blocks clicks
+    if (latestRef.current.reducedMotion) {
+      const existingExit = toastExitTimersRef.current.get(id);
+      if (existingExit !== undefined) {
+        window.clearTimeout(existingExit);
+        toastExitTimersRef.current.delete(id);
+      }
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+      return;
     }
 
     setToasts((prev) =>
@@ -473,10 +509,7 @@ export function App() {
       const durationMs = entry.tone === 'error' || entry.tone === 'warn' ? 4200 : 2800;
 
       setToasts((prev) => {
-        const next: ToastDescriptor[] = [
-          ...prev,
-          { id, ...entry, exiting: false },
-        ];
+        const next: ToastDescriptor[] = [...prev, { id, ...entry, exiting: false }];
         if (next.length > MAX_TOASTS) {
           const evicted = next.slice(0, next.length - MAX_TOASTS);
           evicted.forEach((old) => {
@@ -542,6 +575,17 @@ export function App() {
   }, [data.sound_alert_active, data.patrol_round, soundMuted]);
 
   const handleToggleTheme = useCallback(() => {
+    const root = document.documentElement;
+    if (!latestRef.current.reducedMotion) {
+      root.classList.add('theme-transitioning');
+      if (themeTransitionTimerRef.current !== null) {
+        window.clearTimeout(themeTransitionTimerRef.current);
+      }
+      themeTransitionTimerRef.current = window.setTimeout(() => {
+        root.classList.remove('theme-transitioning');
+        themeTransitionTimerRef.current = null;
+      }, THEME_TRANSITION_MS);
+    }
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
 
@@ -919,7 +963,7 @@ export function App() {
   );
 
   // Global keyboard shortcuts (mounted ONCE; reads latestRef so 5-20Hz telemetry never rebinds):
-  // Space -> patrol toggle (never hijacks focused controls), N -> +1 round, R -> capture baseline,
+  // Space -> patrol toggle (never hijacks focused controls), N -> +1 round (sim), R -> capture baseline,
   // M -> mute chime, P -> stage mode, L -> language, 1-8 -> sim scenarios, Escape -> exit stage
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -930,7 +974,7 @@ export function App() {
         isAnyModalOpen() || snap.calibrationOpen || snap.authModalOpen;
 
       if (event.key === 'Escape') {
-        // Let active modals or ROI editor handle Escape without bleeding into Stage Mode
+        // Let active modals handle Escape without bleeding into Stage Mode
         if (modalActive) return;
         if (snap.projectorMode) {
           setProjectorMode(false);
@@ -944,7 +988,7 @@ export function App() {
         return;
       }
 
-      // Suppress all shortcuts while any modal or ROI editor is open or typing in an input
+      // Suppress all shortcuts while any modal is open or typing in an input
       if (modalActive || isEditableTarget(event.target)) return;
 
       if (event.code === 'Space' || event.key === ' ') {
@@ -963,7 +1007,7 @@ export function App() {
       }
 
       // Manual round advance is a demo aid; on real hardware rounds only advance on a real revisit.
-      if (key === 'n' && data.connection !== 'live_hardware') {
+      if (key === 'n' && snap.data.connection !== 'live_hardware') {
         event.preventDefault();
         void handleAdvanceRound();
         return;
@@ -1028,19 +1072,15 @@ export function App() {
     ? `${activeSpot.id} · ${spotLabel(activeSpot.name)}`
     : data.active_spot_id;
 
+  const stageGimbalOpen = !projectorMode || stageControlsOpen;
+
   return (
     <div
       className="sentinel-ambient-bg flex min-h-screen flex-col text-[var(--text-primary)]"
       data-sentinel-state={ambientState}
       data-projector={projectorMode ? 'true' : 'false'}
     >
-      {/* Static GPU-safe ambient wash (zero continuous pulse behind blurred panels) */}
-      <div
-        className="sentinel-halo-orb pointer-events-none fixed inset-0 z-0"
-        aria-hidden="true"
-      />
-
-      {/* Compact 48px sticky translucent toolbar */}
+      {/* Flagship 52px Apple Liquid Glass Toolbar */}
       <TopBar
         data={data}
         theme={theme}
@@ -1051,43 +1091,57 @@ export function App() {
         onToggleSoundMuted={handleToggleSoundMuted}
       />
 
-      {/* Single Persistent CSS Grid (Standard + Stage Mode P — never unmounts panels!) */}
+      {/* Zero Pillar-Box Aspect-Coupled Persistent Bento Grid (never unmounts panels on P) */}
       <main
-        className={`relative z-10 mx-auto w-full flex-1 px-3 sm:px-5 lg:px-8 ${
-          projectorMode ? 'max-w-[1640px] py-3' : 'max-w-[1520px] py-3.5 lg:py-4'
+        className={`relative z-10 mx-auto w-full flex-1 px-3 sm:px-5 lg:px-6 ${
+          projectorMode ? 'max-w-[1560px] py-3' : 'max-w-[1440px] py-3.5'
         }`}
       >
-        {/* Honest Detector Provenance Strip inside <main> (inherits exact max-width) */}
-        <DetectorBanner data={data} projectorMode={projectorMode} />
-        {linkLost && (
-          <div
-            role="status"
-            className="mb-3 flex items-center gap-2 rounded-[var(--radius-md)] border px-3.5 py-2 text-[12.5px] font-medium"
-            style={{
-              backgroundColor: 'var(--sem-warn-tint)',
-              color: 'var(--sem-warn-text)',
-              borderColor: 'var(--sem-warn-border)',
-            }}
-          >
-            <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--sem-warn-solid)]" />
-            {t(
-              '与树莓派的连接断开，正在自动重连…（下面是断开前的最后状态，登录不受影响）',
-              'Lost the link to the Pi, reconnecting… (showing the last state; you stay signed in)'
-            )}
+        {/* Smoothly Collapsible Provenance & Link-Lost Strips (zero 48px layout jolt) */}
+        <Collapsible open={hasDetectorBanner}>
+          <div className="pb-3">
+            <DetectorBanner data={data} projectorMode={projectorMode} />
           </div>
-        )}
+        </Collapsible>
+
+        <Collapsible open={linkLost}>
+          <div className="pb-3">
+            <div
+              role="status"
+              className="squircle-control relative flex min-h-[36px] items-center gap-2.5 overflow-hidden border border-[var(--border-subtle)] bg-[var(--surface-card)] py-2 pl-4 pr-3.5 text-[12px] font-medium text-[var(--text-primary)]"
+              style={{ boxShadow: 'var(--elev-1)' }}
+            >
+              <span
+                aria-hidden="true"
+                className="absolute inset-y-0 left-0 w-[2.5px]"
+                style={{ backgroundColor: 'var(--sem-warn-solid)' }}
+              />
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: 'var(--sem-warn-solid)' }}
+                aria-hidden="true"
+              />
+              <span className="leading-snug text-[var(--text-secondary)]">
+                {t(
+                  '与树莓派的连接断开，正在自动重连…（下面是断开前的最后状态，登录不受影响）',
+                  'Lost the link to the Pi, reconnecting… (showing the last state; you stay signed in)'
+                )}
+              </span>
+            </div>
+          </div>
+        </Collapsible>
 
         <div
           className={`grid grid-cols-1 gap-4 lg:items-start xl:gap-5 ${
             projectorMode
-              ? 'lg:grid-cols-[minmax(0,1fr)_380px] xl:grid-cols-[minmax(0,1fr)_420px]'
-              : 'lg:grid-cols-[minmax(0,1fr)_370px] xl:grid-cols-[minmax(0,1fr)_410px]'
+              ? 'lg:grid-cols-[minmax(560px,min(68%,calc((100svh-184px)*4/3)))_minmax(380px,1fr)]'
+              : 'lg:grid-cols-[minmax(500px,min(58%,calc((100svh-306px)*4/3)))_minmax(390px,1fr)]'
           }`}
         >
-          {/* Row 1, Col 1: Hero Corridor Vision Stage */}
+          {/* Row 1, Col 1: Hero Corridor Vision Stage (clean single-frame optical housing) */}
           <section
             aria-label={t('通道视觉主画布', 'Corridor Vision Stage')}
-            className="sentinel-stage-rim min-w-0 rounded-[var(--radius-lg)] lg:col-start-1 lg:row-start-1"
+            className="min-w-0 lg:col-start-1 lg:row-start-1"
           >
             <VisionViewport
               data={data}
@@ -1103,13 +1157,13 @@ export function App() {
             />
           </section>
 
-          {/* Col 2: Live full-height Unified Cleanup Priority Table (side-by-side in Standard AND Stage Mode) */}
+          {/* Col 2: Live full-height Unified Cleanup Priority Table (side-by-side in Standard AND Stage) */}
           <aside
             aria-label={t(
               '全楼统一清理顺序表与历史分析',
               'Unified Cleanup Priority Table and History'
             )}
-            className={`flex min-w-0 flex-col lg:sticky lg:top-[60px] lg:col-start-2 lg:row-start-1 ${
+            className={`flex min-w-0 flex-col lg:sticky lg:top-[64px] lg:col-start-2 lg:row-start-1 ${
               projectorMode ? '' : 'lg:row-span-2'
             }`}
           >
@@ -1121,7 +1175,7 @@ export function App() {
             />
           </aside>
 
-          {/* Row 2: Spot Recognition & STS3215 Gimbal Controls (collapses cleanly in Stage Mode without unmounting) */}
+          {/* Row 2: Spot Recognition & STS3215 Gimbal Controls (permanently mounted collapsible-grid for smooth P fold) */}
           <section
             aria-label={t(
               '多点位巡查与认地点控制台',
@@ -1131,13 +1185,13 @@ export function App() {
               projectorMode ? 'lg:col-span-2' : ''
             }`}
           >
-            {projectorMode && (
+            <Collapsible open={projectorMode}>
               <div className="mb-2 flex justify-center">
                 <button
                   type="button"
                   onClick={() => setStageControlsOpen((prev) => !prev)}
                   aria-expanded={stageControlsOpen}
-                  className="motion-press inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-3.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)]"
+                  className="apple-press inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
@@ -1153,16 +1207,16 @@ export function App() {
                   />
                 </button>
               </div>
-            )}
+            </Collapsible>
 
             <div
               key="gimbal-hud-persistent-shell"
-              className={projectorMode ? 'collapsible-grid' : undefined}
-              data-open={!projectorMode || stageControlsOpen ? 'true' : 'false'}
-              aria-hidden={projectorMode && !stageControlsOpen ? true : undefined}
-              inert={projectorMode && !stageControlsOpen}
+              className="collapsible-grid"
+              data-open={stageGimbalOpen ? 'true' : 'false'}
+              aria-hidden={!stageGimbalOpen ? true : undefined}
+              inert={!stageGimbalOpen}
             >
-              <div className={projectorMode ? 'collapsible-inner' : undefined}>
+              <div className="collapsible-inner -mx-1 px-1 pb-2">
                 <GimbalHud
                   data={data}
                   onSetMode={handleSetMode}
@@ -1187,7 +1241,7 @@ export function App() {
       {/* Clean localized footer (hidden in Stage Mode) */}
       {!projectorMode && (
         <footer className="relative z-10 mt-auto border-t border-[var(--border-subtle)]">
-          <div className="mx-auto flex max-w-[1520px] flex-wrap items-center justify-between gap-x-6 gap-y-2 px-3 py-2.5 text-[11.5px] text-[var(--text-secondary)] sm:px-5 lg:px-8">
+          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-6 gap-y-2 px-3 py-2.5 text-[11.5px] text-[var(--text-secondary)] sm:px-5 lg:px-6">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
               <span className="font-medium text-[var(--text-primary)]">
                 {t('硬件基线', 'Hardware Baseline')}
@@ -1202,43 +1256,47 @@ export function App() {
 
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--text-muted)]">
               <span className="hidden items-center gap-1 md:inline-flex">
-                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+                <kbd className="num-mono squircle-xs bg-[var(--surface-control)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)]">
                   Space
                 </kbd>
                 <span>{t('巡查', 'Patrol')}</span>
               </span>
-              <span className="hidden items-center gap-1 sm:inline-flex">
-                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
-                  N
-                </kbd>
-                <span>{t('下一轮', 'Round')}</span>
-              </span>
+              {data.connection !== 'live_hardware' && (
+                <span className="hidden items-center gap-1 sm:inline-flex">
+                  <kbd className="num-mono squircle-xs bg-[var(--surface-control)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)]">
+                    N
+                  </kbd>
+                  <span>{t('下一轮', 'Round')}</span>
+                </span>
+              )}
               <span className="hidden items-center gap-1 md:inline-flex">
-                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+                <kbd className="num-mono squircle-xs bg-[var(--surface-control)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)]">
                   R
                 </kbd>
                 <span>{t('基准图', 'Baseline')}</span>
               </span>
-              <span className="hidden items-center gap-1 xl:inline-flex">
-                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
-                  1–8
-                </kbd>
-                <span>{t('仿真', 'Sim')}</span>
-              </span>
+              {data.connection !== 'live_hardware' && (
+                <span className="hidden items-center gap-1 xl:inline-flex">
+                  <kbd className="num-mono squircle-xs bg-[var(--surface-control)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)]">
+                    1–8
+                  </kbd>
+                  <span>{t('仿真', 'Sim')}</span>
+                </span>
+              )}
               <span className="hidden items-center gap-1 lg:inline-flex">
-                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+                <kbd className="num-mono squircle-xs bg-[var(--surface-control)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)]">
                   M
                 </kbd>
                 <span>{t('响铃', 'Chime')}</span>
               </span>
               <span className="hidden items-center gap-1 lg:inline-flex">
-                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+                <kbd className="num-mono squircle-xs bg-[var(--surface-control)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)]">
                   P
                 </kbd>
                 <span>{t('大屏', 'Stage')}</span>
               </span>
               <span className="hidden items-center gap-1 lg:inline-flex">
-                <kbd className="rounded-[var(--radius-xs)] bg-[var(--surface-control)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+                <kbd className="num-mono squircle-xs bg-[var(--surface-control)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)]">
                   L
                 </kbd>
                 <span>{t('语言', 'Lang')}</span>
@@ -1250,8 +1308,10 @@ export function App() {
                 />
                 <span>{t('本地边缘推理', 'Local edge processing')}</span>
               </span>
-              <span className="telemetry-num text-[var(--text-secondary)]">
-                {activeSpotText} · {formatClock(data.updated_at)}
+              <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                <span>{activeSpotText}</span>
+                <span aria-hidden="true">·</span>
+                <span className="num-mono">{formatClock(data.updated_at)}</span>
               </span>
             </div>
           </div>
@@ -1272,7 +1332,7 @@ export function App() {
         </Suspense>
       )}
 
-      {/* Max-3 Stacked Locale-Reactive Toast Queue (z-[80] above modals) */}
+      {/* Max-3 Stacked Locale-Reactive Liquid Glass Toast Queue (z-[80] above modals) */}
       {toasts.length > 0 && (
         <div
           aria-label={t('系统通知', 'Notifications')}
@@ -1288,7 +1348,7 @@ export function App() {
                 aria-live={isError ? 'assertive' : 'polite'}
                 onMouseEnter={() => pauseToast(toast.id)}
                 onMouseLeave={() => resumeToast(toast.id, toast.tone)}
-                className={`sentinel-dynamic-toast pointer-events-auto flex max-w-full items-center gap-2.5 rounded-full py-2 pl-3 pr-2 text-[12.5px] font-medium ${
+                className={`glass-elevated squircle-control pointer-events-auto flex max-w-full items-center gap-2.5 py-2 pl-3 pr-2 text-[12.5px] font-medium text-[var(--text-primary)] ${
                   toast.exiting ? 'animate-sentinel-toast-exit' : 'animate-sentinel-toast'
                 }`}
               >
@@ -1298,7 +1358,7 @@ export function App() {
                   type="button"
                   onClick={() => dismissToast(toast.id)}
                   aria-label={t('关闭通知', 'Dismiss notification')}
-                  className="motion-press inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/70 hover:bg-white/15 hover:text-white focus-visible:outline-2 focus-visible:outline-white"
+                  className="apple-press inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                 >
                   <X className="h-3.5 w-3.5" strokeWidth={2} />
                 </button>

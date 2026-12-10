@@ -19,13 +19,11 @@ export interface ViewportControlBarProps {
   onOverlayChange: (mode: OverlayMode) => void;
   patrolRound: number;
   isWriteLocked: boolean;
-  // Advance round
   canAdvanceRound: boolean;
   /** Diff view needs a matched reference image; hidden otherwise. */
   diffAvailable: boolean;
   advancingRound: boolean;
   onAdvanceRoundClick: () => void;
-  // Capture baseline
   capturingRef: boolean;
   capturedFeedback: boolean;
   captureError: string | null;
@@ -46,7 +44,7 @@ export const ViewportControlBar = memo(function ViewportControlBar({
   captureError,
   onCaptureRefClick,
 }: ViewportControlBarProps) {
-  const { locale, t } = useLocale();
+  const { t } = useLocale();
 
   const overlayOptions = useMemo<ReadonlyArray<SegmentedOption<OverlayMode>>>(
     () => [
@@ -73,101 +71,114 @@ export const ViewportControlBar = memo(function ViewportControlBar({
     [diffAvailable, t]
   );
 
-  const activeError = captureError;
+  const showPoseModeHint = !diffAvailable && !canAdvanceRound;
 
   return (
-    <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 sm:px-4">
-      <div className="flex min-h-[38px] flex-wrap items-center justify-between gap-2">
-        {/* Left: Segmented Overlay Switcher */}
+    <div className="border-t border-[var(--border-subtle)] px-3.5 py-1 sm:px-4">
+      <div className="flex min-h-[34px] flex-wrap items-center justify-between gap-2">
+        {/* Left: Liquid Glass Segmented Overlay Switcher */}
         <SegmentedControl<OverlayMode>
           value={overlay}
           options={overlayOptions}
           onChange={onOverlayChange}
           role="tablist"
-          size="md"
+          size="sm"
           ariaLabel={t('视觉叠加模式', 'Vision overlay mode')}
         />
 
-        {/* Right: Primary Action Cluster (>= 36px hit targets). The whole frame is
-            inspected, so there is no safety-zone editor any more. */}
-        {(
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {/* AA-Compliant +1 Patrol Round Action */}
-            {canAdvanceRound && (
-              <button
-                type="button"
-                disabled={advancingRound}
-                onClick={onAdvanceRoundClick}
-                title={t(
-                  '推进下一巡查轮次（演示连续 2 轮响铃提醒与第 3 轮 2× 分值翻倍）',
-                  'Advance to next patrol round (demo Round 2 alert chime and Round 3 2× score)'
-                )}
-                className="motion-press inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[12px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)] disabled:opacity-60"
-                style={{
-                  backgroundColor: 'var(--sem-warn-tint)',
-                  color: 'var(--sem-warn-text)',
-                  borderColor: 'var(--sem-warn-border)',
-                }}
-              >
-                {advancingRound ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : isWriteLocked ? (
-                  <Lock className="h-3 w-3" />
-                ) : (
-                  <FastForward className="h-3.5 w-3.5" strokeWidth={2.2} />
-                )}
-                <span>{t('+1 轮', '+1 Round')}</span>
-                <span className="telemetry-num rounded-full border border-[var(--sem-warn-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[11px] font-semibold leading-none">
-                  {locale === 'zh' ? `第 ${patrolRound} 轮` : `R${patrolRound}`}
-                </span>
-              </button>
+        {/* Center Hint on Live Pi 5 Pose Mode (eliminates dead center void when Diff & +1 Round hide) */}
+        {showPoseModeHint && (
+          <span className="hidden truncate text-[11px] font-medium text-[var(--text-muted)] md:inline">
+            {t(
+              '全画面检测 · 采基准图后启用差分',
+              'Full-frame YOLO · Capture baseline for diff'
             )}
+          </span>
+        )}
 
-            {/* Primary Capture Baseline (R) CTA */}
+        {/* Right: Flat Machined Controls (no pill-inside-pill, Machined Ink CTA) */}
+        <div className="flex items-center gap-2">
+          {canAdvanceRound && (
             <button
               type="button"
-              disabled={capturingRef}
-              onClick={onCaptureRefClick}
-              className="motion-press inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-[12.5px] font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)] disabled:opacity-65"
-              style={{
-                backgroundColor: capturedFeedback
-                  ? 'var(--sem-clear-solid)'
-                  : 'var(--sem-brand-solid)',
-              }}
-            >
-              {capturingRef ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  <span>{t('采集中…', 'Capturing…')}</span>
-                </>
-              ) : capturedFeedback ? (
-                <>
-                  <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
-                  <span>{t('基准图已更新', 'Baseline Updated')}</span>
-                </>
-              ) : (
-                <>
-                  {isWriteLocked ? (
-                    <Lock className="h-3.5 w-3.5" />
-                  ) : (
-                    <Camera className="h-3.5 w-3.5" strokeWidth={2} />
-                  )}
-                  <span>{t('采基准图', 'Capture Ref')}</span>
-                  <kbd className="rounded-full bg-white/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-white">
-                    R
-                  </kbd>
-                </>
+              disabled={advancingRound}
+              onClick={onAdvanceRoundClick}
+              title={t(
+                '推进下一巡查轮次（演示连续 2 轮响铃提醒与第 3 轮 2× 分值翻倍）',
+                'Advance to next patrol round (demo Round 2 alert chime and Round 3 2× score)'
               )}
+              className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] disabled:opacity-55"
+            >
+              {advancingRound ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--sem-warn-text)]" />
+              ) : isWriteLocked ? (
+                <Lock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              ) : (
+                <FastForward
+                  className="h-3.5 w-3.5 text-[var(--sem-warn-text)]"
+                  strokeWidth={2.2}
+                />
+              )}
+              <span>{t('+1 轮', '+1 Round')}</span>
+              <span className="text-[var(--text-muted)]">·</span>
+              <span className="num-mono font-semibold text-[var(--text-secondary)]">
+                R{patrolRound}
+              </span>
             </button>
-          </div>
-        )}
+          )}
+
+          {/* Primary Machined Obsidian Ink CTA (`Capture Ref R`) with spring Camera->Check morph */}
+          <button
+            type="button"
+            disabled={capturingRef}
+            onClick={onCaptureRefClick}
+            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap px-3 text-[12px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-65"
+            style={
+              capturedFeedback
+                ? {
+                    backgroundColor: 'var(--sem-clear-solid)',
+                    color: '#FFFFFF',
+                  }
+                : {
+                    backgroundColor: 'var(--action-primary-bg)',
+                    color: 'var(--action-primary-fg)',
+                  }
+            }
+          >
+            <span className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+              {capturingRef ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : capturedFeedback ? (
+                <Check className="rank-escalation-pop h-3.5 w-3.5" strokeWidth={2.6} />
+              ) : isWriteLocked ? (
+                <Lock className="h-3.5 w-3.5" />
+              ) : (
+                <Camera className="h-3.5 w-3.5" strokeWidth={2} />
+              )}
+            </span>
+
+            <span>
+              {capturingRef
+                ? t('采集中…', 'Capturing…')
+                : capturedFeedback
+                  ? t('基准图已更新', 'Baseline Updated')
+                  : t('采基准图', 'Capture Ref')}
+            </span>
+
+            {!capturingRef && !capturedFeedback && (
+              <kbd className="num-mono ml-0.5 rounded-[5px] border border-current/20 bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none opacity-85">
+                R
+              </kbd>
+            )}
+          </button>
+        </div>
       </div>
 
-      {/* Inline Localized Error Strip (Preserves ROI Draft / Reports 409/422/503 Honestly) */}
-      {activeError && (
+      {/* Inline Localized Error Strip (reports 409 / 422 / 503 honestly) */}
+      {captureError && (
         <div
           role="alert"
-          className="mt-2 flex items-center gap-2 rounded-[var(--radius-sm)] border px-3 py-1.5 text-[11.5px] font-medium"
+          className="squircle-xs mt-2 flex items-center gap-2 border px-3 py-1.5 text-[11.5px] font-medium"
           style={{
             backgroundColor: 'var(--sem-danger-tint)',
             color: 'var(--sem-danger-text)',
@@ -175,7 +186,7 @@ export const ViewportControlBar = memo(function ViewportControlBar({
           }}
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-          <span>{activeError}</span>
+          <span>{captureError}</span>
         </div>
       )}
     </div>

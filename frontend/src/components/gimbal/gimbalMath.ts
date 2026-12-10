@@ -115,6 +115,60 @@ export function padOffsetToTicks(
   };
 }
 
+/**
+ * Unwraps a target angle in degrees relative to the previous cumulative angle so
+ * rotating across the ±180° seam always glides along the shortest arc (never a 356° spin).
+ */
+export function unwrapAngleDeg(prevUnwrapped: number, targetWrapped: number): number {
+  const delta = ((((targetWrapped - prevUnwrapped) % 360) + 540) % 360) - 180;
+  return prevUnwrapped + delta;
+}
+
+/**
+ * Builds an SVG arc path along radius `r` from 12 o'clock (0°) to `deg` (-180..+180)
+ * for the precision azimuth excursion vernier.
+ */
+export function describeAzimuthArc(
+  cx: number,
+  cy: number,
+  r: number,
+  deg: number
+): string | null {
+  const clamped = clamp(deg, -179.5, 179.5);
+  if (Math.abs(clamped) < 0.8) return null;
+  const startX = cx;
+  const startY = cy - r;
+  const rad = ((clamped - 90) * Math.PI) / 180;
+  const endX = cx + r * Math.cos(rad);
+  const endY = cy + r * Math.sin(rad);
+  const largeArc = Math.abs(clamped) > 180 ? 1 : 0;
+  const sweep = clamped >= 0 ? 1 : 0;
+  return `M ${startX.toFixed(2)} ${startY.toFixed(2)} A ${r} ${r} 0 ${largeArc} ${sweep} ${endX.toFixed(2)} ${endY.toFixed(2)}`;
+}
+
+/**
+ * Resolves the SINGLE upcoming step index in an interleaved patrol schedule
+ * (e.g. B → A → B → C), preventing duplicate spot IDs from both highlighting at once.
+ */
+export function findNextScheduleIndex(
+  schedule: ReadonlyArray<string>,
+  activeSpotId: string,
+  nextSpotId: string
+): number {
+  if (!nextSpotId || schedule.length === 0) return -1;
+  if (activeSpotId) {
+    for (let i = 0; i < schedule.length; i += 1) {
+      if (schedule[i] === activeSpotId) {
+        const nextIdx = (i + 1) % schedule.length;
+        if (schedule[nextIdx] === nextSpotId) {
+          return nextIdx;
+        }
+      }
+    }
+  }
+  return schedule.indexOf(nextSpotId);
+}
+
 export interface SerialStatusVisual {
   kind: 'online' | 'sim' | 'offline';
   label: string;
@@ -125,8 +179,7 @@ export interface SerialStatusVisual {
 }
 
 /**
- * Unified STS3215 serial link status used identically on the collapsed header
- * and the expanded gimbal panel (never contradicts across collapsed/expanded views).
+ * Unified STS3215 serial link status used consistently across the gimbal header.
  */
 export function getSerialStatus(
   gimbal: GimbalTelemetry,
@@ -164,6 +217,20 @@ export function getSerialStatus(
 
 export type HealthSeverity = 'clear' | 'brand' | 'warn' | 'danger';
 
+export function tempSeverity(tempC: number): HealthSeverity {
+  return tempC >= 65 ? 'danger' : tempC >= 55 ? 'warn' : 'clear';
+}
+
+export function loadSeverity(loadPct: number): HealthSeverity {
+  return loadPct >= 85
+    ? 'danger'
+    : loadPct >= 65
+      ? 'warn'
+      : loadPct >= 15
+        ? 'brand'
+        : 'clear';
+}
+
 export interface ServoHealthSummary {
   yawV: number;
   pitchV: number;
@@ -174,11 +241,17 @@ export interface ServoHealthSummary {
   yawTempC: number;
   pitchTempC: number;
   maxTempC: number;
+  yawTempRatio: number; // 0..1 across 20..80 °C
+  pitchTempRatio: number; // 0..1 across 20..80 °C
   tempRatio: number; // 0..1 across 20..80 °C
+  yawTempLevel: HealthSeverity;
+  pitchTempLevel: HealthSeverity;
   tempLevel: HealthSeverity;
   yawLoadPct: number;
   pitchLoadPct: number;
   maxLoadPct: number;
+  yawLoadLevel: HealthSeverity;
+  pitchLoadLevel: HealthSeverity;
   loadLevel: HealthSeverity;
   detectedIds: number[];
   busLevel: HealthSeverity;
@@ -187,8 +260,8 @@ export interface ServoHealthSummary {
 
 /**
  * Evaluates STS3215 electrical/thermal health using worst-case min voltage
- * (`Math.min(yawV, pitchV)`) and max temperature (`Math.max(yawTemp, pitchTemp)`),
- * so single-servo voltage sag or overheating is never masked by averaging.
+ * (`Math.min(yawV, pitchV)`), max temperature, AND independent per-axis
+ * temperature and load severities so an idle axis never inherits a sibling fault.
  */
 export function evaluateServoHealth(gimbal: GimbalTelemetry): ServoHealthSummary {
   const yawV = Number.isFinite(gimbal.yaw_voltage_v) ? gimbal.yaw_voltage_v : 12.0;
@@ -206,9 +279,12 @@ export function evaluateServoHealth(gimbal: GimbalTelemetry): ServoHealthSummary
   const yawTempC = Number.isFinite(gimbal.yaw_temp_c) ? Math.round(gimbal.yaw_temp_c) : 34;
   const pitchTempC = Number.isFinite(gimbal.pitch_temp_c) ? Math.round(gimbal.pitch_temp_c) : 35;
   const maxTempC = Math.max(yawTempC, pitchTempC);
+  const yawTempRatio = clamp((yawTempC - 20) / 60, 0, 1);
+  const pitchTempRatio = clamp((pitchTempC - 20) / 60, 0, 1);
   const tempRatio = clamp((maxTempC - 20) / 60, 0, 1);
-  const tempLevel: HealthSeverity =
-    maxTempC >= 65 ? 'danger' : maxTempC >= 55 ? 'warn' : 'clear';
+  const yawTempLevel = tempSeverity(yawTempC);
+  const pitchTempLevel = tempSeverity(pitchTempC);
+  const tempLevel = tempSeverity(maxTempC);
 
   const yawLoadPct = Number.isFinite(gimbal.yaw_load_pct)
     ? clamp(Math.round(gimbal.yaw_load_pct), 0, 100)
@@ -217,14 +293,9 @@ export function evaluateServoHealth(gimbal: GimbalTelemetry): ServoHealthSummary
     ? clamp(Math.round(gimbal.pitch_load_pct), 0, 100)
     : 0;
   const maxLoadPct = Math.max(yawLoadPct, pitchLoadPct);
-  const loadLevel: HealthSeverity =
-    maxLoadPct >= 85
-      ? 'danger'
-      : maxLoadPct >= 65
-        ? 'warn'
-        : maxLoadPct >= 15
-          ? 'brand'
-          : 'clear';
+  const yawLoadLevel = loadSeverity(yawLoadPct);
+  const pitchLoadLevel = loadSeverity(pitchLoadPct);
+  const loadLevel = loadSeverity(maxLoadPct);
 
   const detectedIds = Array.isArray(gimbal.detected_ids)
     ? gimbal.detected_ids
@@ -251,11 +322,17 @@ export function evaluateServoHealth(gimbal: GimbalTelemetry): ServoHealthSummary
     yawTempC,
     pitchTempC,
     maxTempC,
+    yawTempRatio,
+    pitchTempRatio,
     tempRatio,
+    yawTempLevel,
+    pitchTempLevel,
     tempLevel,
     yawLoadPct,
     pitchLoadPct,
     maxLoadPct,
+    yawLoadLevel,
+    pitchLoadLevel,
     loadLevel,
     detectedIds,
     busLevel,

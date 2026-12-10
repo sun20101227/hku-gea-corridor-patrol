@@ -13,6 +13,7 @@ import {
   QrCode,
   Repeat,
   ScanSearch,
+  Settings2,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
@@ -23,8 +24,10 @@ import {
   useLocale,
 } from '../../i18n';
 import { buildInterleavedSchedule } from '../../lib/hazard';
+import { useLiquidGlassSheen } from '../../motion';
 import type {
   ActionResult,
+  PresetSpot,
   RecognitionConfigPatch,
   RecognitionMode,
   SentinelState,
@@ -33,6 +36,7 @@ import type {
 import { Collapsible, SegmentedControl, type SegmentedOption } from '../ui';
 import { VisionThresholdsPanel } from './EngineeringDrawer';
 import {
+  findNextScheduleIndex,
   getDefaultArucoId,
   getDefaultLocationCoeff,
   getSpotStateVisual,
@@ -59,6 +63,311 @@ function isActionRejected(result: unknown): boolean {
   );
 }
 
+/* True Apple Continuous Superellipse Monogram Plate (28×28) for Spot A / B / C */
+function SpotMonogramPlate({
+  id,
+  active,
+}: {
+  id: string;
+  active: boolean;
+}) {
+  return (
+    <span className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center select-none">
+      <svg
+        viewBox="0 0 28 28"
+        aria-hidden="true"
+        className="absolute inset-0 h-full w-full"
+      >
+        <path
+          d="M14 0.75 C22.8 0.75 27.25 5.2 27.25 14 C27.25 22.8 22.8 27.25 14 27.25 C5.2 27.25 0.75 22.8 0.75 14 C0.75 5.2 5.2 0.75 14 0.75 Z"
+          fill={active ? 'var(--action-primary-bg)' : 'var(--surface-sunken)'}
+          stroke={active ? 'transparent' : 'var(--border-subtle)'}
+          strokeWidth="1"
+        />
+      </svg>
+      <span
+        className="num-display relative z-10 text-[14px] font-bold leading-none"
+        style={{
+          color: active ? 'var(--action-primary-fg)' : 'var(--text-primary)',
+        }}
+      >
+        {id}
+      </span>
+    </span>
+  );
+}
+
+/* ============================================================================
+   Quiet Liquid-Glass-Sheen Checkpoint Card (A / B / C)
+   ============================================================================ */
+interface SpotCheckpointCardProps {
+  preset: PresetSpot;
+  displaySpotName: string;
+  isActive: boolean;
+  isNextSpot: boolean;
+  locCoeff: number;
+  arucoId: number;
+  showAruco: boolean;
+  redumpCount: number;
+  repeatThresholdNum: number;
+  repeatDumping: boolean;
+  visitsInSchedule: number;
+  topHazard?: { score: number; rounds: number; sound: boolean };
+  visual: ReturnType<typeof getSpotStateVisual>;
+  showSavePose: boolean;
+  justSaved: boolean;
+  gimbalYaw: number;
+  gimbalPitch: number;
+  onGoto: () => void;
+  onSavePose: () => void;
+}
+
+function SpotCheckpointCard({
+  preset,
+  displaySpotName,
+  isActive,
+  isNextSpot,
+  locCoeff,
+  arucoId,
+  showAruco,
+  redumpCount,
+  repeatThresholdNum,
+  repeatDumping,
+  visitsInSchedule,
+  topHazard,
+  visual,
+  showSavePose,
+  justSaved,
+  gimbalYaw,
+  gimbalPitch,
+  onGoto,
+  onSavePose,
+}: SpotCheckpointCardProps) {
+  const { t } = useLocale();
+  const cardSheen = useLiquidGlassSheen<HTMLElement>();
+
+  return (
+    <article
+      ref={cardSheen.ref}
+      onPointerMove={cardSheen.onPointerMove}
+      onPointerLeave={cardSheen.onPointerLeave}
+      aria-label={`${preset.id} ${displaySpotName}`}
+      className="squircle-card liquid-glass-interactive relative flex flex-col justify-between gap-2.5 overflow-hidden border bg-[var(--surface-card)] p-3.5"
+      style={{
+        borderColor: isActive
+          ? 'var(--sem-brand-solid)'
+          : 'var(--border-subtle)',
+        boxShadow: isActive
+          ? 'inset 0 0 0 0.5px var(--sem-brand-solid), var(--elev-1)'
+          : 'none',
+        transition:
+          'border-color 180ms var(--ease-settle), background-color 180ms var(--ease-settle)',
+      }}
+    >
+      {/* Top Row: Apple Squircle Monogram + Name + Live State Pill (Accent #1) */}
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <SpotMonogramPlate id={preset.id} active={isActive} />
+          <div className="min-w-0">
+            <div
+              className="truncate text-[13px] font-semibold leading-tight tracking-[-0.012em] text-[var(--text-primary)]"
+              title={displaySpotName}
+            >
+              {displaySpotName}
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+              <span
+                className="num-mono"
+                title={t(
+                  `位置系数 ×${locCoeff}`,
+                  `Location hazard multiplier ×${locCoeff}`
+                )}
+              >
+                ×{locCoeff}
+              </span>
+              {showAruco && (
+                <>
+                  <span className="text-[var(--text-dim)]" aria-hidden="true">
+                    ·
+                  </span>
+                  <span
+                    className="num-mono text-[var(--text-dim)]"
+                    title={t(
+                      `ArUco 4×4 标记编号 #${arucoId}`,
+                      `ArUco 4×4 Marker #${arucoId}`
+                    )}
+                  >
+                    #{arucoId}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Semantic Accent #1: Live Spot State */}
+        <span
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium"
+          style={{
+            backgroundColor: visual.pillBg,
+            color: visual.pillText,
+            borderColor: visual.pillBorder,
+          }}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${visual.pulse ? 'animate-sentinel-pulse' : ''}`}
+            style={{ backgroundColor: visual.dotColor }}
+          />
+          <span>{visual.label}</span>
+        </span>
+      </div>
+
+      {/* Middle Row: Neutral Metadata + Semantic Accent #2 (Top Active Hazard Score) */}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-baseline justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[var(--text-secondary)]">
+            <span className="inline-flex items-center gap-1">
+              <span className="text-[var(--text-muted)]">
+                {t('复堆', 'Redumps')}
+              </span>
+              <span
+                className="num-mono font-medium"
+                style={{
+                  color: repeatDumping
+                    ? 'var(--sem-warn-text)'
+                    : 'var(--text-secondary)',
+                }}
+              >
+                {redumpCount}/{repeatThresholdNum}
+              </span>
+            </span>
+
+            <span className="text-[var(--text-dim)]" aria-hidden="true">
+              ·
+            </span>
+
+            <span
+              className="inline-flex items-center gap-1"
+              style={{
+                color: preset.has_reference
+                  ? 'var(--text-secondary)'
+                  : 'var(--sem-warn-text)',
+              }}
+            >
+              {preset.has_reference ? (
+                <>
+                  <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  <span>{t('基准', 'Baseline')}</span>
+                </>
+              ) : (
+                <>
+                  <CircleDashed className="h-3 w-3 shrink-0" />
+                  <span>{t('无基准', 'No Ref')}</span>
+                </>
+              )}
+            </span>
+          </div>
+
+          {/* Semantic Accent #2: Sculptural Top Active Hazard Score */}
+          {topHazard && (
+            <span
+              className="inline-flex shrink-0 items-baseline gap-0.5"
+              style={{
+                color:
+                  topHazard.score > 6
+                    ? 'var(--sem-danger-text)'
+                    : 'var(--sem-warn-text)',
+              }}
+            >
+              <span className="num-display text-[17px] font-bold leading-none">
+                {formatHazardScore(topHazard.score)}
+              </span>
+              <span className="text-[10.5px] font-medium text-[var(--text-muted)]">
+                {t('分', 'pts')}
+              </span>
+            </span>
+          )}
+        </div>
+
+        {/* Quiet Inline Indicator Strip (replaces heavy stacked repeat/next pills) */}
+        {(repeatDumping || isNextSpot) && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-1.5 text-[11px] font-medium">
+            {repeatDumping && (
+              <span className="inline-flex items-center gap-1 text-[var(--sem-warn-text)]">
+                <Repeat className="h-3 w-3 shrink-0" />
+                <span>{t('反复堆放', 'Repeat')}</span>
+                {visitsInSchedule >= 2 && (
+                  <span className="num-mono text-[10.5px]">2×</span>
+                )}
+              </span>
+            )}
+            {isNextSpot && (
+              <span className="inline-flex items-center gap-1 text-[var(--sem-brand-text)]">
+                <ArrowRight className="h-3 w-3 shrink-0" />
+                <span>{t('下一站', 'Next Stop')}</span>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Card Action Row */}
+      <div className="flex items-center gap-1.5 pt-0.5">
+        <button
+          type="button"
+          onClick={onGoto}
+          className="apple-press squircle-control inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap px-3 text-[12px] font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+          style={
+            isActive
+              ? {
+                  backgroundColor: 'var(--action-primary-bg)',
+                  color: 'var(--action-primary-fg)',
+                  border: '1px solid transparent',
+                }
+              : {
+                  backgroundColor: 'var(--surface-sunken)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-subtle)',
+                }
+          }
+        >
+          <Navigation className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+          <span>
+            {isActive ? t('当前点位', 'Active') : t('巡检', 'Inspect')}
+          </span>
+        </button>
+
+        {showSavePose && (
+          <button
+            type="button"
+            onClick={onSavePose}
+            title={t(
+              `将当前云台位姿（偏航 ${Math.round(gimbalYaw)}，俯仰 ${Math.round(gimbalPitch)}）保存到点位 ${preset.id}`,
+              `Save current gimbal pose (Yaw ${Math.round(gimbalYaw)}, Pitch ${Math.round(gimbalPitch)}) to spot ${preset.id}`
+            )}
+            aria-label={t(
+              `保存当前云台位姿到点位 ${preset.id}`,
+              `Save current gimbal pose to spot ${preset.id}`
+            )}
+            className="apple-press squircle-control inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-sunken)] transition-colors duration-150 hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            style={{
+              color: justSaved
+                ? 'var(--sem-clear-text)'
+                : 'var(--text-secondary)',
+            }}
+          >
+            {justSaved ? (
+              <Check className="h-3.5 w-3.5" strokeWidth={2.4} />
+            ) : (
+              <BookmarkPlus className="h-3.5 w-3.5" strokeWidth={1.9} />
+            )}
+          </button>
+        )}
+      </div>
+    </article>
+  );
+}
+
 export function SpotPatrolDeck({
   data,
   showSavePose,
@@ -70,6 +379,7 @@ export function SpotPatrolDeck({
 }: SpotPatrolDeckProps) {
   const { locale, t, spotLabel } = useLocale();
   const { isWriteLocked, openSignIn } = useAuth();
+  const [policyOpen, setPolicyOpen] = useState(false);
   const [thresholdsOpen, setThresholdsOpen] = useState(false);
   const [savedSpotId, setSavedSpotId] = useState<string | null>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -99,7 +409,13 @@ export function SpotPatrolDeck({
     return buildInterleavedSchedule(presets);
   }, [data.patrol_schedule, presets]);
 
-  // Highest active hazard score per spot for card summary badge
+  // Index-accurate upcoming step highlight (never lights both B's in B→A→B→C!)
+  const nextStepIdx = useMemo(
+    () => findNextScheduleIndex(effectiveSchedule, data.active_spot_id, nextSpotId),
+    [effectiveSchedule, data.active_spot_id, nextSpotId]
+  );
+
+  // Highest active hazard score per spot (strictly pending / confirm_correct)
   const topHazardBySpot = useMemo(() => {
     const map = new Map<string, { score: number; rounds: number; sound: boolean }>();
     for (const item of cleanupQueue) {
@@ -121,7 +437,7 @@ export function SpotPatrolDeck({
   const spotMatchBadge = useMemo(() => {
     if (data.v3_state === 'UNKNOWN_SPOT') {
       return {
-        label: t('不认识这个地方', 'Unknown Spot'),
+        node: <span>{t('不认识这个地方', 'Unknown Spot')}</span>,
         solid: 'var(--sem-review-solid)',
         text: 'var(--sem-review-text)',
         tint: 'var(--sem-review-tint)',
@@ -130,7 +446,7 @@ export function SpotPatrolDeck({
     }
     if (data.v3_state === 'MISALIGNED') {
       return {
-        label: t('对不准 · 请微调机位', 'Misaligned'),
+        node: <span>{t('对不准', 'Misaligned')}</span>,
         solid: 'var(--sem-review-solid)',
         text: 'var(--sem-review-text)',
         tint: 'var(--sem-review-tint)',
@@ -143,7 +459,12 @@ export function SpotPatrolDeck({
           activePreset?.aruco_id ??
           getDefaultArucoId(spotMatch.recognized_spot_id ?? data.active_spot_id, 0);
         return {
-          label: `ArUco #${arucoNum} · ${t('已认出', 'Matched')}`,
+          node: (
+            <span className="inline-flex items-center gap-1">
+              <span className="num-mono">ArUco #{arucoNum}</span>
+              <span>{t('已认出', 'Matched')}</span>
+            </span>
+          ),
           solid: 'var(--sem-clear-solid)',
           text: 'var(--sem-clear-text)',
           tint: 'var(--sem-clear-tint)',
@@ -152,9 +473,11 @@ export function SpotPatrolDeck({
       }
       if (spotMatch.method === 'orb') {
         return {
-          label: t(
-            `ORB ${spotMatch.match_count} 特征点`,
-            `ORB ${spotMatch.match_count} kpts`
+          node: (
+            <span className="inline-flex items-center gap-1">
+              <span className="num-mono">ORB {spotMatch.match_count}</span>
+              <span>{t('特征点', 'kpts')}</span>
+            </span>
           ),
           solid: 'var(--sem-clear-solid)',
           text: 'var(--sem-clear-text)',
@@ -164,7 +487,7 @@ export function SpotPatrolDeck({
       }
       if (spotMatch.method === 'pose') {
         return {
-          label: t('云台位置 · 已认出', 'Gimbal pose · Matched'),
+          node: <span>{t('云台姿态锁定', 'Pose Lock')}</span>,
           solid: 'var(--sem-clear-solid)',
           text: 'var(--sem-clear-text)',
           tint: 'var(--sem-clear-tint)',
@@ -173,7 +496,7 @@ export function SpotPatrolDeck({
       }
       if (spotMatch.method === 'manual') {
         return {
-          label: localizeMatchMethod('manual', locale),
+          node: <span>{localizeMatchMethod('manual', locale)}</span>,
           solid: 'var(--sem-brand-solid)',
           text: 'var(--sem-brand-text)',
           tint: 'var(--sem-brand-tint)',
@@ -182,7 +505,7 @@ export function SpotPatrolDeck({
       }
     }
     return {
-      label: t('认地点就绪', 'Matcher Ready'),
+      node: <span>{t('认地点就绪', 'Matcher Ready')}</span>,
       solid: 'var(--sem-brand-solid)',
       text: 'var(--sem-brand-text)',
       tint: 'var(--sem-brand-tint)',
@@ -218,6 +541,13 @@ export function SpotPatrolDeck({
     ],
     [t]
   );
+
+  const recognitionShortLabel =
+    recognitionMode === 'aruco'
+      ? 'ArUco'
+      : recognitionMode === 'orb'
+        ? 'ORB'
+        : t('自动', 'Auto');
 
   const handleRecognitionModeChange = (mode: RecognitionMode) => {
     if (isWriteLocked) {
@@ -287,461 +617,305 @@ export function SpotPatrolDeck({
   return (
     <div className="flex flex-col gap-3.5">
       {/* ====================================================================
-          Deck Header: Spot Recognition & Repeat-Dumping Threshold Controls
+          Ultra-Clean Deck Header:
+          Left: Title + Round + SpotMatch Chip
+          Right: Index-Accurate Route Strip + Auto-Patrol Action
          ==================================================================== */}
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3.5">
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-[15px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
-              {t('多点位巡查与认地点', 'Spot Recognition & Patrol')}
-            </h2>
-            <span className="telemetry-num rounded-full bg-[var(--surface-sunken)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)]">
-              {t(`第 ${patrolRound} 轮`, `Round ${patrolRound}`)}
-            </span>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-subtle)] pb-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h2 className="text-[15px] font-semibold tracking-[-0.022em] text-[var(--text-primary)]">
+            {t('多点位巡查', 'Spot Patrol')}
+          </h2>
 
-          {/* Live Spot Match Status & Stability Pill (single Next-Stop lives on Spot Card + Route) */}
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-sunken)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+            {locale === 'zh' ? (
+              <>
+                <span>第</span>
+                <span className="num-mono font-semibold text-[var(--text-primary)]">
+                  {patrolRound}
+                </span>
+                <span>轮</span>
+              </>
+            ) : (
+              <>
+                <span>Round</span>
+                <span className="num-mono font-semibold text-[var(--text-primary)]">
+                  {patrolRound}
+                </span>
+              </>
+            )}
+          </span>
+
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium"
+            style={{
+              backgroundColor: spotMatchBadge.tint,
+              color: spotMatchBadge.text,
+              borderColor: spotMatchBadge.border,
+            }}
+            title={matchTooltip}
+          >
             <span
-              className="telemetry-num inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-semibold"
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${spotMatch && !spotMatch.stable ? 'animate-sentinel-pulse' : ''}`}
               style={{
-                backgroundColor: spotMatchBadge.tint,
-                color: spotMatchBadge.text,
-                borderColor: spotMatchBadge.border,
+                backgroundColor:
+                  spotMatch && !spotMatch.stable
+                    ? 'var(--sem-warn-solid)'
+                    : spotMatchBadge.solid,
               }}
-              title={matchTooltip}
-            >
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: spotMatchBadge.solid }}
-              />
-              <span>{spotMatchBadge.label}</span>
-            </span>
+            />
+            {spotMatchBadge.node}
+          </span>
 
-            {spotMatch && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-sunken)] px-2.5 py-0.5 font-medium text-[var(--text-secondary)]">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${spotMatch.stable ? '' : 'animate-sentinel-pulse'}`}
-                  style={{
-                    backgroundColor: spotMatch.stable
-                      ? 'var(--sem-clear-solid)'
-                      : 'var(--sem-warn-solid)',
-                  }}
-                />
-                <span>
-                  {spotMatch.stable
-                    ? t('画面静止', 'Frame Stable')
-                    : t('等待稳定…', 'Settling…')}
-                </span>
-              </span>
-            )}
-          </div>
+          <span className="hidden items-center gap-1 text-[11px] text-[var(--text-muted)] xl:inline-flex">
+            <span className="num-mono font-medium text-[var(--text-secondary)]">
+              {calibratedCount}/{presets.length}
+            </span>
+            <span>{t('基准', 'Baselines')}</span>
+          </span>
         </div>
 
-        {/* WAI-ARIA radiogroup SegmentedControls */}
         <div className="flex flex-wrap items-center gap-2">
-          <SegmentedControl
-            value={recognitionMode}
-            options={recognitionOptions}
-            onChange={handleRecognitionModeChange}
-            ariaLabel={t('认地点方式', 'Spot recognition mode')}
-            size="sm"
-            role="radiogroup"
-          />
-
-          <SegmentedControl
-            value={repeatThreshold}
-            options={thresholdOptions}
-            onChange={handleRepeatThresholdChange}
-            ariaLabel={t('反复堆放门槛', 'Repeat-dumping threshold')}
-            title={t(
-              '反复堆放判定门槛：演示用清了又堆 2 次，真实楼栋部署用 7 天 3 次',
-              'Repeat-dumping trigger: 2 clear-and-redumps for demo, 3 in 7 days for deployment'
-            )}
-            size="sm"
-            role="radiogroup"
-          />
-        </div>
-      </div>
-
-      {/* ====================================================================
-          Checkpoints Header, Interleaved Route & Auto-Patrol Control
-         ==================================================================== */}
-      <div className="flex flex-col gap-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-[13px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-              {t('楼道点位', 'Corridor Spots')}
-            </h3>
-            <span className="telemetry-num text-[11px] text-[var(--text-muted)]">
-              {calibratedCount}/{presets.length} {t('已存基准图', 'Baselines')}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {effectiveSchedule.length > 0 && (
-              <div
-                className="telemetry-num hidden items-center gap-1 rounded-full bg-[var(--surface-sunken)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] md:inline-flex"
-                title={t(
-                  '本轮巡查顺序（反复堆放点位自动排最前且一轮看两次，绝不连续重复）',
-                  'Round patrol sequence (repeat-dumping spots move first with 2 interleaved visits)'
-                )}
-              >
-                <span className="font-sans text-[var(--text-muted)]">
-                  {t('本轮顺序：', 'Route: ')}
-                </span>
-                {effectiveSchedule.map((sid, idx) => (
+          {effectiveSchedule.length > 0 && (
+            <div
+              className="squircle-control hidden items-center gap-1 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-2.5 py-1 text-[11px] md:inline-flex"
+              title={t(
+                '本轮巡查顺序（反复堆放点位自动排最前且一轮看两次，绝不连续重复）',
+                'Round patrol sequence (repeat-dumping spots move first with 2 interleaved visits)'
+              )}
+            >
+              <span className="text-[var(--text-muted)]">
+                {t('路线', 'Route')}
+              </span>
+              <span className="mx-0.5 h-3 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+              {effectiveSchedule.map((sid, idx) => {
+                const isUpcomingStep = idx === nextStepIdx;
+                return (
                   <React.Fragment key={`${sid}-${idx}`}>
-                    {idx > 0 && <span className="text-[var(--text-muted)]">→</span>}
+                    {idx > 0 && (
+                      <span className="text-[var(--text-dim)]" aria-hidden="true">
+                        →
+                      </span>
+                    )}
                     <span
-                      className={
-                        sid === nextSpotId
-                          ? 'font-bold text-[var(--sem-brand-text)]'
-                          : 'font-medium text-[var(--text-primary)]'
-                      }
+                      className={`num-mono rounded px-1 py-0.25 ${
+                        isUpcomingStep
+                          ? 'bg-[var(--sem-brand-tint)] font-bold text-[var(--sem-brand-text)]'
+                          : 'font-medium text-[var(--text-secondary)]'
+                      }`}
                     >
                       {sid}
                     </span>
                   </React.Fragment>
-                ))}
-              </div>
+                );
+              })}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={handleTogglePatrolClick}
+            aria-pressed={data.patrol_running}
+            className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap px-3 text-[12px] font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            style={
+              data.patrol_running
+                ? {
+                    backgroundColor: 'var(--sem-clear-tint)',
+                    color: 'var(--sem-clear-text)',
+                    border: '1px solid var(--sem-clear-border)',
+                  }
+                : {
+                    backgroundColor: 'var(--action-primary-bg)',
+                    color: 'var(--action-primary-fg)',
+                    border: '1px solid transparent',
+                  }
+            }
+          >
+            {isWriteLocked && <Lock className="h-3 w-3 shrink-0 opacity-75" />}
+            {data.patrol_running ? (
+              <>
+                <Pause className="h-3.5 w-3.5 fill-current" />
+                <span>{t('暂停巡查', 'Pause Patrol')}</span>
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span>{t('自动巡查', 'Auto-Patrol')}</span>
+              </>
             )}
-
-            <button
-              type="button"
-              onClick={handleTogglePatrolClick}
-              aria-pressed={data.patrol_running}
-              className={`motion-press inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-[12px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)] ${
-                data.patrol_running ? '' : 'text-white'
-              }`}
-              style={
-                data.patrol_running
-                  ? {
-                      backgroundColor: 'var(--sem-clear-tint)',
-                      color: 'var(--sem-clear-text)',
-                      border: '1px solid var(--sem-clear-border)',
-                    }
-                  : {
-                      backgroundColor: 'var(--sem-brand-solid)',
-                    }
-              }
-            >
-              {isWriteLocked && <Lock className="h-3 w-3 shrink-0 opacity-80" />}
-              {data.patrol_running ? (
-                <>
-                  <Pause className="h-3.5 w-3.5 fill-current" />
-                  <span>{t('暂停巡查', 'Pause Patrol')}</span>
-                </>
-              ) : (
-                <>
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  <span>{t('自动巡查', 'Auto-Patrol')}</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* ====================================================================
-            3 Semantic Checkpoint Cards (Zero Nested Interactive Elements!)
-           ==================================================================== */}
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-          {presets.map((preset, idx) => {
-            const isActive = preset.id === data.active_spot_id;
-            const isNextSpot = Boolean(nextSpotId && nextSpotId === preset.id);
-            const locCoeff =
-              preset.location_coeff ?? getDefaultLocationCoeff(preset.id);
-            const arucoId = preset.aruco_id ?? getDefaultArucoId(preset.id, idx);
-            const redumpCount = preset.redump_count ?? 0;
-            const repeatDumping = Boolean(preset.repeat_dumping);
-            const visitsInSchedule = effectiveSchedule.filter(
-              (id) => id === preset.id
-            ).length;
-            const topHazard = topHazardBySpot.get(preset.id);
-            const visual = getSpotStateVisual(
-              preset.last_state,
-              t,
-              isActive ? data.v3_state : undefined
-            );
-            const displaySpotName = spotLabel(preset.name);
-            const justSaved = savedSpotId === preset.id;
-
-            // Fixed 1px border + inset 1.5px ring via boxShadow -> ZERO border-width layout jump
-            const selectionShadow = isActive
-              ? 'inset 0 0 0 1.5px var(--sem-brand-solid), var(--elev-1)'
-              : isNextSpot
-                ? 'inset 0 0 0 1.5px var(--sem-warn-solid), var(--elev-1)'
-                : 'none';
-
-            return (
-              <article
-                key={preset.id}
-                aria-label={`${preset.id} ${displaySpotName}`}
-                className="flex flex-col justify-between gap-2.5 rounded-[var(--radius-md)] border p-3.5"
-                style={{
-                  backgroundColor: isActive
-                    ? 'var(--sem-brand-tint)'
-                    : isNextSpot
-                      ? 'var(--sem-warn-tint)'
-                      : 'var(--surface-sunken)',
-                  borderColor: isActive
-                    ? 'var(--sem-brand-solid)'
-                    : isNextSpot
-                      ? 'var(--sem-warn-solid)'
-                      : 'var(--border-subtle)',
-                  boxShadow: selectionShadow,
-                  transition: 'border-color 180ms var(--ease-settle), background-color 180ms var(--ease-settle)',
-                }}
-              >
-                {/* Top Row: Spot ID + Multiplier + ArUco ID + Live State Pill */}
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="telemetry-num whitespace-nowrap text-[14px] font-bold text-[var(--text-primary)]">
-                      {preset.id}
-                    </span>
-                    <span
-                      className="telemetry-num rounded-full border px-1.5 py-0.5 text-[11px] font-semibold"
-                      title={t(
-                        `位置系数 ×${locCoeff}`,
-                        `Location hazard multiplier ×${locCoeff}`
-                      )}
-                      style={
-                        locCoeff >= 3
-                          ? {
-                              backgroundColor: 'var(--sem-warn-tint)',
-                              color: 'var(--sem-warn-text)',
-                              borderColor: 'var(--sem-warn-border)',
-                            }
-                          : {
-                              backgroundColor: 'var(--surface-control)',
-                              color: 'var(--text-secondary)',
-                              borderColor: 'transparent',
-                            }
-                      }
-                    >
-                      ×{locCoeff}
-                    </span>
-                    {/* Marker number only matters when spots are recognised by printed ArUco markers. */}
-                    {data.recognition_mode === 'aruco' && (
-                      <span
-                        className="telemetry-num rounded-full bg-[var(--surface-control)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
-                        title={t(
-                          `ArUco 4×4 标记编号 #${arucoId}`,
-                          `ArUco 4×4 Marker #${arucoId}`
-                        )}
-                      >
-                        #{arucoId}
-                      </span>
-                    )}
-                  </div>
-
-                  <span
-                    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold"
-                    style={{
-                      backgroundColor: visual.pillBg,
-                      color: visual.pillText,
-                      borderColor: visual.pillBorder,
-                    }}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${visual.pulse ? 'animate-sentinel-pulse' : ''}`}
-                      style={{ backgroundColor: visual.dotColor }}
-                    />
-                    <span>{visual.label}</span>
-                  </span>
-                </div>
-
-                {/* Middle: Spot Name + Top Hazard Score + Redump Counter + Badges */}
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span
-                      className="truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]"
-                      title={displaySpotName}
-                    >
-                      {displaySpotName}
-                    </span>
-                    {topHazard && (
-                      <span
-                        className="telemetry-num shrink-0 text-[12px] font-bold"
-                        style={{
-                          color:
-                            topHazard.score > 6
-                              ? 'var(--sem-danger-text)'
-                              : 'var(--sem-warn-text)',
-                        }}
-                      >
-                        {formatHazardScore(topHazard.score)}{' '}
-                        <span className="text-[11px] font-medium">
-                          {t('分', 'pts')}
-                        </span>
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-                    <span
-                      className="telemetry-num inline-flex items-center gap-1 font-medium"
-                      style={{
-                        color: repeatDumping || redumpCount > 0
-                          ? 'var(--sem-warn-text)'
-                          : 'var(--text-secondary)',
-                      }}
-                    >
-                      <Repeat className="h-3 w-3 shrink-0" />
-                      <span>
-                        {t('清了又堆', 'Redumps')} {redumpCount}/{repeatThresholdNum}
-                      </span>
-                    </span>
-
-                    <span
-                      className="inline-flex items-center gap-1 font-medium"
-                      style={{
-                        color: preset.has_reference
-                          ? 'var(--sem-clear-text)'
-                          : 'var(--sem-warn-text)',
-                      }}
-                    >
-                      {preset.has_reference ? (
-                        <>
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                          <span>{t('已存基准图', 'Baseline')}</span>
-                        </>
-                      ) : (
-                        <>
-                          <CircleDashed className="h-3.5 w-3.5 shrink-0" />
-                          <span>{t('未采基准图', 'No Baseline')}</span>
-                        </>
-                      )}
-                    </span>
-                  </div>
-
-                  {(repeatDumping || isNextSpot) && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {repeatDumping && (
-                        <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--sem-warn-border)] bg-[var(--sem-warn-tint)] px-2 py-0.5 text-[11px] font-semibold text-[var(--sem-warn-text)]">
-                          <Repeat className="h-3 w-3 shrink-0" />
-                          <span>
-                            {t('反复堆放', 'Repeat Dumping')}
-                            {visitsInSchedule >= 2
-                              ? ` · ${t('一轮 2 次', '2× / round')}`
-                              : ''}
-                          </span>
-                        </span>
-                      )}
-
-                      {isNextSpot && (
-                        <span
-                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold text-white"
-                          style={{
-                            backgroundColor: repeatDumping
-                              ? 'var(--sem-warn-solid)'
-                              : 'var(--sem-brand-solid)',
-                          }}
-                        >
-                          <ArrowRight className="h-3 w-3 shrink-0" />
-                          <span>{t('下一站', 'Next Stop')}</span>
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Dedicated Card Action Buttons (no nested interactive container) */}
-                <div className="flex items-center gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => handleGotoSpot(preset.id)}
-                    className={`motion-press inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)] ${
-                      isActive ? 'text-white' : ''
-                    }`}
-                    style={
-                      isActive
-                        ? {
-                            backgroundColor: 'var(--sem-brand-solid)',
-                          }
-                        : {
-                            backgroundColor: 'var(--surface-card)',
-                            color: 'var(--text-primary)',
-                            border: '1px solid var(--border-subtle)',
-                          }
-                    }
-                  >
-                    <Navigation className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
-                    <span>
-                      {isActive ? t('当前点位', 'Active') : t('巡检', 'Inspect')}
-                    </span>
-                  </button>
-
-                  {showSavePose && (
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveSpotPose(preset.id)}
-                      title={t(
-                        `将当前云台位姿（偏航 ${Math.round(gimbal.yaw)}，俯仰 ${Math.round(gimbal.pitch)}）保存到点位 ${preset.id}`,
-                        `Save current gimbal pose (Yaw ${Math.round(gimbal.yaw)}, Pitch ${Math.round(gimbal.pitch)}) to spot ${preset.id}`
-                      )}
-                      aria-label={t(
-                        `保存当前云台位姿到点位 ${preset.id}`,
-                        `Save current gimbal pose to spot ${preset.id}`
-                      )}
-                      className="motion-press inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] shadow-[var(--elev-1)] hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)]"
-                      style={{
-                        color: justSaved
-                          ? 'var(--sem-clear-text)'
-                          : 'var(--text-secondary)',
-                      }}
-                    >
-                      {justSaved ? (
-                        <Check className="h-4 w-4" strokeWidth={2.4} />
-                      ) : (
-                        <BookmarkPlus className="h-4 w-4" strokeWidth={1.9} />
-                      )}
-                    </button>
-                  )}
-                </div>
-              </article>
-            );
-          })}
+          </button>
         </div>
       </div>
 
       {/* ====================================================================
-          Direct Top-Level Vision Thresholds Drawer (Unburied from Gimbal!)
+          3 Quiet A/B/C Checkpoint Cards (.squircle-card)
+          Neutral --surface-card surface, single 1.5px active rim, max 2 semantic accents
          ==================================================================== */}
-      <div className="border-t border-[var(--border-subtle)] pt-3">
-        <button
-          type="button"
-          onClick={() => setThresholdsOpen((prev) => !prev)}
-          aria-expanded={thresholdsOpen}
-          className="motion-press flex min-h-[40px] w-full cursor-pointer flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3.5 py-2 text-left hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)]"
-        >
-          <span className="inline-flex items-center gap-2 text-[12.5px] font-semibold text-[var(--text-primary)]">
-            <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-            <span>{t('视觉与画质阈值', 'Vision & Quality Thresholds')}</span>
-          </span>
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        {presets.map((preset, idx) => {
+          const isActive = preset.id === data.active_spot_id;
+          const isNextSpot = Boolean(nextSpotId && nextSpotId === preset.id);
+          const locCoeff =
+            preset.location_coeff ?? getDefaultLocationCoeff(preset.id);
+          const arucoId = preset.aruco_id ?? getDefaultArucoId(preset.id, idx);
+          const redumpCount = preset.redump_count ?? 0;
+          const repeatDumping = Boolean(preset.repeat_dumping);
+          const visitsInSchedule = effectiveSchedule.filter(
+            (id) => id === preset.id
+          ).length;
+          const topHazard = topHazardBySpot.get(preset.id);
+          const visual = getSpotStateVisual(
+            preset.last_state,
+            t,
+            isActive ? data.v3_state : undefined
+          );
+          const displaySpotName = spotLabel(preset.name);
+          const justSaved = savedSpotId === preset.id;
 
-          <div className="flex items-center gap-2.5">
-            {!thresholdsOpen && (
-              <span className="telemetry-num hidden text-[11px] text-[var(--text-secondary)] md:inline">
-                {t('置信度', 'Conf')}{' '}
-                {(data.detector?.model_conf ?? thresholds.ebike_conf).toFixed(2)} ·{' '}
-                {t('亮度', 'Lum')} ≥ {Math.round(thresholds.min_brightness)} ·{' '}
-                {t('清晰度', 'Sharp')} ≥ {Math.round(thresholds.min_sharpness)} ·{' '}
-                {t('对齐', 'Align')}{' '}
-                {thresholds.enable_align ? t('开', 'ON') : t('关', 'OFF')}
-              </span>
-            )}
-            <ChevronDown
-              className="h-4 w-4 text-[var(--text-muted)]"
-              style={{
-                transform: thresholdsOpen ? 'rotate(180deg)' : 'rotate(0deg)',
-                transition: 'transform 200ms var(--ease-settle)',
-              }}
+          return (
+            <SpotCheckpointCard
+              key={preset.id}
+              preset={preset}
+              displaySpotName={displaySpotName}
+              isActive={isActive}
+              isNextSpot={isNextSpot}
+              locCoeff={locCoeff}
+              arucoId={arucoId}
+              showAruco={data.recognition_mode === 'aruco'}
+              redumpCount={redumpCount}
+              repeatThresholdNum={repeatThresholdNum}
+              repeatDumping={repeatDumping}
+              visitsInSchedule={visitsInSchedule}
+              topHazard={topHazard}
+              visual={visual}
+              showSavePose={showSavePose}
+              justSaved={justSaved}
+              gimbalYaw={gimbal.yaw}
+              gimbalPitch={gimbal.pitch}
+              onGoto={() => handleGotoSpot(preset.id)}
+              onSavePose={() => void handleSaveSpotPose(preset.id)}
             />
-          </div>
-        </button>
+          );
+        })}
+      </div>
 
-        <Collapsible open={thresholdsOpen} innerClassName="pt-3">
+      {/* ====================================================================
+          Paired Collapsible Utility Drawers:
+          1) Patrol Policy (Spot Recognition Mode + Repeat Threshold 2×/3×)
+          2) Vision & Quality Thresholds
+         ==================================================================== */}
+      <div className="flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-3">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {/* Drawer Trigger 1: Patrol Policy */}
+          <button
+            type="button"
+            onClick={() => setPolicyOpen((prev) => !prev)}
+            aria-expanded={policyOpen}
+            className="apple-press squircle-control flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3 py-1.5 text-left transition-colors duration-150 hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+              <Settings2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+              <span className="truncate">{t('巡查策略', 'Patrol Policy')}</span>
+            </span>
+
+            <span className="inline-flex shrink-0 items-center gap-2">
+              {!policyOpen && (
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  <span>{recognitionShortLabel}</span>
+                  <span className="mx-1 text-[var(--text-dim)]">·</span>
+                  <span className="num-mono">{repeatThresholdNum}×</span>
+                </span>
+              )}
+              <ChevronDown
+                className="h-3.5 w-3.5 text-[var(--text-muted)]"
+                style={{
+                  transform: policyOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                  transition: 'transform 200ms var(--ease-settle)',
+                }}
+              />
+            </span>
+          </button>
+
+          {/* Drawer Trigger 2: Vision & Quality Thresholds */}
+          <button
+            type="button"
+            onClick={() => setThresholdsOpen((prev) => !prev)}
+            aria-expanded={thresholdsOpen}
+            className="apple-press squircle-control flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3 py-1.5 text-left transition-colors duration-150 hover:bg-[var(--surface-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+              <span className="truncate">
+                {t('视觉与画质阈值', 'Vision Thresholds')}
+              </span>
+            </span>
+
+            <span className="inline-flex shrink-0 items-center gap-2">
+              {!thresholdsOpen && (
+                <span className="hidden items-center gap-1.5 text-[11px] text-[var(--text-muted)] xl:inline-flex">
+                  <span className="num-mono">
+                    {(data.detector?.model_conf ?? thresholds.ebike_conf).toFixed(2)}
+                  </span>
+                  <span className="text-[var(--text-dim)]">·</span>
+                  <span className="num-mono">
+                    L≥{Math.round(thresholds.min_brightness)}
+                  </span>
+                  <span className="text-[var(--text-dim)]">·</span>
+                  <span className="num-mono">
+                    S≥{Math.round(thresholds.min_sharpness)}
+                  </span>
+                </span>
+              )}
+              <ChevronDown
+                className="h-3.5 w-3.5 text-[var(--text-muted)]"
+                style={{
+                  transform: thresholdsOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                  transition: 'transform 200ms var(--ease-settle)',
+                }}
+              />
+            </span>
+          </button>
+        </div>
+
+        {/* Expanded Patrol Policy Panel */}
+        <Collapsible open={policyOpen} innerClassName="pt-1">
+          <div className="squircle-card flex flex-wrap items-center justify-between gap-3 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-3.5">
+            <div className="flex flex-col gap-1.5">
+              <span className="type-micro text-[var(--text-muted)]">
+                {t('认地点方式', 'SPOT RECOGNITION')}
+              </span>
+              <SegmentedControl
+                value={recognitionMode}
+                options={recognitionOptions}
+                onChange={handleRecognitionModeChange}
+                ariaLabel={t('认地点方式', 'Spot recognition mode')}
+                size="sm"
+                role="radiogroup"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="type-micro text-[var(--text-muted)]">
+                {t('反复堆放门槛', 'REPEAT-DUMP TRIGGER')}
+              </span>
+              <SegmentedControl
+                value={repeatThreshold}
+                options={thresholdOptions}
+                onChange={handleRepeatThresholdChange}
+                ariaLabel={t('反复堆放门槛', 'Repeat-dumping threshold')}
+                title={t(
+                  '反复堆放判定门槛：演示用清了又堆 2 次，真实楼栋部署用 7 天 3 次',
+                  'Repeat-dumping trigger: 2 clear-and-redumps for demo, 3 in 7 days for deployment'
+                )}
+                size="sm"
+                role="radiogroup"
+              />
+            </div>
+          </div>
+        </Collapsible>
+
+        {/* Expanded Vision Thresholds Panel */}
+        <Collapsible open={thresholdsOpen} innerClassName="pt-1">
           <VisionThresholdsPanel
             thresholds={thresholds}
             onUpdateThresholds={onUpdateThresholds}

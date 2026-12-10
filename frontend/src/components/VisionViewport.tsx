@@ -12,7 +12,7 @@ import {
 import { RefreshCw, VideoOff } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { localizeBackendError, useLocale } from '../i18n';
-import { useReducedMotion } from '../motion';
+import { useLiquidGlassSheen, useReducedMotion } from '../motion';
 import type {
   ActionResult,
   OverlayMode,
@@ -68,6 +68,7 @@ export const VisionViewport = memo(function VisionViewport({
   const { locale, t } = useLocale();
   const { isWriteLocked, openSignIn } = useAuth();
   const reducedMotion = useReducedMotion();
+  const glassSheen = useLiquidGlassSheen<HTMLDivElement>();
 
   const housingRef = useRef<HTMLDivElement | null>(null);
   const apertureRef = useRef<HTMLDivElement | null>(null);
@@ -418,16 +419,21 @@ export const VisionViewport = memo(function VisionViewport({
       ? 'opacity 120ms ease'
       : shutterContracting
         ? 'transform 90ms var(--ease-settle), opacity 120ms ease, border-color 180ms ease'
-        : 'transform 240ms var(--spring-snappy), opacity 220ms var(--ease-settle), border-color 220ms var(--ease-settle)',
+        : 'transform 360ms var(--spring-bouncy), opacity 220ms var(--ease-settle), border-color 220ms var(--ease-settle)',
   });
 
-  // Zero-pillar-box height-coupled 4:3 aperture filling w-full inside App's aspect-coupled column
+  // Zero-pillar-box height-coupled 4:3 aperture matching App.tsx (fits ScenarioDock above 1440×900 fold)
   const apertureWidthStyle = projectorMode
-    ? 'min(100%, calc(clamp(340px, calc(100svh - 180px), 760px) * 4 / 3))'
-    : 'min(100%, calc(clamp(260px, calc(100svh - 248px), 640px) * 4 / 3))';
+    ? 'min(100%, calc(clamp(320px, calc(100svh - 184px), 740px) * 4 / 3))'
+    : 'min(100%, calc(clamp(240px, calc(100svh - 306px), 560px) * 4 / 3))';
 
   return (
-    <div className="glass-panel squircle-panel relative overflow-hidden">
+    <div
+      ref={glassSheen.ref}
+      onPointerMove={glassSheen.onPointerMove}
+      onPointerLeave={glassSheen.onPointerLeave}
+      className="glass-panel liquid-glass-interactive squircle-panel relative overflow-hidden"
+    >
       {/* Single crisp 2px top edge accent ONLY on active P1 danger (no triple red rim) */}
       <div
         aria-hidden="true"
@@ -454,7 +460,7 @@ export const VisionViewport = memo(function VisionViewport({
       />
 
       {/* 2) Recessed Optical Aperture Chamber (fills w-full; vernier ticks only if flank >= 72px) */}
-      <div className="px-2.5 py-2 sm:px-3">
+      <div className="px-2.5 py-1.5 sm:px-3">
         <div
           ref={housingRef}
           className="squircle-stage relative flex w-full items-center justify-center overflow-hidden bg-[var(--surface-aperture)] [container-type:inline-size]"
@@ -502,8 +508,12 @@ export const VisionViewport = memo(function VisionViewport({
             ref={apertureRef}
             style={{
               width: apertureWidthStyle,
-              transform: shutterContracting && !reducedMotion ? 'scale(0.985)' : 'scale(1)',
-              transition: reducedMotion ? 'none' : 'transform 140ms var(--spring-snappy)',
+              transform: shutterContracting && !reducedMotion ? 'scale(1.008)' : 'scale(1)',
+              transition: reducedMotion
+                ? 'none'
+                : shutterContracting
+                  ? 'transform 100ms var(--ease-settle)'
+                  : 'transform 340ms var(--spring-bouncy)',
             }}
             className="relative aspect-[4/3] shrink-0 overflow-hidden bg-[var(--surface-aperture)] ring-1 ring-inset ring-white/10"
           >

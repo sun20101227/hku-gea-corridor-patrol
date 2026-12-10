@@ -1,52 +1,96 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AlertTriangle,
-  ArrowLeft,
+  ChevronDown,
   Flame,
   HelpCircle,
   ImageUp,
-  Loader2,
   Moon,
+  Pin,
+  Radio,
+  Shield,
   ShieldCheck,
   Sun,
+  Trash2,
   Users,
 } from 'lucide-react';
-import { useLocale } from '../i18n';
-import { analyzeImage } from '../services/api';
-import type { PhotoAnalysisItem, PhotoAnalysisResult, PhotoCategory } from '../types/sentinel';
-import { SegmentedControl, type SegmentedOption } from './ui';
+import {
+  formatHazardScore,
+  formatLatencyMs,
+  formatOccupancyPct,
+  localizeBackendError,
+  useLocale,
+  type Locale,
+} from '../i18n';
+import { useLiquidGlassSheen, useReducedMotion } from '../motion';
+import { analyzeImage, ApiError } from '../services/api';
+import type {
+  PhotoAnalysisItem,
+  PhotoAnalysisResult,
+  PhotoCategory,
+} from '../types/sentinel';
+import {
+  AnimatedNumber,
+  Collapsible,
+  SegmentedControl,
+  type SegmentedOption,
+} from './ui';
 
-type LocationKey = 'exit' | 'corridor';
-const LOCATION_COEFF: Record<LocationKey, number> = { exit: 3.0, corridor: 1.0 };
+type LocationKey = 'exit' | 'corridor' | 'end';
+type ImageViewMode = 'annotated' | 'raw';
+type RouteKey = 'live' | 'analyze';
+type ThemeMode = 'light' | 'dark';
+
+interface SemanticTone {
+  solid: string;
+  tint: string;
+  text: string;
+  border: string;
+}
+
+const LOCATION_COEFF: Record<LocationKey, number> = {
+  exit: 3.0,
+  corridor: 2.0,
+  end: 1.0,
+};
+
 const ACCEPT = 'image/jpeg,image/png,image/webp,image/bmp';
 const MAX_BYTES = 15 * 1024 * 1024;
 
-type ThemeMode = 'light' | 'dark';
-
-function readTheme(): ThemeMode {
-  try {
-    const saved = localStorage.getItem('sentinel-theme');
-    if (saved === 'dark' || saved === 'light') return saved;
-  } catch {
-    // storage blocked
-  }
-  return 'light';
-}
-
-const CATEGORY_TONE: Record<PhotoCategory, { solid: string; tint: string; text: string; border: string }> = {
-  flammable: {
+const TONES: Record<'danger' | 'info' | 'warn' | 'clear' | 'review', SemanticTone> = {
+  danger: {
     solid: 'var(--sem-danger-solid)',
     tint: 'var(--sem-danger-tint)',
     text: 'var(--sem-danger-text)',
     border: 'var(--sem-danger-border)',
   },
-  non_flammable: {
+  info: {
+    solid: 'var(--sem-info-solid)',
+    tint: 'var(--sem-info-tint)',
+    text: 'var(--sem-info-text)',
+    border: 'var(--sem-info-border)',
+  },
+  warn: {
+    solid: 'var(--sem-warn-solid)',
+    tint: 'var(--sem-warn-tint)',
+    text: 'var(--sem-warn-text)',
+    border: 'var(--sem-warn-border)',
+  },
+  clear: {
     solid: 'var(--sem-clear-solid)',
     tint: 'var(--sem-clear-tint)',
     text: 'var(--sem-clear-text)',
     border: 'var(--sem-clear-border)',
   },
-  unknown: {
+  review: {
     solid: 'var(--sem-review-solid)',
     tint: 'var(--sem-review-tint)',
     text: 'var(--sem-review-text)',
@@ -54,61 +98,224 @@ const CATEGORY_TONE: Record<PhotoCategory, { solid: string; tint: string; text: 
   },
 };
 
-const LEVEL_TONE: Record<PhotoAnalysisResult['summary']['level'], keyof typeof CATEGORY_TONE | 'warn'> = {
-  high: 'flammable',
-  medium: 'warn',
-  low: 'non_flammable',
-  clear: 'non_flammable',
+/** Canonical 2-class + open-set semantic palette (matches Live Patrol 1:1). */
+const CATEGORY_TONE: Record<PhotoCategory, SemanticTone> = {
+  flammable: TONES.danger,
+  non_flammable: TONES.info,
+  unknown: TONES.warn,
 };
 
-function toneFor(level: PhotoAnalysisResult['summary']['level']) {
-  const key = LEVEL_TONE[level];
-  if (key === 'warn') {
-    return {
-      solid: 'var(--sem-warn-solid)',
-      tint: 'var(--sem-warn-tint)',
-      text: 'var(--sem-warn-text)',
-      border: 'var(--sem-warn-border)',
-    };
+const LEVEL_TONE: Record<PhotoAnalysisResult['summary']['level'], SemanticTone> = {
+  high: TONES.danger,
+  medium: TONES.warn,
+  low: TONES.info,
+  clear: TONES.clear,
+};
+
+const LOCALE_OPTIONS: ReadonlyArray<SegmentedOption<Locale>> = [
+  { value: 'zh', label: '中', ariaLabel: '简体中文', title: '简体中文' },
+  { value: 'en', label: 'EN', ariaLabel: 'English', title: 'English' },
+];
+
+function readTheme(): ThemeMode {
+  if (typeof window === 'undefined') return 'light';
+  try {
+    const saved = window.localStorage.getItem('sentinel-theme');
+    if (saved === 'dark' || saved === 'light') return saved;
+  } catch {
+    // storage blocked
   }
-  return CATEGORY_TONE[key];
+  return 'light';
+}
+
+function formatInteger(v: number): string {
+  return String(Math.max(0, Math.round(v)));
+}
+
+const REDUNDANT_LABELS = new Set([
+  'flammable',
+  '0_flammable',
+  'non_flammable',
+  '1_non_flammable',
+  'unknown',
+  'unknown_item',
+  'unidentified',
+  'clutter',
+  'clutter_(needs_check)',
+  '易燃物',
+  '0易燃物',
+  '0_易燃物',
+  '不易燃物',
+  '1不易燃物',
+  '1_不易燃物',
+  '认不出',
+  '杂物',
+]);
+
+function normalizeItemSublabel(rawLabel: string | null | undefined, category: PhotoCategory): string | null {
+  const trimmed = (rawLabel ?? '').trim();
+  if (!trimmed) return null;
+  const normalized = trimmed.toLowerCase().replace(/[-\s]+/g, '_');
+  if (normalized === category || REDUNDANT_LABELS.has(normalized)) {
+    return null;
+  }
+  return trimmed;
+}
+
+function SentinelSquircleLogo({ hasHighRisk }: { hasHighRisk: boolean }) {
+  return (
+    <div className="relative flex h-7 w-7 shrink-0 items-center justify-center" aria-hidden="true">
+      <svg
+        width="28"
+        height="28"
+        viewBox="0 0 28 28"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        className="h-7 w-7"
+      >
+        <path
+          d="M 14 0 C 23.2 0 28 4.8 28 14 C 28 23.2 23.2 28 14 28 C 4.8 28 0 23.2 0 14 C 0 4.8 4.8 0 14 0 Z"
+          fill="var(--action-primary-bg)"
+        />
+        <circle
+          cx="14"
+          cy="14"
+          r="6.6"
+          stroke="var(--action-primary-fg)"
+          strokeOpacity="0.92"
+          strokeWidth="1.55"
+        />
+        <path
+          d="M14 5.1V7.4M14 20.6V22.9M5.1 14H7.4M20.6 14H22.9"
+          stroke="var(--action-primary-fg)"
+          strokeOpacity="0.72"
+          strokeWidth="1.55"
+          strokeLinecap="round"
+        />
+        <circle cx="14" cy="14" r="2.2" fill="var(--action-primary-fg)" />
+      </svg>
+      {hasHighRisk && (
+        <span
+          className="absolute -top-0.5 -right-0.5 h-[6px] w-[6px] rounded-full ring-[1.5px] ring-[var(--surface-canvas)]"
+          style={{ backgroundColor: 'var(--sem-danger-solid)' }}
+        />
+      )}
+    </div>
+  );
+}
+
+function CategoryIcon({ category, className = 'h-3 w-3' }: { category: PhotoCategory; className?: string }) {
+  if (category === 'flammable') {
+    return <Flame className={className} strokeWidth={2.1} aria-hidden="true" />;
+  }
+  if (category === 'non_flammable') {
+    return <Shield className={className} strokeWidth={2.1} aria-hidden="true" />;
+  }
+  return <HelpCircle className={className} strokeWidth={2.1} aria-hidden="true" />;
+}
+
+/**
+ * Clipped compositor-only spotlight scrim using `clip-path: polygon(evenodd, ...)`.
+ * Strictly contained inside the `overflow-hidden` image frame so it never bleeds
+ * over toolbars or adjacent panels, with zero 9999px box-shadow paint cost.
+ */
+function buildSpotlightClipPath(bbox: [number, number, number, number]): string {
+  const x1 = `${(Math.max(0, Math.min(1, bbox[0])) * 100).toFixed(3)}%`;
+  const y1 = `${(Math.max(0, Math.min(1, bbox[1])) * 100).toFixed(3)}%`;
+  const x2 = `${(Math.max(0, Math.min(1, bbox[2])) * 100).toFixed(3)}%`;
+  const y2 = `${(Math.max(0, Math.min(1, bbox[3])) * 100).toFixed(3)}%`;
+  return `polygon(evenodd, 0% 0%, 100% 0%, 100% 100%, 0% 100%, 0% 0%, ${x1} ${y1}, ${x1} ${y2}, ${x2} ${y2}, ${x2} ${y1}, ${x1} ${y1})`;
 }
 
 export function PhotoAnalysisPage() {
-  const { locale, t, toggleLocale } = useLocale();
+  const { locale, setLocale, t } = useLocale();
+  const reducedMotion = useReducedMotion();
+
   const [theme, setTheme] = useState<ThemeMode>(readTheme);
   const [location, setLocation] = useState<LocationKey>('exit');
+  const [viewMode, setViewMode] = useState<ImageViewMode>('annotated');
   const [file, setFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [result, setResult] = useState<PhotoAnalysisResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [hovered, setHovered] = useState<number | null>(null);
+  const [pinned, setPinned] = useState<number | null>(null);
+  const [expandedFormula, setExpandedFormula] = useState<number | null>(null);
+
   const inputRef = useRef<HTMLInputElement | null>(null);
   const requestRef = useRef(0);
+  const dragDepthRef = useRef(0);
+  const themeTimerRef = useRef<number | null>(null);
+
+  const stageSheen = useLiquidGlassSheen<HTMLElement>();
+  const summarySheen = useLiquidGlassSheen<HTMLDivElement>();
+  const guideSheen = useLiquidGlassSheen<HTMLDivElement>();
+  const listSheen = useLiquidGlassSheen<HTMLDivElement>();
 
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = theme;
     root.classList.toggle('dark', theme === 'dark');
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (meta) {
+      meta.content = theme === 'dark' ? '#08090e' : '#e5e8f0';
+    }
     try {
-      localStorage.setItem('sentinel-theme', theme);
+      window.localStorage.setItem('sentinel-theme', theme);
     } catch {
       // storage blocked
     }
   }, [theme]);
 
   useEffect(() => {
-    document.title = t('照片分析 · 楼道易燃物巡检', 'Photo Analysis · Corridor Patrol');
+    document.title = t('照片分析 · 楼道易燃物巡检', 'Photo Analysis · Corridor Flammable Patrol');
   }, [t]);
+
+  // Clean up object URL on file replacement or unmount
+  useEffect(() => {
+    if (!file) {
+      setPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [file]);
+
+  useEffect(() => {
+    return () => {
+      if (themeTimerRef.current !== null) {
+        window.clearTimeout(themeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    const root = document.documentElement;
+    if (!reducedMotion) {
+      root.classList.add('theme-transitioning');
+      if (themeTimerRef.current !== null) {
+        window.clearTimeout(themeTimerRef.current);
+      }
+      themeTimerRef.current = window.setTimeout(() => {
+        root.classList.remove('theme-transitioning');
+        themeTimerRef.current = null;
+      }, 240);
+    }
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, [reducedMotion]);
 
   const categoryName = useCallback(
     (c: PhotoCategory) =>
       c === 'flammable'
-        ? t('易燃物', 'Flammable')
+        ? t('0 易燃物', '0 Flammable')
         : c === 'non_flammable'
-          ? t('不易燃物', 'Non-flammable')
-          : t('认不出', 'Unidentified'),
+          ? t('1 不易燃物', '1 Non-Flammable')
+          : t('认不出', 'Unknown'),
     [t]
   );
 
@@ -118,420 +325,1043 @@ export function PhotoAnalysisPage() {
       setBusy(true);
       setError(null);
       setHovered(null);
+      setPinned(null);
       try {
         const res = await analyzeImage(f, LOCATION_COEFF[loc]);
-        if (reqId === requestRef.current) setResult(res);
+        if (reqId === requestRef.current) {
+          setResult(res);
+          setExpandedFormula(null);
+        }
       } catch (err) {
         if (reqId !== requestRef.current) return;
         const msg = err instanceof Error ? err.message : String(err);
-        setError(
-          /abort/i.test(msg)
-            ? t('分析超时，请换一张小一点的照片再试', 'Analysis timed out; try a smaller photo')
-            : /not a readable image/i.test(msg)
-              ? t('这不是可识别的图片（支持 JPEG / PNG / WebP / BMP）', 'Not a readable image (JPEG / PNG / WebP / BMP)')
-              : /larger than/i.test(msg)
-                ? t('图片超过 15 MB', 'Image is larger than 15 MB')
-                : t(`分析失败：${msg}`, `Analysis failed: ${msg}`)
-        );
+        if (/abort/i.test(msg)) {
+          setError(
+            t('分析超时，请换一张分辨率更小的照片再试', 'Analysis timed out — try a smaller photo')
+          );
+        } else if (/not a readable image/i.test(msg)) {
+          setError(
+            t(
+              '无法解码该图片（支持 JPEG / PNG / WebP / BMP）',
+              'Unreadable image format (supported: JPEG, PNG, WebP, BMP)'
+            )
+          );
+        } else if (/larger than/i.test(msg)) {
+          setError(t('图片体积超过 15 MB 上限', 'Image exceeds the 15 MB limit'));
+        } else if (err instanceof ApiError) {
+          setError(
+            localizeBackendError(
+              {
+                status: err.status,
+                code: err.code,
+                message: err.message,
+                retryAfter: err.retryAfter,
+              },
+              locale
+            )
+          );
+        } else {
+          setError(localizeBackendError(msg, locale));
+        }
         setResult(null);
       } finally {
-        if (reqId === requestRef.current) setBusy(false);
+        if (reqId === requestRef.current) {
+          setBusy(false);
+        }
       }
     },
-    [t]
+    [locale, t]
   );
 
   const acceptFile = useCallback(
     (f: File | undefined | null) => {
       if (!f) return;
       if (!f.type.startsWith('image/')) {
-        setError(t('请选择图片文件', 'Please choose an image file'));
+        setError(t('请选择有效的图片文件', 'Please choose a valid image file'));
         return;
       }
       if (f.size > MAX_BYTES) {
-        setError(t('图片超过 15 MB', 'Image is larger than 15 MB'));
+        setError(t('图片体积超过 15 MB 上限', 'Image exceeds the 15 MB limit'));
         return;
       }
       setFile(f);
+      setViewMode('annotated');
       void runAnalysis(f, location);
     },
     [location, runAnalysis, t]
   );
 
+  const clearPhoto = useCallback(() => {
+    requestRef.current += 1;
+    setFile(null);
+    setResult(null);
+    setError(null);
+    setBusy(false);
+    setHovered(null);
+    setPinned(null);
+    setExpandedFormula(null);
+    setViewMode('annotated');
+  }, []);
+
+  // Support Ctrl+V / Cmd+V clipboard image paste anywhere on the page
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      const items = event.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i += 1) {
+        const entry = items[i];
+        if (entry && entry.type.startsWith('image/')) {
+          const pasted = entry.getAsFile();
+          if (pasted) {
+            event.preventDefault();
+            acceptFile(pasted);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [acceptFile]);
+
+  // Escape unpins spotlight
+  useEffect(() => {
+    if (pinned === null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPinned(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pinned]);
+
   const changeLocation = useCallback(
     (loc: LocationKey) => {
       setLocation(loc);
-      if (file) void runAnalysis(file, loc);
+      if (file) {
+        void runAnalysis(file, loc);
+      }
     },
     [file, runAnalysis]
   );
 
-  const locationOptions = useMemo<ReadonlyArray<SegmentedOption<LocationKey>>>(
+  const routeOptions = useMemo<ReadonlyArray<SegmentedOption<RouteKey>>>(
     () => [
-      { value: 'exit', label: t('出口 / 楼梯口 ×3.0', 'Exit / stairwell ×3.0') },
-      { value: 'corridor', label: t('普通走廊 ×1.0', 'Corridor ×1.0') },
+      {
+        value: 'live',
+        label: <span className="hidden sm:inline">{t('实时巡查', 'Live')}</span>,
+        icon: <Radio className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />,
+        ariaLabel: t('实时巡查工作台', 'Live Patrol Console'),
+        title: t('实时巡查工作台', 'Live Patrol Console'),
+      },
+      {
+        value: 'analyze',
+        label: <span className="hidden sm:inline">{t('照片分析', 'Photo')}</span>,
+        icon: <ImageUp className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />,
+        ariaLabel: t('照片分析', 'Photo Analysis'),
+        title: t('上传照片分析隐患', 'Upload a photo for hazard analysis'),
+      },
     ],
     [t]
   );
 
-  const summary = result?.summary;
-  const levelTone = summary ? toneFor(summary.level) : null;
+  const locationOptions = useMemo<ReadonlyArray<SegmentedOption<LocationKey>>>(
+    () => [
+      { value: 'exit', label: t('出口/楼梯口 ×3.0', 'Exit / Stair ×3.0') },
+      { value: 'corridor', label: t('一般走廊 ×2.0', 'Corridor ×2.0') },
+      { value: 'end', label: t('走廊尽头 ×1.0', 'Corridor End ×1.0') },
+    ],
+    [t]
+  );
+
+  const viewModeOptions = useMemo<ReadonlyArray<SegmentedOption<ImageViewMode>>>(
+    () => [
+      { value: 'annotated', label: t('标注', 'Annotated') },
+      { value: 'raw', label: t('原图', 'Raw') },
+    ],
+    [t]
+  );
+
+  const summary = result?.summary ?? null;
+  const levelTone = summary ? LEVEL_TONE[summary.level] : null;
   const levelText = summary
     ? summary.level === 'high'
-      ? t('高风险', 'High risk')
+      ? t('高风险', 'High Risk')
       : summary.level === 'medium'
-        ? t('中风险', 'Medium risk')
+        ? t('中风险', 'Medium Risk')
         : summary.level === 'low'
-          ? t('低风险', 'Low risk')
-          : t('未发现隐患', 'No hazard found')
+          ? t('低风险', 'Low Risk')
+          : t('未发现隐患', 'All Clear')
     : '';
 
-  const imgSrc = result?.annotated_jpeg_base64
+  const annotatedSrc = result?.annotated_jpeg_base64
     ? `data:image/jpeg;base64,${result.annotated_jpeg_base64}`
     : null;
-  const hoveredItem: PhotoAnalysisItem | null =
-    hovered !== null && result ? (result.items[hovered] ?? null) : null;
+  const displaySrc = viewMode === 'annotated' && annotatedSrc ? annotatedSrc : previewUrl;
+
+  const activeIdx = pinned ?? hovered;
+  const activeItem: PhotoAnalysisItem | null =
+    activeIdx !== null && result ? (result.items[activeIdx] ?? null) : null;
+
+  const hasHighRisk = Boolean(summary && (summary.level === 'high' || summary.obstruction));
 
   return (
-    <div className="min-h-screen bg-[var(--surface-canvas)] text-[var(--text-primary)]">
-      <header className="sticky top-0 z-20 border-b border-[var(--border-subtle)] bg-[var(--surface-card)]/90 backdrop-blur">
-        <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-3 px-4 py-2.5">
-          <div className="flex min-w-0 items-center gap-3">
-            <a
-              href="#/"
-              className="motion-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-[var(--surface-control)] px-3 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-              <span>{t('实时巡查', 'Live Patrol')}</span>
-            </a>
-            <div className="min-w-0">
-              <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em]">
-                {t('照片分析', 'Photo Analysis')}
+    <div className="sentinel-ambient-bg flex min-h-screen flex-col text-[var(--text-primary)]">
+      {/* Shared 52px Apple Liquid Glass Header (exact pixel parity with TopBar.tsx) */}
+      <header className="glass-toolbar sticky top-0 z-40 w-full">
+        <div className="mx-auto flex h-[52px] max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-5 lg:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <SentinelSquircleLogo hasHighRisk={hasHighRisk} />
+              <h1 className="truncate text-[15px] font-semibold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
+                {t('楼道易燃物巡检', 'Corridor Flammable Patrol')}
               </h1>
-              <p className="truncate text-[11px] text-[var(--text-muted)]">
-                {t(
-                  '上传楼道照片，标出物品并按 §5.3 公式给出火灾隐患分（独立于实时巡查）',
-                  'Upload a corridor photo to label items and score fire hazard with the §5.3 formula (independent of live patrol)'
-                )}
-              </p>
+              <span className="squircle-xs hidden shrink-0 border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2 py-0.5 text-[10.5px] font-medium tracking-[0.01em] text-[var(--text-secondary)] xl:inline-flex">
+                monster maker
+              </span>
+            </div>
+
+            <div className="shrink-0">
+              <SegmentedControl<RouteKey>
+                value="analyze"
+                options={routeOptions}
+                onChange={(next) => {
+                  if (next === 'live') {
+                    window.location.hash = '#/';
+                  }
+                }}
+                size="sm"
+                role="tablist"
+                ariaLabel={t('工作区切换', 'Workspace navigation')}
+              />
             </div>
           </div>
+
           <div className="flex shrink-0 items-center gap-1.5">
+            <SegmentedControl<Locale>
+              value={locale}
+              options={LOCALE_OPTIONS}
+              onChange={setLocale}
+              size="sm"
+              role="radiogroup"
+              ariaLabel={t('界面语言切换', 'Interface language')}
+            />
+
             <button
               type="button"
-              onClick={toggleLocale}
-              className="motion-press inline-flex h-8 cursor-pointer items-center rounded-full bg-[var(--surface-control)] px-3 text-[12px] font-semibold hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)]"
-              aria-label={t('切换为英文', 'Switch to Chinese')}
+              onClick={handleToggleTheme}
+              aria-label={
+                theme === 'dark'
+                  ? t('切换至浅色外观', 'Switch to Light mode')
+                  : t('切换至深色外观', 'Switch to Dark mode')
+              }
+              title={
+                theme === 'dark'
+                  ? t('切换浅色外观', 'Switch to Light Mode')
+                  : t('切换深色外观', 'Switch to Dark Mode')
+              }
+              className="apple-press relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
             >
-              {locale === 'zh' ? 'EN' : '中'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setTheme((m) => (m === 'dark' ? 'light' : 'dark'))}
-              className="motion-press inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[var(--surface-control)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)]"
-              aria-label={theme === 'dark' ? t('切换至浅色外观', 'Switch to Light mode') : t('切换至深色外观', 'Switch to Dark mode')}
-            >
-              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              <span className="relative flex h-3.5 w-3.5 items-center justify-center" aria-hidden="true">
+                <Sun
+                  className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-200 ${
+                    theme === 'dark'
+                      ? 'rotate-0 scale-100 opacity-100'
+                      : '-rotate-90 scale-50 opacity-0'
+                  }`}
+                  style={{ transitionTimingFunction: 'var(--spring-snappy)' }}
+                  strokeWidth={2}
+                />
+                <Moon
+                  className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-200 ${
+                    theme === 'light'
+                      ? 'rotate-0 scale-100 opacity-100'
+                      : 'rotate-90 scale-50 opacity-0'
+                  }`}
+                  style={{ transitionTimingFunction: 'var(--spring-snappy)' }}
+                  strokeWidth={2}
+                />
+              </span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto grid max-w-[1400px] gap-4 px-4 py-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(340px,1fr)]">
-        {/* Left: upload + annotated photo */}
-        <section className="glass-panel flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)]">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5">
-            <SegmentedControl<LocationKey>
-              value={location}
-              options={locationOptions}
-              onChange={changeLocation}
-              ariaLabel={t('拍摄位置（位置系数）', 'Photo location (location coefficient)')}
-              size="md"
-            />
-            <button
-              type="button"
-              onClick={() => inputRef.current?.click()}
-              disabled={busy}
-              className="motion-press inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)] disabled:opacity-60"
-              style={{ backgroundColor: 'var(--sem-brand-solid)' }}
-            >
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImageUp className="h-3.5 w-3.5" />}
-              <span>{busy ? t('分析中…', 'Analysing…') : file ? t('换一张', 'Choose another') : t('选择照片', 'Choose photo')}</span>
-            </button>
-            <input
-              ref={inputRef}
-              type="file"
-              accept={ACCEPT}
-              className="hidden"
-              onChange={(e) => {
-                acceptFile(e.target.files?.[0]);
-                e.target.value = '';
-              }}
-            />
-          </div>
-
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragging(false);
-              acceptFile(e.dataTransfer.files?.[0]);
-            }}
-            className={`relative flex min-h-[360px] flex-1 items-center justify-center bg-[#09090B] p-3 transition-colors ${
-              dragging ? 'ring-2 ring-inset ring-[var(--sem-brand-solid)]' : ''
-            }`}
-          >
-            {imgSrc ? (
-              <div className="relative inline-block max-h-[72vh] max-w-full">
-                <img
-                  src={imgSrc}
-                  alt={t('已标注的楼道照片', 'Annotated corridor photo')}
-                  className="block max-h-[72vh] max-w-full select-none object-contain"
-                />
-                {hoveredItem && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute rounded-[3px] border-2"
-                    style={{
-                      left: `${hoveredItem.bbox[0] * 100}%`,
-                      top: `${hoveredItem.bbox[1] * 100}%`,
-                      width: `${(hoveredItem.bbox[2] - hoveredItem.bbox[0]) * 100}%`,
-                      height: `${(hoveredItem.bbox[3] - hoveredItem.bbox[1]) * 100}%`,
-                      borderColor: CATEGORY_TONE[hoveredItem.category].solid,
-                      boxShadow: '0 0 0 9999px rgba(0,0,0,0.45)',
-                    }}
-                  />
-                )}
-                {busy && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/40">
-                    <Loader2 className="h-7 w-7 animate-spin text-white" />
-                  </div>
-                )}
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => inputRef.current?.click()}
-                disabled={busy}
-                className="flex h-full w-full max-w-[520px] cursor-pointer flex-col items-center justify-center gap-3 rounded-[var(--radius-lg)] border border-dashed border-white/25 px-6 py-14 text-center text-[#F5F5F7] hover:border-white/45 focus-visible:outline-2 focus-visible:outline-white"
-              >
-                {busy ? (
-                  <Loader2 className="h-8 w-8 animate-spin" />
-                ) : (
-                  <ImageUp className="h-8 w-8 text-white/80" strokeWidth={1.6} />
-                )}
-                <span className="text-[14px] font-semibold">
-                  {busy ? t('正在分析…', 'Analysing…') : t('拖入或点击上传楼道照片', 'Drop or click to upload a corridor photo')}
-                </span>
-                <span className="text-[12px] text-[#AEAEB2]">
-                  {t('JPEG / PNG / WebP / BMP，最大 15 MB', 'JPEG / PNG / WebP / BMP, up to 15 MB')}
-                </span>
-              </button>
-            )}
-          </div>
-
-          {error && (
-            <div
-              role="alert"
-              className="flex items-center gap-2 border-t px-4 py-2 text-[12px] font-medium"
-              style={{
-                backgroundColor: 'var(--sem-danger-tint)',
-                color: 'var(--sem-danger-text)',
-                borderColor: 'var(--sem-danger-border)',
-              }}
-            >
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-        </section>
-
-        {/* Right: summary + item list */}
-        <aside className="flex min-w-0 flex-col gap-4">
-          {!result && !busy && (
-            <div className="glass-panel rounded-[var(--radius-lg)] px-5 py-6 text-[13px] leading-relaxed text-[var(--text-secondary)]">
-              <p className="font-semibold text-[var(--text-primary)]">{t('怎么算分', 'How the score works')}</p>
-              <p className="telemetry-num mt-2 rounded-[var(--radius-sm)] bg-[var(--surface-sunken)] px-3 py-2 text-[12px]">
-                {t(
-                  '隐患分 = 易燃系数 × 占画面% × 位置系数 × 轮次系数 ÷ 10',
-                  'score = flammable coeff × % of photo × location coeff × round coeff ÷ 10'
-                )}
-              </p>
-              <ul className="mt-3 list-disc space-y-1 pl-5">
-                <li>{t('易燃物 2.0 · 不易燃物 0.2 · 认不出 1.0（需人工确认）', 'Flammable 2.0 · non-flammable 0.2 · unidentified 1.0 (needs a human check)')}</li>
-                <li>{t('出口 / 楼梯口 3.0 · 普通走廊 1.0', 'Exit / stairwell 3.0 · corridor 1.0')}</li>
-                <li>{t('单张照片只算第 1 轮（轮次系数 1.0）', 'A single photo counts as round 1 (round coeff 1.0)')}</li>
-              </ul>
-            </div>
-          )}
-
-          {summary && levelTone && result && (
-            <div className="glass-panel overflow-hidden rounded-[var(--radius-lg)]">
-              <div className="h-[3px] w-full" style={{ backgroundColor: levelTone.solid }} aria-hidden="true" />
-              <div className="px-5 py-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="text-[11px] font-medium text-[var(--text-muted)]">{t('综合评估', 'Overall')}</p>
-                    <p className="mt-0.5 text-[22px] font-semibold tracking-[-0.02em]" style={{ color: levelTone.text }}>
-                      {levelText}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-[11px] font-medium text-[var(--text-muted)]">{t('最高隐患分', 'Top score')}</p>
-                    <p className="telemetry-num mt-0.5 text-[22px] font-semibold">{summary.max_hazard_score.toFixed(1)}</p>
-                  </div>
-                </div>
-
-                <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-                  {(['flammable', 'non_flammable', 'unknown'] as PhotoCategory[]).map((c) => (
-                    <div
-                      key={c}
-                      className="rounded-[var(--radius-sm)] border px-2 py-2"
-                      style={{ backgroundColor: CATEGORY_TONE[c].tint, borderColor: CATEGORY_TONE[c].border }}
-                    >
-                      <p className="telemetry-num text-[18px] font-semibold" style={{ color: CATEGORY_TONE[c].text }}>
-                        {summary.counts[c] ?? 0}
-                      </p>
-                      <p className="text-[11px]" style={{ color: CATEGORY_TONE[c].text }}>
-                        {categoryName(c)}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-
-                <dl className="telemetry-num mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-[12px]">
-                  <dt className="text-[var(--text-muted)]">{t('总分', 'Total score')}</dt>
-                  <dd className="text-right font-semibold">{summary.total_hazard_score.toFixed(1)}</dd>
-                  <dt className="text-[var(--text-muted)]">{t('物品占画面', 'Items cover')}</dt>
-                  <dd className="text-right font-semibold">{summary.occupied_pct.toFixed(1)}%</dd>
-                  <dt className="text-[var(--text-muted)]">{t('堵塞阈值', 'Obstruction threshold')}</dt>
-                  <dd className="text-right font-semibold">{summary.obstruction_threshold_pct.toFixed(0)}%</dd>
-                  <dt className="text-[var(--text-muted)]">{t('推理耗时', 'Inference')}</dt>
-                  <dd className="text-right font-semibold">{Math.round(result.infer_ms)} ms</dd>
-                </dl>
-
-                <div className="mt-3 flex flex-col gap-1.5">
-                  {summary.obstruction && (
-                    <Banner tone="danger" icon={<AlertTriangle className="h-3.5 w-3.5" />}>
-                      {t(
-                        `堵塞通道：有物品占画面 ≥ ${summary.obstruction_threshold_pct.toFixed(0)}%，应优先清理`,
-                        `Obstruction: an item covers ≥ ${summary.obstruction_threshold_pct.toFixed(0)}% of the photo — clear it first`
-                      )}
-                    </Banner>
-                  )}
-                  {summary.needs_human && (
-                    <Banner tone="review" icon={<HelpCircle className="h-3.5 w-3.5" />}>
-                      {t('有认不出的物品，需要人工确认是否易燃', 'Some items are unidentified — a person should check whether they burn')}
-                    </Banner>
-                  )}
-                  {result.people_excluded > 0 && (
-                    <Banner tone="info" icon={<Users className="h-3.5 w-3.5" />}>
-                      {t(`识别到 ${result.people_excluded} 个人，不计分`, `${result.people_excluded} people detected, not scored`)}
-                    </Banner>
-                  )}
-                  {result.is_simulated && (
-                    <Banner tone="review" icon={<AlertTriangle className="h-3.5 w-3.5" />}>
-                      {t('模拟检测器，结果不代表真实模型', 'Simulated detector — not real model output')}
-                    </Banner>
-                  )}
-                  {summary.item_count === 0 && (
-                    <Banner tone="clear" icon={<ShieldCheck className="h-3.5 w-3.5" />}>
-                      {t('没有识别到堆放物', 'No stored items detected')}
-                    </Banner>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {result && result.items.length > 0 && (
-            <div className="glass-panel overflow-hidden rounded-[var(--radius-lg)]">
-              <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5">
-                <p className="text-[13px] font-semibold">{t('物品清单（按隐患分排序）', 'Items (by hazard score)')}</p>
-                <span className="telemetry-num text-[11px] text-[var(--text-muted)]">{result.items.length}</span>
-              </div>
-              <ul className="max-h-[52vh] divide-y divide-[var(--border-subtle)] overflow-y-auto">
-                {result.items.map((it, i) => {
-                  const tone = CATEGORY_TONE[it.category];
-                  return (
-                    <li
-                      key={`${i}-${it.bbox.join(',')}`}
-                      onMouseEnter={() => setHovered(i)}
-                      onMouseLeave={() => setHovered((h) => (h === i ? null : h))}
-                      onFocus={() => setHovered(i)}
-                      onBlur={() => setHovered((h) => (h === i ? null : h))}
-                      tabIndex={0}
-                      className="cursor-default px-4 py-2.5 outline-none hover:bg-[var(--surface-control)] focus-visible:bg-[var(--surface-control)]"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex min-w-0 items-center gap-2">
-                          <span
-                            className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
-                            style={{ backgroundColor: tone.tint, color: tone.text, borderColor: tone.border }}
-                          >
-                            {it.category === 'flammable' && <Flame className="h-3 w-3" aria-hidden="true" />}
-                            {categoryName(it.category)}
-                          </span>
-                          <span className="telemetry-num truncate text-[11.5px] text-[var(--text-muted)]">
-                            {t('置信度', 'conf')} {(it.confidence * 100).toFixed(0)}%
-                          </span>
-                          {it.obstruction && (
-                            <span className="shrink-0 text-[11px] font-semibold" style={{ color: 'var(--sem-danger-text)' }}>
-                              {t('堵塞', 'Blocking')}
-                            </span>
-                          )}
-                        </span>
-                        <span className="telemetry-num shrink-0 text-[16px] font-semibold">{it.hazard_score.toFixed(1)}</span>
-                      </div>
-                      <p className="telemetry-num mt-1 text-[11.5px] text-[var(--text-secondary)]">
-                        {it.flammable_coeff.toFixed(1)} × {it.occupancy_pct.toFixed(1)}% × {it.location_coeff.toFixed(1)} ×{' '}
-                        {it.round_coeff.toFixed(1)} ÷ 10 = {it.hazard_score.toFixed(1)}
-                      </p>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
-
-          {result && (
-            <p className="px-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 px-3 py-4 sm:px-5 lg:px-6">
+        {/* Quiet editorial context strip */}
+        <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
+          <div className="flex items-baseline gap-2.5">
+            <h2 className="text-[16px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+              {t('单张照片隐患分析', 'Single-Photo Hazard Inspection')}
+            </h2>
+            <p className="text-[12px] text-[var(--text-secondary)]">
               {t(
-                '单张照片只算第 1 轮：“连续 2 轮且超过 6 分就响铃”只在实时巡查里适用；堵塞判定与巡查相同（出口 15%、走廊 30%），但不需要两次回访。',
-                'A single photo is round 1: the "2 rounds and score > 6 rings the alarm" rule only applies to live patrol. Obstruction uses the patrol thresholds (exit 15%, corridor 30%) without the two-revisit requirement.'
+                '识别 0 易燃物 / 1 不易燃物并按火灾隐患公式分级（独立于实时巡查）',
+                'Detects 0 Flammable / 1 Non-Flammable clutter and ranks fire hazard (independent of live patrol)'
               )}
             </p>
-          )}
-        </aside>
+          </div>
+        </div>
+
+        <div className="grid flex-1 grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(360px,1fr)] xl:gap-5">
+          {/* Left: Optical Inspection Bench */}
+          <section
+            ref={stageSheen.ref}
+            onPointerMove={stageSheen.onPointerMove}
+            onPointerLeave={stageSheen.onPointerLeave}
+            className="glass-panel liquid-glass-interactive squircle-panel flex min-w-0 flex-col overflow-hidden"
+          >
+            {/* Control bar: 3 location tiers + Raw/Annotated + Clear + Primary Upload */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5">
+              <SegmentedControl<LocationKey>
+                value={location}
+                options={locationOptions}
+                onChange={changeLocation}
+                ariaLabel={t('拍摄位置与位置系数', 'Photo location tier')}
+                size="sm"
+              />
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {annotatedSrc && previewUrl && (
+                  <SegmentedControl<ImageViewMode>
+                    value={viewMode}
+                    options={viewModeOptions}
+                    onChange={setViewMode}
+                    ariaLabel={t('切换标注与原图', 'Toggle annotated or raw photo')}
+                    size="sm"
+                  />
+                )}
+
+                {file && (
+                  <button
+                    type="button"
+                    onClick={clearPhoto}
+                    disabled={busy}
+                    title={t('清除当前照片', 'Clear photo')}
+                    aria-label={t('清除当前照片', 'Clear photo')}
+                    className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-1 border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-control-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.9} aria-hidden="true" />
+                    <span className="hidden sm:inline">{t('清除', 'Clear')}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => inputRef.current?.click()}
+                  disabled={busy}
+                  className="apple-press squircle-control inline-flex h-8 cursor-pointer items-center gap-1.5 px-3 text-[12px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-60"
+                  style={{
+                    backgroundColor: 'var(--action-primary-bg)',
+                    color: 'var(--action-primary-fg)',
+                  }}
+                >
+                  <ImageUp className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                  <span>
+                    {busy
+                      ? t('分析中…', 'Analyzing…')
+                      : file
+                        ? t('换一张', 'Replace')
+                        : t('选择照片', 'Choose Photo')}
+                  </span>
+                </button>
+
+                <input
+                  ref={inputRef}
+                  type="file"
+                  accept={ACCEPT}
+                  className="hidden"
+                  onChange={(e) => {
+                    acceptFile(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Adaptive Studio Dropzone & Clipped Optical Mat */}
+            <div
+              onDragEnter={(e) => {
+                e.preventDefault();
+                dragDepthRef.current += 1;
+                setDragging(true);
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+              }}
+              onDragLeave={(e) => {
+                e.preventDefault();
+                dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+                if (dragDepthRef.current === 0) {
+                  setDragging(false);
+                }
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                dragDepthRef.current = 0;
+                setDragging(false);
+                acceptFile(e.dataTransfer.files?.[0]);
+              }}
+              className="relative flex min-h-[380px] flex-1 items-center justify-center p-4 transition-colors duration-200"
+              style={{
+                backgroundColor: displaySrc ? 'var(--surface-aperture)' : 'var(--surface-sunken)',
+              }}
+            >
+              {displaySrc ? (
+                <div
+                  onClick={() => {
+                    if (pinned !== null) setPinned(null);
+                  }}
+                  className="squircle-stage relative inline-block max-h-[68vh] max-w-full overflow-hidden"
+                >
+                  <img
+                    src={displaySrc}
+                    alt={
+                      viewMode === 'annotated'
+                        ? t('已标注的楼道照片', 'Annotated corridor photo')
+                        : t('原始楼道照片', 'Original corridor photo')
+                    }
+                    className="block max-h-[68vh] max-w-full select-none object-contain"
+                  />
+
+                  {/* Clipped single-layer compositor spotlight strictly inside overflow-hidden frame */}
+                  {activeItem && !busy && (
+                    <>
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 transition-opacity duration-150"
+                        style={{
+                          backgroundColor: 'rgba(9, 9, 11, 0.52)',
+                          clipPath: buildSpotlightClipPath(activeItem.bbox),
+                        }}
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute rounded-[4px] border-2"
+                        style={{
+                          left: `${activeItem.bbox[0] * 100}%`,
+                          top: `${activeItem.bbox[1] * 100}%`,
+                          width: `${(activeItem.bbox[2] - activeItem.bbox[0]) * 100}%`,
+                          height: `${(activeItem.bbox[3] - activeItem.bbox[1]) * 100}%`,
+                          borderColor: CATEGORY_TONE[activeItem.category].solid,
+                        }}
+                      >
+                        <span
+                          className={`num-mono absolute inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[10px] font-semibold text-white ${
+                            activeItem.bbox[1] < 0.07 ? 'top-1.5 left-1.5' : '-top-5 left-0'
+                          }`}
+                          style={{ backgroundColor: CATEGORY_TONE[activeItem.category].solid }}
+                        >
+                          #{String((activeIdx ?? 0) + 1).padStart(2, '0')} ·{' '}
+                          {formatHazardScore(activeItem.hazard_score)}
+                        </span>
+                      </div>
+                    </>
+                  )}
+
+                  {/* Optical scan hairline while analyzing (accessible static text under reduced motion) */}
+                  {busy && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35"
+                    >
+                      {!reducedMotion && <div className="scan-hairline" aria-hidden="true" />}
+                      <div className="squircle-control border border-white/15 bg-black/70 px-3.5 py-1.5 text-[12px] font-medium text-white">
+                        {t('正在识别与评估隐患…', 'Analyzing photo…')}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => inputRef.current?.click()}
+                  disabled={busy}
+                  className="squircle-stage group relative flex h-full min-h-[330px] w-full max-w-[560px] cursor-pointer flex-col items-center justify-center gap-3 border border-dashed px-6 py-12 text-center transition-transform duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                  style={{
+                    borderColor: dragging ? 'var(--focus-ring)' : 'var(--border-strong)',
+                    backgroundColor: dragging ? 'var(--surface-card)' : 'transparent',
+                    transform: dragging && !reducedMotion ? 'scale(0.985)' : 'scale(1)',
+                  }}
+                >
+                  {/* Subtle optical viewfinder corner brackets */}
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-3 left-3 h-3 w-3 border-t-[1.5px] border-l-[1.5px] border-[var(--border-strong)]"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-3 right-3 h-3 w-3 border-t-[1.5px] border-r-[1.5px] border-[var(--border-strong)]"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-3 left-3 h-3 w-3 border-b-[1.5px] border-l-[1.5px] border-[var(--border-strong)]"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-3 bottom-3 h-3 w-3 border-r-[1.5px] border-b-[1.5px] border-[var(--border-strong)]"
+                  />
+
+                  <span
+                    className="squircle-control flex h-12 w-12 items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-primary)] transition-transform duration-200"
+                    style={{
+                      transform: dragging && !reducedMotion ? 'translate3d(0, -3px, 0)' : 'none',
+                      boxShadow: 'var(--elev-1)',
+                    }}
+                  >
+                    <ImageUp className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+                  </span>
+
+                  <div className="space-y-1">
+                    <p className="text-[14px] font-semibold text-[var(--text-primary)]">
+                      {dragging
+                        ? t('松开即可开始分析', 'Release to analyze photo')
+                        : t(
+                            '拖入、点击或 Ctrl+V 粘贴楼道照片',
+                            'Drop, click, or paste (Ctrl+V) a corridor photo'
+                          )}
+                    </p>
+                    <p className="text-[12px] text-[var(--text-muted)]">
+                      {t(
+                        '支持 JPEG / PNG / WebP / BMP，单张不超过 15 MB',
+                        'Supports JPEG, PNG, WebP, or BMP up to 15 MB'
+                      )}
+                    </p>
+                  </div>
+                </button>
+              )}
+            </div>
+
+            {/* Quiet mono metadata footer */}
+            {(file || result) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-4 py-2 text-[11px] text-[var(--text-muted)]">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="max-w-[240px] truncate font-medium text-[var(--text-secondary)]">
+                    {result?.filename ?? file?.name ?? t('已上传照片', 'Uploaded photo')}
+                  </span>
+                  {result && (
+                    <>
+                      <span className="opacity-40" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="num-mono shrink-0">
+                        {result.width}×{result.height} px
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2.5">
+                  {pinned !== null && (
+                    <button
+                      type="button"
+                      onClick={() => setPinned(null)}
+                      className="cursor-pointer text-[11px] font-medium text-[var(--text-secondary)] underline decoration-[var(--border-strong)] underline-offset-2 hover:text-[var(--text-primary)]"
+                    >
+                      {t('取消聚焦', 'Unpin')}
+                    </button>
+                  )}
+                  {result && (
+                    <span className="num-mono text-[var(--text-secondary)]">
+                      {formatLatencyMs(result.infer_ms)}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {error && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 border-t px-4 py-2.5 text-[12px] font-medium"
+                style={{
+                  backgroundColor: TONES.danger.tint,
+                  color: TONES.danger.text,
+                  borderColor: TONES.danger.border,
+                }}
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{error}</span>
+              </div>
+            )}
+          </section>
+
+          {/* Right: Summary & Ranked Item List */}
+          <aside className="flex min-w-0 flex-col gap-4">
+            {!result && !busy && (
+              <div
+                ref={guideSheen.ref}
+                onPointerMove={guideSheen.onPointerMove}
+                onPointerLeave={guideSheen.onPointerLeave}
+                className="glass-panel liquid-glass-interactive squircle-panel px-5 py-5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]"
+              >
+                <p className="type-micro text-[var(--text-muted)]">
+                  {t('计分规则', 'SCORING MODEL')}
+                </p>
+                <p className="mt-1 text-[14px] font-semibold text-[var(--text-primary)]">
+                  {t('火灾隐患分计算方式', 'How Hazard Score Works')}
+                </p>
+                <div className="squircle-card mt-3 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3.5 py-2.5 text-[12px] text-[var(--text-primary)]">
+                  <span>{t('隐患分', 'Score')} = </span>
+                  <span>{t('易燃系数', 'Fuel')} × </span>
+                  <span>{t('占画面%', 'Area%')} × </span>
+                  <span>{t('位置系数', 'Location')} × </span>
+                  <span>{t('轮次系数', 'Round')} ÷ </span>
+                  <span className="num-mono font-semibold">10</span>
+                </div>
+                <ul className="mt-3.5 space-y-2 text-[12px]">
+                  <li className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5">
+                    <span>{t('两类与开放集系数', 'Category coefficients')}</span>
+                    <span className="num-mono text-[var(--text-primary)]">2.0 / 0.2 / 1.0</span>
+                  </li>
+                  <li className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5">
+                    <span>{t('出口 / 一般走廊 / 尽头', 'Exit / Corridor / End')}</span>
+                    <span className="num-mono text-[var(--text-primary)]">3.0 / 2.0 / 1.0</span>
+                  </li>
+                  <li className="flex items-center justify-between gap-2">
+                    <span>{t('单张照片默认轮次', 'Single-photo round')}</span>
+                    <span className="num-mono text-[var(--text-primary)]">R1 · ×1.0</span>
+                  </li>
+                </ul>
+              </div>
+            )}
+
+            {summary && levelTone && result && (
+              <div
+                ref={summarySheen.ref}
+                onPointerMove={summarySheen.onPointerMove}
+                onPointerLeave={summarySheen.onPointerLeave}
+                className="glass-panel liquid-glass-interactive squircle-panel stagger-enter overflow-hidden"
+                style={{ '--stagger-i': 0 } as CSSProperties}
+              >
+                <div
+                  className="h-[2.5px] w-full"
+                  style={{ backgroundColor: levelTone.solid }}
+                  aria-hidden="true"
+                />
+
+                <div className="px-5 py-4">
+                  {/* Top Assessment + Sculptural Hazard Score */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="type-micro text-[var(--text-muted)]">
+                        {t('综合评估', 'OVERALL ASSESSMENT')}
+                      </p>
+                      <p
+                        className="mt-1 text-[21px] font-semibold tracking-[-0.02em]"
+                        style={{ color: levelTone.text }}
+                      >
+                        {levelText}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="type-micro text-[var(--text-muted)]">
+                        {t('最高隐患分', 'TOP SCORE')}
+                      </p>
+                      <div className="mt-0.5 flex items-baseline justify-end gap-1">
+                        <AnimatedNumber
+                          value={summary.max_hazard_score}
+                          format={formatHazardScore}
+                          variant="display"
+                          className="text-[28px] font-bold leading-none tracking-[-0.03em] text-[var(--text-primary)]"
+                        />
+                        <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                          {t('分', 'pts')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 3-Class Counters (muted sunken at count 0; tinted ONLY when count > 0) */}
+                  <div className="mt-4 grid grid-cols-3 gap-2">
+                    {(['flammable', 'non_flammable', 'unknown'] as PhotoCategory[]).map((c) => {
+                      const count = summary.counts[c] ?? 0;
+                      const active = count > 0;
+                      const tone = CATEGORY_TONE[c];
+                      return (
+                        <div
+                          key={c}
+                          className="squircle-card border px-2.5 py-2 text-center transition-colors duration-200"
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: tone.tint,
+                                  borderColor: tone.border,
+                                }
+                              : {
+                                  backgroundColor: 'var(--surface-sunken)',
+                                  borderColor: 'var(--border-subtle)',
+                                }
+                          }
+                        >
+                          <span
+                            className="block"
+                            style={{ color: active ? tone.text : 'var(--text-muted)' }}
+                          >
+                            <AnimatedNumber
+                              value={count}
+                              format={formatInteger}
+                              variant="display"
+                              className="text-[20px] font-semibold leading-tight"
+                            />
+                          </span>
+                          <p
+                            className="mt-0.5 truncate text-[11px] font-medium"
+                            style={{ color: active ? tone.text : 'var(--text-muted)' }}
+                          >
+                            {categoryName(c)}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Proportional Occupancy Meter + Evacuation Cutoff Tick */}
+                  <div className="mt-4">
+                    <div className="flex items-baseline justify-between gap-2 text-[11.5px]">
+                      <span className="text-[var(--text-secondary)]">
+                        {t('物品占画面比例', 'Items Area Coverage')}
+                      </span>
+                      <div className="flex items-baseline gap-2">
+                        <span className="num-mono font-semibold text-[var(--text-primary)]">
+                          {formatOccupancyPct(summary.occupied_pct)}
+                        </span>
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          {t('堵塞线', 'Cutoff')}{' '}
+                          <span className="num-mono">
+                            {summary.obstruction_threshold_pct.toFixed(0)}%
+                          </span>
+                        </span>
+                      </div>
+                    </div>
+                    <div className="relative mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[var(--surface-sunken)]">
+                      <div
+                        className="h-full w-full origin-left rounded-full transition-transform duration-300"
+                        style={{
+                          transform: `scaleX(${Math.max(0, Math.min(1, summary.occupied_pct / 100))})`,
+                          backgroundColor: summary.obstruction
+                            ? TONES.danger.solid
+                            : 'var(--action-primary-bg)',
+                        }}
+                      />
+                      <span
+                        aria-hidden="true"
+                        title={t(
+                          `堵塞阈值 ${summary.obstruction_threshold_pct.toFixed(0)}%`,
+                          `Obstruction cutoff ${summary.obstruction_threshold_pct.toFixed(0)}%`
+                        )}
+                        className="pointer-events-none absolute top-0 bottom-0 w-[1.5px]"
+                        style={{
+                          left: `${Math.min(98, summary.obstruction_threshold_pct)}%`,
+                          backgroundColor: TONES.danger.solid,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Editorial Key-Value Strip (never wrap prose <dl> in .num-mono) */}
+                  <dl className="mt-3.5 grid grid-cols-3 divide-x divide-[var(--border-subtle)] border-y border-[var(--border-subtle)] py-2.5 text-center">
+                    <div className="px-2">
+                      <dt className="text-[10.5px] text-[var(--text-muted)]">
+                        {t('总隐患分', 'Total')}
+                      </dt>
+                      <dd className="mt-0.5">
+                        <AnimatedNumber
+                          value={summary.total_hazard_score}
+                          format={formatHazardScore}
+                          variant="mono"
+                          className="text-[13px] font-semibold text-[var(--text-primary)]"
+                        />
+                      </dd>
+                    </div>
+                    <div className="px-2">
+                      <dt className="text-[10.5px] text-[var(--text-muted)]">
+                        {t('位置系数', 'Location')}
+                      </dt>
+                      <dd className="num-mono mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                        ×{result.location_coeff.toFixed(1)}
+                      </dd>
+                    </div>
+                    <div className="px-2">
+                      <dt className="text-[10.5px] text-[var(--text-muted)]">
+                        {t('推理耗时', 'Latency')}
+                      </dt>
+                      <dd className="num-mono mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                        {formatLatencyMs(result.infer_ms)}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  {/* Calm Left-Rail Notices */}
+                  <div className="mt-3 flex flex-col gap-1.5">
+                    {summary.obstruction && (
+                      <NoticeStrip
+                        tone="danger"
+                        icon={<AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />}
+                      >
+                        {t(
+                          `堵塞通道：存在物品占画面 ≥ ${summary.obstruction_threshold_pct.toFixed(0)}%，建议优先清理`,
+                          `Obstruction: an item covers ≥ ${summary.obstruction_threshold_pct.toFixed(0)}% of the photo — clear it first`
+                        )}
+                      </NoticeStrip>
+                    )}
+
+                    {summary.needs_human && (
+                      <NoticeStrip
+                        tone="warn"
+                        icon={<HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />}
+                      >
+                        {t(
+                          '存在认不出的物品，需人工确认是否易燃',
+                          'Some items are unknown — confirm whether they are flammable'
+                        )}
+                      </NoticeStrip>
+                    )}
+
+                    {result.people_excluded > 0 && (
+                      <NoticeStrip
+                        tone="info"
+                        icon={<Users className="h-3.5 w-3.5" aria-hidden="true" />}
+                      >
+                        {result.people_excluded === 1
+                          ? t('识别到 1 名行人，已排除计分', '1 person detected (excluded from score)')
+                          : t(
+                              `识别到 ${result.people_excluded} 名行人，已排除计分`,
+                              `${result.people_excluded} people detected (excluded from score)`
+                            )}
+                      </NoticeStrip>
+                    )}
+
+                    {result.is_simulated && (
+                      <NoticeStrip
+                        tone="review"
+                        icon={<AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />}
+                      >
+                        {t(
+                          '集成仿真检测器，结果仅验证流程（非真实模型准确率）',
+                          'Simulated detector — pipeline preview only (not real model accuracy)'
+                        )}
+                      </NoticeStrip>
+                    )}
+
+                    {summary.item_count === 0 && (
+                      <NoticeStrip
+                        tone="clear"
+                        icon={<ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />}
+                      >
+                        {t('未识别到堆放物，通道畅通', 'No stored items detected — corridor clear')}
+                      </NoticeStrip>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Ranked Detected Items List */}
+            {result && result.items.length > 0 && (
+              <div
+                ref={listSheen.ref}
+                onPointerMove={listSheen.onPointerMove}
+                onPointerLeave={listSheen.onPointerLeave}
+                className="glass-panel liquid-glass-interactive squircle-panel overflow-hidden"
+              >
+                <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5">
+                  <p className="text-[13px] font-semibold text-[var(--text-primary)]">
+                    {t('物品清单（按隐患分排序）', 'Detected Items (Ranked)')}
+                  </p>
+                  <span className="num-mono rounded-full bg-[var(--surface-sunken)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                    {result.items.length}
+                  </span>
+                </div>
+
+                <ul className="apple-scroll-clean max-h-[48vh] divide-y divide-[var(--border-subtle)] overflow-y-auto">
+                  {result.items.map((it, i) => {
+                    const tone = CATEGORY_TONE[it.category];
+                    const isActive = activeIdx === i;
+                    const isPinned = pinned === i;
+                    const isExpanded = expandedFormula === i;
+                    const displayLabel = normalizeItemSublabel(it.label, it.category);
+
+                    return (
+                      <li
+                        key={`${i}-${it.bbox.join(',')}`}
+                        onMouseEnter={() => setHovered(i)}
+                        onMouseLeave={() => setHovered((h) => (h === i ? null : h))}
+                        onFocus={() => setHovered(i)}
+                        onBlur={() => setHovered((h) => (h === i ? null : h))}
+                        onClick={() => setPinned((p) => (p === i ? null : i))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setPinned((p) => (p === i ? null : i));
+                          }
+                        }}
+                        tabIndex={0}
+                        className="stagger-enter relative cursor-pointer px-4 py-2.5 outline-none transition-colors duration-150 focus-visible:bg-[var(--surface-control)]"
+                        style={
+                          {
+                            '--stagger-i': Math.min(i + 1, 8),
+                            backgroundColor: isActive ? 'var(--surface-control)' : undefined,
+                          } as CSSProperties
+                        }
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-0 bottom-0 left-0 w-[2.5px] transition-opacity duration-150"
+                          style={{
+                            backgroundColor: it.obstruction ? TONES.danger.solid : tone.solid,
+                            opacity: isActive || i === 0 ? 1 : 0.35,
+                          }}
+                        />
+
+                        <div className="flex items-center justify-between gap-2 pl-1">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="num-mono w-5 shrink-0 text-[11px] font-semibold text-[var(--text-muted)]">
+                              #{String(i + 1).padStart(2, '0')}
+                            </span>
+                            <span
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                              style={{
+                                backgroundColor: tone.tint,
+                                color: tone.text,
+                                borderColor: tone.border,
+                              }}
+                            >
+                              <CategoryIcon category={it.category} />
+                              <span>{categoryName(it.category)}</span>
+                            </span>
+                            {displayLabel && (
+                              <span className="truncate text-[11.5px] font-medium text-[var(--text-secondary)]">
+                                {displayLabel}
+                              </span>
+                            )}
+                            {it.obstruction && (
+                              <span
+                                className="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold"
+                                style={{
+                                  backgroundColor: TONES.danger.tint,
+                                  color: TONES.danger.text,
+                                  borderColor: TONES.danger.border,
+                                }}
+                              >
+                                {t('堵塞', 'Blocking')}
+                              </span>
+                            )}
+                            {isPinned && (
+                              <Pin
+                                className="h-3 w-3 shrink-0 text-[var(--text-muted)]"
+                                strokeWidth={2}
+                                aria-label={t('已聚焦', 'Pinned')}
+                              />
+                            )}
+                          </div>
+
+                          <div className="flex shrink-0 items-baseline gap-0.5">
+                            <AnimatedNumber
+                              value={it.hazard_score}
+                              format={formatHazardScore}
+                              variant="display"
+                              className="text-[19px] font-bold tracking-[-0.02em] text-[var(--text-primary)]"
+                            />
+                            <span className="text-[10.5px] text-[var(--text-muted)]">
+                              {t('分', 'pts')}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="mt-1.5 flex items-center justify-between gap-2 pl-7 text-[11px] text-[var(--text-muted)]">
+                          <div className="flex items-center gap-2.5">
+                            <span>
+                              {t('占画面', 'Area')}{' '}
+                              <span className="num-mono font-medium text-[var(--text-secondary)]">
+                                {formatOccupancyPct(it.occupancy_pct)}
+                              </span>
+                            </span>
+                            <span className="opacity-40" aria-hidden="true">
+                              ·
+                            </span>
+                            <span>
+                              {t('置信度', 'Conf')}{' '}
+                              <span className="num-mono font-medium text-[var(--text-secondary)]">
+                                {(it.confidence * 100).toFixed(0)}%
+                              </span>
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedFormula((cur) => (cur === i ? null : i));
+                            }}
+                            aria-expanded={isExpanded}
+                            className="inline-flex cursor-pointer items-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                          >
+                            <span>{t('公式', 'Formula')}</span>
+                            <ChevronDown
+                              className="h-3 w-3 transition-transform duration-200"
+                              style={{ transform: isExpanded ? 'rotate(180deg)' : 'rotate(0deg)' }}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        </div>
+
+                        <Collapsible open={isExpanded}>
+                          <div className="squircle-xs mt-2 ml-7 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
+                            <span className="num-mono">
+                              {it.flammable_coeff.toFixed(1)} × {it.occupancy_pct.toFixed(1)}% ×{' '}
+                              {it.location_coeff.toFixed(1)} × {it.round_coeff.toFixed(1)} ÷ 10 ={' '}
+                              <strong className="font-semibold text-[var(--text-primary)]">
+                                {formatHazardScore(it.hazard_score)}
+                              </strong>
+                            </span>
+                          </div>
+                        </Collapsible>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+
+            {result && (
+              <p className="px-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                {t(
+                  '说明：单张照片默认按第 1 轮计分，“连续 2 轮且超过 6 分当场响铃”仅在实时巡查中启用；堵塞判定沿用实时巡查阈值（出口/楼梯口 15%、走廊 30%）。',
+                  'Note: single photos count as Round 1 — the “≥2 rounds & score > 6 chime” applies to live patrol only. Obstruction uses the same area cutoffs (15% at exits/stairwells, 30% in corridors).'
+                )}
+              </p>
+            )}
+          </aside>
+        </div>
       </main>
     </div>
   );
 }
 
-function Banner({
+function NoticeStrip({
   tone,
   icon,
   children,
 }: {
-  tone: 'danger' | 'review' | 'info' | 'clear';
+  tone: 'danger' | 'warn' | 'info' | 'clear' | 'review';
   icon: ReactNode;
   children: ReactNode;
 }) {
+  const palette = TONES[tone];
   return (
     <div
-      className="flex items-start gap-2 rounded-[var(--radius-sm)] border px-3 py-1.5 text-[12px] font-medium"
+      className="squircle-xs flex items-start gap-2 border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2 text-[12px] font-medium text-[var(--text-primary)]"
       style={{
-        backgroundColor: `var(--sem-${tone}-tint)`,
-        color: `var(--sem-${tone}-text)`,
-        borderColor: `var(--sem-${tone}-border)`,
+        borderLeftWidth: '2.5px',
+        borderLeftColor: palette.solid,
       }}
     >
-      <span className="mt-[1px] shrink-0">{icon}</span>
-      <span>{children}</span>
+      <span className="mt-0.5 shrink-0" style={{ color: palette.text }}>
+        {icon}
+      </span>
+      <span className="leading-snug">{children}</span>
     </div>
   );
 }

@@ -9,9 +9,9 @@ export interface DetectorBannerProps {
 }
 
 /**
- * Honest detector provenance banner (Gate 3) rendered inside <main>:
- * - Danger bar when a live camera is running but YOLO failed to load.
- * - Amber bar (condensed to a compact pill in Stage Mode) when person masking is off.
+ * Honest detector provenance strip (Gate 3) rendered inside <main>:
+ * - Crisp neutral studio strip with 2.5px vermilion left rail when live YOLO failed to load.
+ * - Crisp neutral studio strip with 2.5px amber left rail (compact pill in Stage Mode) when person masking is off.
  */
 export const DetectorBanner = memo(function DetectorBanner({
   data,
@@ -27,29 +27,31 @@ export const DetectorBanner = memo(function DetectorBanner({
       <div
         role="alert"
         title={det.fallback_reason}
-        className={`mb-3 flex min-h-[36px] w-full items-center gap-2.5 rounded-[var(--radius-md)] font-medium ${
-          projectorMode ? 'px-3 py-1.5 text-[11.5px]' : 'px-3.5 py-2 text-[12px]'
+        className={`squircle-control relative flex min-h-[36px] w-full items-center gap-2.5 overflow-hidden border border-[var(--border-subtle)] bg-[var(--surface-card)] font-medium text-[var(--text-primary)] ${
+          projectorMode ? 'py-1.5 pl-3.5 pr-3 text-[11.5px]' : 'py-2 pl-4 pr-3.5 text-[12px]'
         }`}
-        style={{
-          backgroundColor: 'var(--sem-danger-tint)',
-          border: '1px solid var(--sem-danger-border)',
-          color: 'var(--sem-danger-text)',
-        }}
+        style={{ boxShadow: 'var(--elev-1)' }}
       >
         <span
-          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white"
-          style={{ backgroundColor: 'var(--sem-danger-solid)' }}
           aria-hidden="true"
-        >
-          <AlertTriangle className="h-3 w-3" strokeWidth={2.2} />
-        </span>
+          className="absolute inset-y-0 left-0 w-[2.5px]"
+          style={{ backgroundColor: 'var(--sem-danger-solid)' }}
+        />
+        <AlertTriangle
+          className="h-3.5 w-3.5 shrink-0"
+          style={{ color: 'var(--sem-danger-text)' }}
+          strokeWidth={2.2}
+          aria-hidden="true"
+        />
         <span className="min-w-0 leading-snug">
-          {t(
-            '检测模型未加载：摄像头已接入，但 YOLO 未运行，画面中的物品不会被识别。请放入 best.pt 后重启。',
-            'Detector disabled: the camera is live, but YOLO is not running, so objects are not recognized. Place best.pt and restart.'
-          )}
+          <span>
+            {t(
+              '检测模型未加载：摄像头已接入，但 YOLO 未运行，画面中的物品不会被识别。请放入 best.pt 后重启。',
+              'Detector disabled: the camera is live, but YOLO is not running, so objects are not recognized. Place best.pt and restart.'
+            )}
+          </span>
           {localizedReason && (
-            <span className="opacity-90">
+            <span className="text-[var(--text-secondary)]">
               {locale === 'zh' ? `（${localizedReason}）` : ` (${localizedReason})`}
             </span>
           )}
@@ -66,18 +68,18 @@ export const DetectorBanner = memo(function DetectorBanner({
 
     if (projectorMode) {
       return (
-        <div className="mb-2.5 flex justify-end">
+        <div className="flex justify-end">
           <div
             role="status"
             title={fullNotice}
-            className="inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[11px] font-medium"
-            style={{
-              backgroundColor: 'var(--sem-warn-tint)',
-              border: '1px solid var(--sem-warn-border)',
-              color: 'var(--sem-warn-text)',
-            }}
+            className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 text-[11px] font-medium text-[var(--text-secondary)]"
+            style={{ boxShadow: 'var(--elev-1)' }}
           >
-            <AlertTriangle className="h-3 w-3 shrink-0" strokeWidth={2.2} aria-hidden="true" />
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: 'var(--sem-warn-solid)' }}
+              aria-hidden="true"
+            />
             <span>
               {t('行人屏蔽未启用（缺 yolo11n.pt）', 'Person masking off (no yolo11n.pt)')}
             </span>
@@ -89,15 +91,21 @@ export const DetectorBanner = memo(function DetectorBanner({
     return (
       <div
         role="status"
-        className="mb-3 flex min-h-[36px] w-full items-center gap-2 rounded-[var(--radius-md)] px-3.5 py-2 text-[12px] font-medium"
-        style={{
-          backgroundColor: 'var(--sem-warn-tint)',
-          border: '1px solid var(--sem-warn-border)',
-          color: 'var(--sem-warn-text)',
-        }}
+        className="squircle-control relative flex min-h-[36px] w-full items-center gap-2.5 overflow-hidden border border-[var(--border-subtle)] bg-[var(--surface-card)] py-2 pl-4 pr-3.5 text-[12px] font-medium text-[var(--text-primary)]"
+        style={{ boxShadow: 'var(--elev-1)' }}
       >
-        <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} aria-hidden="true" />
-        <span className="leading-snug">{fullNotice}</span>
+        <span
+          aria-hidden="true"
+          className="absolute inset-y-0 left-0 w-[2.5px]"
+          style={{ backgroundColor: 'var(--sem-warn-solid)' }}
+        />
+        <AlertTriangle
+          className="h-3.5 w-3.5 shrink-0"
+          style={{ color: 'var(--sem-warn-text)' }}
+          strokeWidth={2.2}
+          aria-hidden="true"
+        />
+        <span className="leading-snug text-[var(--text-secondary)]">{fullNotice}</span>
       </div>
     );
   }

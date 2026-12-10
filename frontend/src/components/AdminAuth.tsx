@@ -2,10 +2,12 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ChevronDown,
@@ -20,8 +22,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { localizeBackendError, useLocale } from '../i18n';
+import { useReducedMotion } from '../motion';
 import type { ActionError } from '../types/sentinel';
 import { ModalShell } from './ui';
+
+const POPOVER_EXIT_MS = 150;
 
 /**
  * Admin sign-in control in TopBar + portaled ModalShell dialog (zIndex=70).
@@ -34,6 +39,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
   enabled?: boolean;
 }) {
   const { locale, t } = useLocale();
+  const reducedMotion = useReducedMotion();
   const {
     authEnabled,
     passwordSet,
@@ -58,12 +64,16 @@ export const AdminAuthButton = memo(function AdminAuthButton({
   const [refreshingStatus, setRefreshingStatus] = useState(false);
 
   const [logoutMenuOpen, setLogoutMenuOpen] = useState(false);
+  const [logoutMenuMounted, setLogoutMenuMounted] = useState(false);
+  const [logoutMenuExiting, setLogoutMenuExiting] = useState(false);
+  const [popoverCoords, setPopoverCoords] = useState<{ top: number; right: number } | null>(null);
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState<ActionError | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const logoutContainerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
 
   // Reset transient form state when modal closes
   useEffect(() => {
@@ -92,16 +102,59 @@ export const AdminAuthButton = memo(function AdminAuthButton({
     }
   }, [authenticated]);
 
-  // Dismiss logout confirmation popover on click-outside or Escape
+  // Smooth 150ms exit lifecycle for anchored logout popover (0ms under reduced motion)
+  useEffect(() => {
+    if (logoutMenuOpen) {
+      setLogoutMenuMounted(true);
+      setLogoutMenuExiting(false);
+      return;
+    }
+    if (!logoutMenuMounted) return;
+    if (reducedMotion) {
+      setLogoutMenuMounted(false);
+      setLogoutMenuExiting(false);
+      return;
+    }
+    setLogoutMenuExiting(true);
+    const timer = window.setTimeout(() => {
+      setLogoutMenuMounted(false);
+      setLogoutMenuExiting(false);
+    }, POPOVER_EXIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [logoutMenuOpen, logoutMenuMounted, reducedMotion]);
+
+  // Compute right-aligned anchor coordinates for portaled popover (escapes glass-toolbar Backdrop Root)
+  const updatePopoverCoords = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const right = Math.max(12, Math.round(window.innerWidth - rect.right));
+    const top = Math.max(12, Math.min(window.innerHeight - 24, Math.round(rect.bottom + 8)));
+    setPopoverCoords((prev) =>
+      prev && prev.top === top && prev.right === right ? prev : { top, right }
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!logoutMenuMounted) return;
+    updatePopoverCoords();
+    window.addEventListener('resize', updatePopoverCoords, { passive: true });
+    window.addEventListener('scroll', updatePopoverCoords, { passive: true, capture: true });
+    return () => {
+      window.removeEventListener('resize', updatePopoverCoords);
+      window.removeEventListener('scroll', updatePopoverCoords, true);
+    };
+  }, [logoutMenuMounted, updatePopoverCoords]);
+
+  // Dismiss portaled logout confirmation popover on click-outside or Escape
   useEffect(() => {
     if (!logoutMenuOpen) return;
 
     const handlePointerDown = (event: PointerEvent) => {
-      if (
-        logoutContainerRef.current &&
-        event.target instanceof Node &&
-        !logoutContainerRef.current.contains(event.target)
-      ) {
+      if (!(event.target instanceof Node)) return;
+      const inTrigger = Boolean(triggerRef.current?.contains(event.target));
+      const inPopover = Boolean(popoverRef.current?.contains(event.target));
+      if (!inTrigger && !inPopover) {
         setLogoutMenuOpen(false);
         setLogoutError(null);
       }
@@ -215,12 +268,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
     <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
       <div className="flex min-w-0 items-center gap-3">
         <span
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-sm)]"
-          style={{
-            backgroundColor: 'var(--sem-brand-tint)',
-            color: 'var(--sem-brand-text)',
-            border: '1px solid var(--sem-brand-border)',
-          }}
+          className="squircle-control flex h-9 w-9 shrink-0 items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-sunken)] text-[var(--text-primary)]"
           aria-hidden="true"
         >
           <Lock className="h-4 w-4" strokeWidth={2} />
@@ -246,7 +294,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
         type="button"
         onClick={handleCloseModal}
         aria-label={t('关闭登录窗口', 'Close sign-in dialog')}
-        className="motion-press inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--surface-control)] text-[var(--text-secondary)] hover:bg-[var(--surface-control-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)]"
+        className="apple-press inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--surface-control)] text-[var(--text-secondary)] hover:bg-[var(--surface-control-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
       >
         <X className="h-4 w-4" strokeWidth={2} />
       </button>
@@ -259,7 +307,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
         type="button"
         onClick={handleCloseModal}
         disabled={busy}
-        className="motion-press inline-flex h-9 cursor-pointer items-center justify-center rounded-full bg-[var(--surface-control)] px-4 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)] disabled:cursor-not-allowed disabled:opacity-50"
+        className="apple-press inline-flex h-9 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-4 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
       >
         {t('取消', 'Cancel')}
       </button>
@@ -267,7 +315,11 @@ export const AdminAuthButton = memo(function AdminAuthButton({
         type="submit"
         form="admin-login-form"
         disabled={busy || password.length === 0 || retryCountdown > 0}
-        className="motion-press inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[var(--sem-brand-solid)] px-4 text-[12.5px] font-semibold text-white hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)] disabled:cursor-not-allowed disabled:opacity-50"
+        className="apple-press inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 text-[12.5px] font-semibold hover:opacity-92 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-45"
+        style={{
+          backgroundColor: 'var(--action-primary-bg)',
+          color: 'var(--action-primary-fg)',
+        }}
       >
         {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
         <span>
@@ -283,9 +335,10 @@ export const AdminAuthButton = memo(function AdminAuthButton({
 
   return (
     <>
-      <div ref={logoutContainerRef} className="relative shrink-0">
+      <div className="relative shrink-0">
         {authenticated ? (
           <button
+            ref={triggerRef}
             type="button"
             onClick={() => {
               setLogoutError(null);
@@ -294,18 +347,20 @@ export const AdminAuthButton = memo(function AdminAuthButton({
             aria-expanded={logoutMenuOpen}
             aria-haspopup="dialog"
             aria-label={t('管理员已登录，打开账户菜单', 'Signed in as admin — open account menu')}
-            title={t('已以管理员身份登录 · 点击管理会话', 'Signed in as admin · Click to manage session')}
-            className="motion-press inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)] sm:px-3"
-            style={{
-              backgroundColor: 'var(--sem-clear-tint)',
-              color: 'var(--sem-clear-text)',
-              border: '1px solid var(--sem-clear-border)',
-            }}
+            title={t(
+              '已以管理员身份登录 · 点击管理会话',
+              'Signed in as admin · Click to manage session'
+            )}
+            className="apple-press inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:px-3"
           >
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: 'var(--sem-clear-solid)' }}
+              aria-hidden="true"
+            />
             <span className="hidden sm:inline">{t('管理员', 'Admin')}</span>
             <ChevronDown
-              className={`hidden h-3 w-3 shrink-0 transition-transform duration-150 sm:inline ${
+              className={`hidden h-3 w-3 shrink-0 text-[var(--text-secondary)] transition-transform duration-150 sm:inline ${
                 logoutMenuOpen ? 'rotate-180' : ''
               }`}
               strokeWidth={2}
@@ -321,25 +376,41 @@ export const AdminAuthButton = memo(function AdminAuthButton({
               '只读模式：登录后才能控制云台、巡查与基准图',
               'Read-only: sign in to control gimbal, patrol & baselines'
             )}
-            className="motion-press inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--surface-control)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)] sm:px-3"
+            className="apple-press inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:px-3"
           >
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: 'var(--sem-warn-solid)' }}
+              aria-hidden="true"
+            />
             <Lock
-              className="h-3.5 w-3.5 shrink-0 text-[var(--sem-warn-text)]"
+              className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
               strokeWidth={2}
               aria-hidden="true"
             />
-            <span className="hidden lg:inline">{t('只读 · 登录', 'Read-only · Sign in')}</span>
-            <span className="hidden sm:inline lg:hidden">{t('登录', 'Sign in')}</span>
+            <span className="hidden xl:inline">{t('只读 · 登录', 'Read-only · Sign in')}</span>
+            <span className="hidden sm:inline xl:hidden">{t('登录', 'Sign in')}</span>
           </button>
         )}
+      </div>
 
-        {/* Inline logout confirmation popover (never silently logs out on single click) */}
-        {authenticated && logoutMenuOpen && (
+      {/* Portaled origin-top-right Liquid Glass popover (escapes glass-toolbar Backdrop Root) */}
+      {authenticated &&
+        logoutMenuMounted &&
+        popoverCoords &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
+            ref={popoverRef}
             role="dialog"
             aria-label={t('管理员会话确认', 'Admin session menu')}
-            className="modal-panel-enter absolute right-0 top-[calc(100%+8px)] z-50 w-[248px] rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface-card)] p-3.5 text-left"
-            style={{ boxShadow: 'var(--elev-3)' }}
+            className={`glass-elevated squircle-card fixed z-[65] w-[252px] origin-top-right p-3.5 text-left ${
+              logoutMenuExiting ? 'popover-spring-exit' : 'popover-spring-enter'
+            }`}
+            style={{
+              top: `${popoverCoords.top}px`,
+              right: `${popoverCoords.right}px`,
+            }}
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
@@ -353,7 +424,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
                   <ShieldCheck className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
                 </span>
                 <div className="min-w-0">
-                  <div className="truncate font-mono text-[12px] font-semibold text-[var(--text-primary)]">
+                  <div className="num-mono truncate text-[12px] font-semibold text-[var(--text-primary)]">
                     {displayName}
                   </div>
                   <div className="text-[11px] text-[var(--text-secondary)]">
@@ -368,7 +439,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
                   setLogoutError(null);
                 }}
                 aria-label={t('关闭菜单', 'Close menu')}
-                className="motion-press inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--sem-brand-solid)]"
+                className="apple-press inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -384,7 +455,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
             {logoutError && (
               <p
                 role="alert"
-                className="mt-2 rounded-[var(--radius-xs)] px-2.5 py-1.5 text-[11.5px] font-medium"
+                className="squircle-xs mt-2 px-2.5 py-1.5 text-[11.5px] font-medium"
                 style={{
                   backgroundColor: 'var(--sem-danger-tint)',
                   color: 'var(--sem-danger-text)',
@@ -403,7 +474,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
                   setLogoutError(null);
                 }}
                 disabled={logoutBusy}
-                className="motion-press inline-flex h-8 cursor-pointer items-center justify-center rounded-full bg-[var(--surface-control)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-[var(--sem-brand-solid)]"
+                className="apple-press inline-flex h-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-3 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
               >
                 {t('保持登录', 'Stay signed in')}
               </button>
@@ -411,7 +482,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
                 type="button"
                 onClick={() => void handleConfirmLogout()}
                 disabled={logoutBusy}
-                className="motion-press inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 text-[11.5px] font-semibold focus-visible:outline-2 focus-visible:outline-[var(--sem-danger-solid)] disabled:opacity-50"
+                className="apple-press inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 text-[11.5px] font-semibold focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--sem-danger-solid)] disabled:opacity-50"
                 style={{
                   backgroundColor: 'var(--sem-danger-tint)',
                   color: 'var(--sem-danger-text)',
@@ -426,9 +497,9 @@ export const AdminAuthButton = memo(function AdminAuthButton({
                 <span>{t('退出登录', 'Sign out')}</span>
               </button>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
-      </div>
 
       {/* Portaled Admin Login Modal (escapes header backdrop-filter containing block) */}
       <ModalShell
@@ -446,14 +517,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
         <form id="admin-login-form" onSubmit={handleSubmit} className="space-y-4">
           {/* Optional contextual reason when opened from a locked action */}
           {modalReason && (
-            <div
-              className="rounded-[var(--radius-sm)] px-3 py-2 text-[12px] font-medium"
-              style={{
-                backgroundColor: 'var(--sem-brand-tint)',
-                color: 'var(--sem-brand-text)',
-                border: '1px solid var(--sem-brand-border)',
-              }}
-            >
+            <div className="squircle-control border border-[var(--border-subtle)] border-l-[2.5px] border-l-[var(--focus-ring)] bg-[var(--surface-sunken)] px-3 py-2 text-[12px] font-medium text-[var(--text-primary)]">
               {modalReason}
             </div>
           )}
@@ -462,7 +526,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
           {!loading && !passwordSet && (
             <div
               role="status"
-              className="space-y-2 rounded-[var(--radius-sm)] p-3 text-[12px]"
+              className="squircle-control space-y-2 p-3 text-[12px]"
               style={{
                 backgroundColor: 'var(--sem-warn-tint)',
                 color: 'var(--sem-warn-text)',
@@ -478,15 +542,14 @@ export const AdminAuthButton = memo(function AdminAuthButton({
                   )}
                 </span>
               </div>
-              <code className="block overflow-x-auto rounded-[var(--radius-xs)] bg-[var(--surface-sunken)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)]">
+              <code className="num-mono squircle-xs block overflow-x-auto bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)]">
                 python -m backend.main --set-admin-password
               </code>
               <button
                 type="button"
                 onClick={() => void handleRefreshPasswordStatus()}
                 disabled={refreshingStatus}
-                className="motion-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--surface-card)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--sem-brand-solid)] disabled:opacity-50"
-                style={{ border: '1px solid var(--border-subtle)' }}
+                className="apple-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50"
               >
                 <RefreshCw
                   className={`h-3 w-3 ${refreshingStatus ? 'animate-spin' : ''}`}
@@ -498,18 +561,18 @@ export const AdminAuthButton = memo(function AdminAuthButton({
           )}
 
           {/* Static admin identity badge (replaces fake readOnly username input) */}
-          <div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3 py-2">
+          <div className="squircle-control flex items-center justify-between gap-2 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3 py-2">
             <span className="text-[12px] font-medium text-[var(--text-secondary)]">
               {t('账号', 'Account')}
             </span>
             <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-0.5 font-mono text-[12px] font-semibold text-[var(--text-primary)]">
+              <span className="squircle-xs inline-flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-0.5 text-[12px] font-semibold text-[var(--text-primary)]">
                 <ShieldCheck
-                  className="h-3.5 w-3.5 text-[var(--sem-brand-text)]"
+                  className="h-3.5 w-3.5 text-[var(--text-secondary)]"
                   strokeWidth={2}
                   aria-hidden="true"
                 />
-                {displayName}
+                <span className="num-mono">{displayName}</span>
               </span>
               <span className="text-[11px] text-[var(--text-muted)]">
                 {t('内置管理员', 'Built-in')}
@@ -537,7 +600,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
                   if (errorObj) setErrorObj(null);
                 }}
                 placeholder={t('请输入管理员密码', 'Enter admin password')}
-                className="h-10 w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--surface-card)] pl-3 pr-10 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--sem-brand-solid)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sem-brand-solid)]/35"
+                className="squircle-control h-10 w-full border border-[var(--border-strong)] bg-[var(--surface-card)] pl-3 pr-10 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--focus-ring)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]/30"
               />
               <button
                 type="button"
@@ -547,7 +610,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
                     ? t('隐藏密码', 'Hide password')
                     : t('显示密码', 'Show password')
                 }
-                className="motion-press absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--sem-brand-solid)]"
+                className="apple-press absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
               >
                 {showPassword ? (
                   <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
@@ -562,7 +625,7 @@ export const AdminAuthButton = memo(function AdminAuthButton({
           {effectiveError && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-[var(--radius-sm)] px-3 py-2.5 text-[12px] font-medium"
+              className="squircle-control flex items-start gap-2 px-3 py-2.5 text-[12px] font-medium"
               style={{
                 backgroundColor: 'var(--sem-danger-tint)',
                 color: 'var(--sem-danger-text)',

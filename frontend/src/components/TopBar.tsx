@@ -1,5 +1,5 @@
-import { memo, useMemo } from 'react';
-import { ImageUp, Moon, Presentation, Sun, Volume2, VolumeX } from 'lucide-react';
+import { memo, useCallback, useMemo } from 'react';
+import { ImageUp, Moon, Presentation, Radio, Sun, Volume2, VolumeX } from 'lucide-react';
 import { formatFps, formatLatencyMs, useLocale, type Locale } from '../i18n';
 import type { ConnectionMode, SentinelState } from '../types/sentinel';
 import { AdminAuthButton } from './AdminAuth';
@@ -15,88 +15,86 @@ export interface TopBarProps {
   onToggleSoundMuted?: () => void;
 }
 
+type WorkspaceRoute = 'patrol' | 'analyze';
+
 interface ConnectionStyleMeta {
   zh: string;
   en: string;
   zhTip: string;
   enTip: string;
   dot: string;
-  tint: string;
-  border: string;
-  text: string;
   beacon: boolean;
 }
 
 const CONNECTION_META: Record<ConnectionMode, ConnectionStyleMeta> = {
   live_hardware: {
     zh: '实机硬件',
-    en: 'LIVE',
+    en: 'Live',
     zhTip: '实时摄像头与 Raspberry Pi 5 实机输入',
     enTip: 'Live camera & Raspberry Pi 5 hardware input',
     dot: 'var(--sem-clear-solid)',
-    tint: 'var(--sem-clear-tint)',
-    border: 'var(--sem-clear-border)',
-    text: 'var(--sem-clear-text)',
     beacon: true,
   },
   backend_sim: {
-    zh: '后端集成仿真',
-    en: 'BACKEND SIM',
+    zh: '后端仿真',
+    en: 'Backend Sim',
     zhTip: '后端集成仿真（仅验证流程，不代表真实模型准确率）',
     enTip: 'Backend Integration Sim (pipeline flow only — not real model accuracy)',
-    dot: 'var(--sem-brand-solid)',
-    tint: 'var(--sem-brand-tint)',
-    border: 'var(--sem-brand-border)',
-    text: 'var(--sem-brand-text)',
+    dot: 'var(--sem-review-solid)',
     beacon: false,
   },
   standalone_demo: {
-    zh: '离线集成仿真',
-    en: 'OFFLINE SIM',
+    zh: '离线仿真',
+    en: 'Offline Sim',
     zhTip: '浏览器离线集成仿真（仅演示流程，不代表真实模型准确率）',
     enTip: 'Offline Integration Sim (browser flow preview — not real model accuracy)',
     dot: 'var(--sem-review-solid)',
-    tint: 'var(--sem-review-tint)',
-    border: 'var(--sem-review-border)',
-    text: 'var(--sem-review-text)',
     beacon: false,
   },
 };
 
+/**
+ * Mathematical Apple continuous squircle emblem in machined obsidian ink.
+ * Never floods crimson — signals active fire hazards solely via a precision corner LED.
+ */
 function SentinelLogo({ isAlert }: { isAlert: boolean }) {
   return (
-    <div
-      className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-200"
-      style={{
-        backgroundColor: isAlert ? 'var(--sem-danger-solid)' : 'var(--sem-brand-solid)',
-        boxShadow: 'var(--elev-1)',
-      }}
-      aria-hidden="true"
-    >
+    <div className="relative flex h-7 w-7 shrink-0 items-center justify-center" aria-hidden="true">
       <svg
-        width="17"
-        height="17"
-        viewBox="0 0 24 24"
+        width="28"
+        height="28"
+        viewBox="0 0 28 28"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
+        className="h-7 w-7"
       >
+        <path
+          d="M 14 0 C 23.2 0 28 4.8 28 14 C 28 23.2 23.2 28 14 28 C 4.8 28 0 23.2 0 14 C 0 4.8 4.8 0 14 0 Z"
+          fill="var(--action-primary-bg)"
+        />
         <circle
-          cx="12"
-          cy="12"
-          r="7.4"
-          stroke="white"
-          strokeOpacity="0.94"
-          strokeWidth="1.7"
+          cx="14"
+          cy="14"
+          r="6.6"
+          stroke="var(--action-primary-fg)"
+          strokeOpacity="0.92"
+          strokeWidth="1.55"
         />
         <path
-          d="M12 2.4V4.8M12 19.2V21.6M2.4 12H4.8M19.2 12H21.6"
-          stroke="white"
-          strokeOpacity="0.8"
-          strokeWidth="1.7"
+          d="M14 5.1V7.4M14 20.6V22.9M5.1 14H7.4M20.6 14H22.9"
+          stroke="var(--action-primary-fg)"
+          strokeOpacity="0.72"
+          strokeWidth="1.55"
           strokeLinecap="round"
         />
-        <circle cx="12" cy="12" r="2.5" fill="white" />
+        <circle cx="14" cy="14" r="2.2" fill="var(--action-primary-fg)" />
       </svg>
+      {isAlert && (
+        <span
+          className="absolute -right-0.5 -top-0.5 h-[6px] w-[6px] rounded-full ring-[1.5px] ring-[var(--surface-canvas)]"
+          style={{ backgroundColor: 'var(--sem-danger-solid)' }}
+        />
+      )}
     </div>
   );
 }
@@ -143,6 +141,38 @@ export const TopBar = memo(function TopBar({
 
   const chimeActive = soundAlertActive && !soundMuted;
 
+  const workspaceOptions = useMemo<ReadonlyArray<SegmentedOption<WorkspaceRoute>>>(
+    () => [
+      {
+        value: 'patrol',
+        label: <span className="hidden sm:inline">{t('实时巡查', 'Live')}</span>,
+        icon: <Radio className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />,
+        ariaLabel: t('实时巡查工作台', 'Live Patrol Console'),
+        title: t('实时巡查工作台', 'Live Patrol Console'),
+      },
+      {
+        value: 'analyze',
+        label: <span className="hidden sm:inline">{t('照片分析', 'Photo')}</span>,
+        icon: <ImageUp className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />,
+        ariaLabel: t('照片分析', 'Photo Analysis'),
+        title: t('上传照片分析隐患', 'Upload a photo for hazard analysis'),
+      },
+    ],
+    [t]
+  );
+
+  const warmPhotoAnalysisChunk = useCallback(() => {
+    void import('./PhotoAnalysisPage').catch(() => {});
+  }, []);
+
+  const handleWorkspaceChange = useCallback((next: WorkspaceRoute) => {
+    if (next === 'analyze') {
+      window.location.hash = '#/analyze';
+    } else if (window.location.hash && window.location.hash !== '#/') {
+      window.location.hash = '#/';
+    }
+  }, []);
+
   const chimeStyle = useMemo(
     () =>
       chimeActive
@@ -159,8 +189,8 @@ export const TopBar = memo(function TopBar({
     () =>
       projectorMode
         ? {
-            backgroundColor: 'var(--sem-brand-solid)',
-            color: '#ffffff',
+            backgroundColor: 'var(--action-primary-bg)',
+            color: 'var(--action-primary-fg)',
           }
         : undefined,
     [projectorMode]
@@ -169,44 +199,46 @@ export const TopBar = memo(function TopBar({
   return (
     <header className="glass-toolbar sticky top-0 z-40 w-full">
       <div
-        className={`mx-auto flex h-12 items-center justify-between gap-2 px-3 sm:px-5 lg:px-8 ${
-          projectorMode ? 'max-w-[1640px]' : 'max-w-[1520px]'
+        className={`mx-auto flex h-[52px] items-center justify-between gap-2 px-3 sm:px-5 lg:px-6 ${
+          projectorMode ? 'max-w-[1560px]' : 'max-w-[1440px]'
         }`}
       >
-        {/* Left: Brand emblem & monster maker identity (subtitle hidden below xl) */}
-        <div className="flex min-w-0 items-center gap-2">
-          <SentinelLogo isAlert={isHighRiskAlert} />
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <h1 className="truncate text-[14px] font-semibold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
-                {t('楼道易燃物巡检', 'Corridor Flammable Patrol')}
-              </h1>
-              <span className="hidden shrink-0 rounded-full bg-[var(--surface-control)] px-2 py-0.5 text-[10px] font-semibold tracking-[0.02em] text-[var(--text-secondary)] xl:inline-flex">
-                monster maker
-              </span>
-            </div>
-            <p className="hidden truncate text-[11px] font-normal leading-tight text-[var(--text-secondary)] xl:block">
-              {t(
-                'HKU GEA · 历史自适应隐患分级巡查台',
-                'HKU GEA · History-Driven Hazard Patrol Console'
-              )}
-            </p>
+        {/* Left: True Apple Squircle Emblem + Single-Axis 15px Title + Workspace Switcher */}
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <SentinelLogo isAlert={isHighRiskAlert} />
+            <h1 className="truncate text-[15px] font-semibold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
+              {t('楼道易燃物巡检', 'Corridor Flammable Patrol')}
+            </h1>
+            <span className="squircle-xs hidden shrink-0 border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2 py-0.5 text-[10.5px] font-medium tracking-[0.01em] text-[var(--text-secondary)] xl:inline-flex">
+              monster maker
+            </span>
+          </div>
+
+          <div
+            className="shrink-0"
+            onPointerEnter={warmPhotoAnalysisChunk}
+            onFocus={warmPhotoAnalysisChunk}
+          >
+            <SegmentedControl<WorkspaceRoute>
+              value="patrol"
+              options={workspaceOptions}
+              onChange={handleWorkspaceChange}
+              size="sm"
+              role="tablist"
+              ariaLabel={t('工作区切换', 'Workspace navigation')}
+            />
           </div>
         </div>
 
-        {/* Right: Provenance + FPS/ms, 中|EN SegmentedControl, AdminAuth, Chime, Stage & Theme */}
+        {/* Right: Calm Provenance, Single-Source FPS|ms, 中|EN, Admin, Chime, Stage & Theme */}
         <div className="flex shrink-0 items-center gap-1.5">
-          {/* Connection Provenance Pill */}
+          {/* Neutral Hairline Connection Provenance Chip (6px status dot only) */}
           <div
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2 text-[11px] font-semibold tracking-[0.03em] sm:px-2.5"
-            style={{
-              backgroundColor: conn.tint,
-              border: `1px solid ${conn.border}`,
-              color: conn.text,
-            }}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] lg:px-2.5"
             title={t(conn.zhTip, conn.enTip)}
           >
-            <span className="relative flex h-2 w-2 shrink-0 items-center justify-center">
+            <span className="relative flex h-1.5 w-1.5 shrink-0 items-center justify-center">
               {conn.beacon && (
                 <span
                   className="animate-sentinel-beacon absolute inline-flex h-full w-full rounded-full"
@@ -214,31 +246,25 @@ export const TopBar = memo(function TopBar({
                 />
               )}
               <span
-                className="relative inline-flex h-2 w-2 rounded-full"
+                className="relative inline-flex h-1.5 w-1.5 rounded-full"
                 style={{ backgroundColor: conn.dot }}
               />
             </span>
-            <span className="hidden whitespace-nowrap sm:inline">{connLabel}</span>
+            <span className="hidden whitespace-nowrap lg:inline">{connLabel}</span>
           </div>
 
-          {/* Live FPS & Inference Latency Chip */}
+          {/* Single-Source Live FPS & Latency Readout (.num-mono strictly on ASCII leaves) */}
           <div
-            className="telemetry-num hairline-border hidden h-8 shrink-0 items-center gap-2 rounded-full bg-[var(--surface-control)] px-2.5 text-[11.5px] text-[var(--text-secondary)] md:inline-flex"
+            className="hidden h-8 shrink-0 items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 text-[11.5px] text-[var(--text-secondary)] lg:inline-flex"
             title={t(
               '实时采集帧率与视觉推理延迟',
               'Live capture frame rate & vision inference latency'
             )}
           >
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: 'var(--sem-clear-solid)' }}
-              />
-              <span className="font-medium text-[var(--text-primary)]">{fpsText}</span>
-            </span>
+            <span className="num-mono font-medium text-[var(--text-primary)]">{fpsText}</span>
             <span className="h-3 w-px bg-[var(--border-strong)]" aria-hidden="true" />
             <span
-              className="font-medium"
+              className="num-mono font-medium"
               style={{
                 color: highLatency ? 'var(--sem-warn-text)' : 'var(--text-primary)',
               }}
@@ -247,7 +273,7 @@ export const TopBar = memo(function TopBar({
             </span>
           </div>
 
-          {/* Sliding-Thumb Language Switcher */}
+          {/* Sliding Liquid Glass Language Switcher */}
           <SegmentedControl<Locale>
             value={locale}
             options={LOCALE_OPTIONS}
@@ -288,10 +314,10 @@ export const TopBar = memo(function TopBar({
                         'Alert chime ready (rings at ≥2 rounds & score > 6 · M to mute)'
                       )
               }
-              className={`motion-press inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full text-[12px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)] lg:w-auto lg:px-2.5 ${
+              className={`apple-press inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full text-[12px] font-medium focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] xl:w-auto xl:px-2.5 ${
                 chimeActive
                   ? 'animate-sentinel-chime'
-                  : `bg-[var(--surface-control)] hover:bg-[var(--surface-control-hover)] ${
+                  : `border border-[var(--border-subtle)] bg-[var(--surface-control)] hover:bg-[var(--surface-control-hover)] ${
                       soundMuted ? 'text-[var(--text-muted)]' : 'text-[var(--text-primary)]'
                     }`
               }`}
@@ -302,7 +328,7 @@ export const TopBar = memo(function TopBar({
               ) : (
                 <Volume2 className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
               )}
-              <span className="hidden lg:inline">
+              <span className="hidden xl:inline">
                 {soundMuted
                   ? t('已静音', 'Muted')
                   : soundAlertActive
@@ -312,18 +338,7 @@ export const TopBar = memo(function TopBar({
             </button>
           )}
 
-          {/* Stand-alone photo analysis page (independent of live patrol) */}
-          <a
-            href="#/analyze"
-            title={t('上传照片分析隐患', 'Upload a photo for hazard analysis')}
-            aria-label={t('照片分析', 'Photo Analysis')}
-            className="motion-press inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--surface-control)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)] sm:w-auto sm:px-2.5"
-          >
-            <ImageUp className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
-            <span className="hidden sm:inline">{t('照片分析', 'Photo')}</span>
-          </a>
-
-          {/* Stage Presentation Mode Toggle */}
+          {/* Stage Presentation Mode Toggle (Machined Obsidian Ink when active) */}
           <button
             type="button"
             onClick={onToggleProjector}
@@ -334,10 +349,10 @@ export const TopBar = memo(function TopBar({
                 : t('开启演讲大屏模式 (P)', 'Enable Stage Mode (P)')
             }
             title={t('切换演讲大屏模式 (P)', 'Toggle Stage Mode (P)')}
-            className={`motion-press inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full text-[12px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)] sm:w-auto sm:px-2.5 ${
+            className={`apple-press inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full text-[12px] font-medium focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:w-auto sm:px-2.5 ${
               projectorMode
-                ? 'hover:brightness-105'
-                : 'bg-[var(--surface-control)] text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)]'
+                ? 'hover:opacity-92'
+                : 'border border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)]'
             }`}
             style={stageStyle}
           >
@@ -347,7 +362,7 @@ export const TopBar = memo(function TopBar({
             </span>
           </button>
 
-          {/* Theme Toggle */}
+          {/* Theme Toggle with Spring Sun <-> Moon Spin-Morph */}
           <button
             type="button"
             onClick={onToggleTheme}
@@ -361,13 +376,28 @@ export const TopBar = memo(function TopBar({
                 ? t('切换浅色外观', 'Switch to Light Mode')
                 : t('切换深色外观', 'Switch to Dark Mode')
             }
-            className="motion-press inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--surface-control)] text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)]"
+            className="apple-press relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
-            {theme === 'dark' ? (
-              <Sun className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-            ) : (
-              <Moon className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-            )}
+            <span className="relative flex h-3.5 w-3.5 items-center justify-center" aria-hidden="true">
+              <Sun
+                className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-200 ${
+                  theme === 'dark'
+                    ? 'rotate-0 scale-100 opacity-100'
+                    : '-rotate-90 scale-50 opacity-0'
+                }`}
+                style={{ transitionTimingFunction: 'var(--spring-snappy)' }}
+                strokeWidth={2}
+              />
+              <Moon
+                className={`absolute h-3.5 w-3.5 transition-[transform,opacity] duration-200 ${
+                  theme === 'light'
+                    ? 'rotate-0 scale-100 opacity-100'
+                    : 'rotate-90 scale-50 opacity-0'
+                }`}
+                style={{ transitionTimingFunction: 'var(--spring-snappy)' }}
+                strokeWidth={2}
+              />
+            </span>
           </button>
         </div>
       </div>

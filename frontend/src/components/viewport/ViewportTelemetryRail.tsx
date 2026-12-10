@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { formatFps, formatLatencyMs, useLocale } from '../../i18n';
+import { useLocale } from '../../i18n';
 import type { SentinelState } from '../../types/sentinel';
 import { formatModeLabel } from './statusPresentation';
 
@@ -7,16 +7,17 @@ export interface ViewportTelemetryRailProps {
   data: SentinelState;
 }
 
-interface MetricItemProps {
+interface MetricCellProps {
   label: string;
   value: string;
+  minWidthClass: string;
   dotColor?: string;
   title: string;
 }
 
-function MetricItem({ label, value, dotColor, title }: MetricItemProps) {
+function MetricCell({ label, value, minWidthClass, dotColor, title }: MetricCellProps) {
   return (
-    <div className="inline-flex items-center gap-1.5" title={title}>
+    <div className="inline-flex shrink-0 items-center gap-1.5" title={title}>
       {dotColor && (
         <span
           aria-hidden="true"
@@ -25,7 +26,11 @@ function MetricItem({ label, value, dotColor, title }: MetricItemProps) {
         />
       )}
       <span className="text-[var(--text-muted)]">{label}</span>
-      <span className="telemetry-num font-semibold text-[var(--text-primary)]">{value}</span>
+      <span
+        className={`num-mono inline-block text-right font-semibold text-[var(--text-primary)] ${minWidthClass}`}
+      >
+        {value}
+      </span>
     </div>
   );
 }
@@ -37,9 +42,11 @@ export const ViewportTelemetryRail = memo(function ViewportTelemetryRail({
 
   const lumOk = data.quality.brightness >= data.thresholds.min_brightness;
   const sharpOk = data.quality.sharpness >= data.thresholds.min_sharpness;
+  const isPoseMatch = data.spot_match?.method === 'pose';
   const alignOk = data.quality.alignment_ok && data.quality.alignment_score >= 0.65;
   const alignPct = Math.round(data.quality.alignment_score * 100);
   const patrolRound = Math.max(1, data.patrol_round ?? 1);
+
   const live = data.live_detection;
   const liveDets = live?.detections ?? [];
   const liveCounts = {
@@ -56,87 +63,158 @@ export const ViewportTelemetryRail = memo(function ViewportTelemetryRail({
         ? 'var(--sem-clear-solid)'
         : 'var(--text-muted)';
 
+  const liveCountSummary = t(
+    `实时检测计数：0 易燃物 ${liveCounts.flammable} · 1 不易燃物 ${liveCounts.non_flammable} · 认不出 ${liveCounts.unknown}`,
+    `Live detections: 0 Flammable ${liveCounts.flammable} · 1 Non-Flammable ${liveCounts.non_flammable} · Unknown ${liveCounts.unknown}`
+  );
+
   return (
-    <div className="flex min-h-[32px] flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3.5 py-1.5 text-[11px] sm:px-4">
-      {/* Left: Optical Quality & Patrol Round Telemetry */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <MetricItem
+    <div className="apple-scroll-clean flex h-7 flex-nowrap items-center justify-between gap-2.5 overflow-x-auto border-t border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3.5 text-[11px] whitespace-nowrap sm:px-4">
+      {/* Left: Single-Row Optical EXIF Strip (pure numeric leaf spans prevent jitter & font clash) */}
+      <div className="flex shrink-0 items-center gap-2">
+        <MetricCell
           label={t('亮度', 'Lum')}
           value={String(Math.round(data.quality.brightness))}
+          minWidthClass="min-w-[3ch]"
           dotColor={lumOk ? 'var(--sem-clear-solid)' : 'var(--sem-review-solid)'}
           title={t('画面平均亮度（0–255）', 'Frame luminance (0-255)')}
         />
 
         <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
 
-        <MetricItem
+        <MetricCell
           label={t('清晰度', 'Sharp')}
           value={String(Math.round(data.quality.sharpness))}
+          minWidthClass="min-w-[3ch]"
           dotColor={sharpOk ? 'var(--sem-clear-solid)' : 'var(--sem-review-solid)'}
           title={t('拉普拉斯清晰度方差', 'Laplacian sharpness variance')}
         />
 
         <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
 
-        <MetricItem
-          label={t('配准', 'Align')}
-          value={`${alignPct}%`}
-          dotColor={alignOk ? 'var(--sem-clear-solid)' : 'var(--sem-warn-solid)'}
-          title={t('单应性配准置信度', 'Homography alignment confidence')}
-        />
+        {isPoseMatch ? (
+          <div
+            className="inline-flex shrink-0 items-center gap-1.5 text-[var(--text-secondary)]"
+            title={t('云台角度已锁定预设点位（无需特征配准）', 'Spot locked by gimbal pose (alignment not required)')}
+          >
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: 'var(--sem-clear-solid)' }}
+            />
+            <span className={locale === 'en' ? 'num-mono text-[10.5px] font-medium tracking-[0.04em]' : 'font-medium'}>
+              {t('姿态锁定', 'POSE LOCK')}
+            </span>
+          </div>
+        ) : (
+          <MetricCell
+            label={t('配准', 'Align')}
+            value={`${alignPct}%`}
+            minWidthClass="min-w-[4ch]"
+            dotColor={alignOk ? 'var(--sem-clear-solid)' : 'var(--sem-warn-solid)'}
+            title={t('单应性配准置信度', 'Homography alignment confidence')}
+          />
+        )}
 
         <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
 
-        <div className="inline-flex items-center gap-1" title={t('当前巡查轮次', 'Current patrol round')}>
-          <span className="telemetry-num font-semibold text-[var(--text-primary)]">
-            {locale === 'zh' ? `第 ${patrolRound} 轮` : `Round ${patrolRound}`}
-          </span>
+        <div
+          className="inline-flex shrink-0 items-center gap-1 text-[var(--text-secondary)]"
+          title={t('当前巡查轮次', 'Current patrol round')}
+        >
+          {locale === 'zh' ? (
+            <>
+              <span>第</span>
+              <span className="num-mono font-semibold text-[var(--text-primary)]">
+                {patrolRound}
+              </span>
+              <span>轮</span>
+            </>
+          ) : (
+            <>
+              <span>Round</span>
+              <span className="num-mono font-semibold text-[var(--text-primary)]">
+                {patrolRound}
+              </span>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Right: Mode + FPS + Latency (canonical SI spacing) */}
-      <div className="flex items-center gap-2 text-[var(--text-secondary)]">
+      {/* Right: Mode + Compact Pi 5 Live YOLO Telemetry (FPS/ms deduped from TopBar, <540px total) */}
+      <div className="flex shrink-0 items-center gap-2 text-[var(--text-secondary)]">
         <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
           <span
             aria-hidden="true"
-            className="h-1.5 w-1.5 rounded-full"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
             style={{ backgroundColor: modeDotColor }}
           />
           <span>{formatModeLabel(data.mode, data.patrol_running, locale)}</span>
         </span>
-        <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
-        <span className="telemetry-num" title={t('摄像头采集帧率 · 巡检分析耗时', 'Camera capture FPS · inspection latency')}>
-          {formatFps(data.fps)} · {formatLatencyMs(data.latency_ms)}
-        </span>
+
         {live?.enabled && (
           <>
             <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
-            <span
-              className="telemetry-num inline-flex items-center gap-1.5"
+            <div
+              className="inline-flex items-center gap-1.5"
               title={t(
-                '实时全画面检测（仅显示，不计分；计分要先认出点位）',
-                'Live full-frame detection (display only; scoring needs a matched spot)'
+                `实时全画面 YOLO 检测：${live.fps.toFixed(1)} FPS · ${Math.round(live.infer_ms)} ms（仅展示；计分需先认出点位）`,
+                `Live full-frame YOLO overlay: ${live.fps.toFixed(1)} FPS · ${Math.round(live.infer_ms)} ms (display only; scoring requires matched spot)`
               )}
             >
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: live.fps > 0 ? 'var(--sem-clear-solid)' : 'var(--sem-review-solid)' }}
-              />
-              <span className="text-[var(--text-muted)]">{t('检测', 'Detect')}</span>
-              <span className="font-semibold text-[var(--text-primary)]">
-                {live.fps.toFixed(1)} FPS · {Math.round(live.infer_ms)} ms
+              <span className="inline-flex items-center gap-1">
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor:
+                      live.fps > 0 ? 'var(--sem-clear-solid)' : 'var(--sem-review-solid)',
+                  }}
+                />
+                <span className="num-mono font-semibold text-[var(--text-primary)]">
+                  YOLO {live.fps.toFixed(1)} · {Math.round(live.infer_ms)}ms
+                </span>
               </span>
+
               {liveCounts.total > 0 && (
-                <span className="text-[var(--text-secondary)]">
-                  ·{' '}
-                  {t(
-                    `易燃 ${liveCounts.flammable} / 不易燃 ${liveCounts.non_flammable} / 认不出 ${liveCounts.unknown}`,
-                    `Flam ${liveCounts.flammable} / Non ${liveCounts.non_flammable} / Unk ${liveCounts.unknown}`
-                  )}
+                <span
+                  className="inline-flex items-center gap-1.5"
+                  title={liveCountSummary}
+                  aria-label={liveCountSummary}
+                >
+                  <span className="inline-flex items-center gap-0.5">
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: 'var(--sem-danger-solid)' }}
+                    />
+                    <span className="num-mono font-semibold text-[var(--text-primary)]">
+                      {liveCounts.flammable}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-0.5">
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: 'var(--sem-info-solid)' }}
+                    />
+                    <span className="num-mono font-semibold text-[var(--text-primary)]">
+                      {liveCounts.non_flammable}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-0.5">
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: 'var(--sem-warn-solid)' }}
+                    />
+                    <span className="num-mono font-semibold text-[var(--text-primary)]">
+                      {liveCounts.unknown}
+                    </span>
+                  </span>
                 </span>
               )}
-            </span>
+            </div>
           </>
         )}
       </div>

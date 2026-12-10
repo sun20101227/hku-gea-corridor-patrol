@@ -1,32 +1,26 @@
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import {
-  AlertOctagon,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
+import {
   AlertTriangle,
-  Calculator,
   Camera,
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
-  Cpu,
   Download,
-  Eye,
   EyeOff,
-  FileSpreadsheet,
-  Flame,
   HelpCircle,
-  Inbox,
   Lock,
-  Navigation,
-  Repeat,
-  Scale,
-  Server,
   ShieldCheck,
-  SlidersHorizontal,
-  Volume2,
 } from 'lucide-react';
 import {
-  formatClock,
   formatHazardScore,
   formatHostPlatform,
   formatOccupancyPct,
@@ -44,7 +38,7 @@ import {
   computeRoundCoeff,
   shouldTriggerSoundAlert,
 } from '../lib';
-import { useFlipList } from '../motion';
+import { useFlipList, useLiquidGlassSheen } from '../motion';
 import type {
   CleanupAction,
   CleanupItem,
@@ -72,9 +66,20 @@ type CsvMode = 'events' | 'spots';
 type FormulaDemoRound = '1' | '2' | '3';
 type FormulaDemoSpot = 'exit' | 'end';
 type CopyState = 'idle' | 'copied' | 'error';
+type TabSlideDirection = 'none' | 'left' | 'right';
 
 const INITIAL_VISIBLE_LIMIT = 12;
 const CSV_PREVIEW_LIMIT = 5;
+
+const TAB_INDEX: Readonly<Record<OpsTab, number>> = {
+  queue: 0,
+  history: 1,
+  formula: 2,
+};
+
+function formatInt(value: number): string {
+  return String(Math.round(value));
+}
 
 function isActiveCleanupItem(item: CleanupItem): boolean {
   return item.review_status === 'pending' || item.review_status === 'confirm_correct';
@@ -109,6 +114,12 @@ function fileBasename(rawPath: string | null | undefined): string {
   if (!trimmed) return '';
   const parts = trimmed.split(/[/\\]/);
   return parts[parts.length - 1] || trimmed;
+}
+
+const ASCII_PRINTABLE_RE = /^[\x20-\x7E]+$/;
+
+function isAsciiPrintable(text: string): boolean {
+  return text.length > 0 && ASCII_PRINTABLE_RE.test(text);
 }
 
 function adaptIncidentToCleanupItem(inc: IncidentRecord, rank: number): CleanupItem {
@@ -175,7 +186,6 @@ function buildStateChangeCsv(
   matchMethod: string,
   matchCount: number
 ): string {
-  // Canonical §5.7 State-Change-Only CSV Header (UTF-8)
   const header =
     'timestamp,spot_id,match_method,match_count,state,object_id,category,confidence,occupancy_pct,rounds_present,hazard_score,sound_alert,redump_count,snapshot';
   const redumpBySpot = new Map<string, number>();
@@ -276,17 +286,37 @@ function OpsAnalyticsInner({
 }: OpsAnalyticsProps) {
   const { locale, t, spotLabel } = useLocale();
   const [activeTab, setActiveTab] = useState<OpsTab>('queue');
+  const [tabSlideDir, setTabSlideDir] = useState<TabSlideDirection>('none');
   const [filter, setFilter] = useState<QueueFilter>('all');
   const [showAllItems, setShowAllItems] = useState(false);
   const [csvMode, setCsvMode] = useState<CsvMode>('events');
   const [copyState, setCopyState] = useState<CopyState>('idle');
   const [demoRound, setDemoRound] = useState<FormulaDemoRound>('1');
   const [demoSpot, setDemoSpot] = useState<FormulaDemoSpot>('exit');
+  const [staggerDone, setStaggerDone] = useState(false);
 
   const listRef = useRef<HTMLDivElement | null>(null);
+  const prevTabIdxRef = useRef<number>(TAB_INDEX.queue);
+  const glassSheen = useLiquidGlassSheen<HTMLElement>();
+
+  // Release initial mount stagger after first entrance (max 5*45ms + 440ms = 665ms) so FLIP reorder runs cleanly
+  useEffect(() => {
+    const timer = window.setTimeout(() => setStaggerDone(true), 700);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const handleTabChange = useCallback((nextTab: OpsTab) => {
+    const prevIdx = prevTabIdxRef.current;
+    const nextIdx = TAB_INDEX[nextTab];
+    if (nextIdx !== prevIdx) {
+      setTabSlideDir(nextIdx > prevIdx ? 'right' : 'left');
+      prevTabIdxRef.current = nextIdx;
+    }
+    setActiveTab(nextTab);
+  }, []);
 
   // Unified cleanup queue: Active (pending + confirm_correct) ALWAYS pinned above Resolved,
-  // sorted strictly descending by hazard_score so confirming a Rank #1 hazard NEVER demotes it!
+  // sorted strictly descending by hazard_score so confirming a Rank #1 hazard NEVER demotes it.
   const sortedCleanupQueue = useMemo(() => {
     const rawItems: CleanupItem[] = Array.isArray(data.cleanup_queue)
       ? data.cleanup_queue
@@ -305,7 +335,7 @@ function OpsAnalyticsInner({
     });
   }, [data.cleanup_queue, data.incidents]);
 
-  // Preserve global rank across filter pills (1..N matching sorted order, or valid backend rank)
+  // Preserve global rank across filter pills
   const globalRankById = useMemo(() => {
     const map = new Map<string, number>();
     sortedCleanupQueue.forEach((item, idx) => {
@@ -360,7 +390,7 @@ function OpsAnalyticsInner({
   );
   const hiddenCount = Math.max(0, visibleItems.length - displayedItems.length);
 
-  // Compositor-threaded WAAPI FLIP animation on Cleanup Priority Queue rank changes
+  // Scroll-safe compositor WAAPI FLIP animation on Cleanup Priority Queue rank changes
   const orderedItemKeys = useMemo(
     () => (activeTab === 'queue' ? displayedItems.map((item) => item.id) : []),
     [activeTab, displayedItems]
@@ -384,6 +414,11 @@ function OpsAnalyticsInner({
     [onCleanupAction, onReviewCleanupItem, onReviewIncident]
   );
 
+  const handleFilterChange = useCallback((next: QueueFilter) => {
+    setFilter(next);
+    setShowAllItems(false);
+  }, []);
+
   const isQueueSimulated = useMemo(
     () =>
       data.connection !== 'live_hardware' ||
@@ -391,7 +426,7 @@ function OpsAnalyticsInner({
     [data.connection, sortedCleanupQueue]
   );
 
-  // Guard CSV generation strictly behind Tab 2 (`activeTab === 'history'`) — zero 10Hz waste on Tab 1!
+  // Guard CSV generation strictly behind Tab 2 (`activeTab === 'history'`)
   const exportDateStamp = formatLocalDateStamp();
   const csvFilename =
     csvMode === 'events'
@@ -462,33 +497,19 @@ function OpsAnalyticsInner({
     URL.revokeObjectURL(url);
   }, [csvContent, csvFilename]);
 
-  // Top-level SegmentedControl options (short labels so 3rd tab NEVER clips at 1024px `lg`)
+  // Top-level SegmentedControl options (quiet monochrome count; short labels never clip at lg)
   const tabOptions = useMemo<ReadonlyArray<SegmentedOption<OpsTab>>>(
     () => [
       {
         value: 'queue',
         label: t('清理表', 'Order'),
         title: t('全楼统一清理顺序表', 'Unified Building Cleanup Order'),
-        badge: (
-          <span
-            className={[
-              'inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-full px-1 font-mono text-[10px] font-semibold',
-              counts.highRisk > 0 || counts.active > 0
-                ? 'text-white'
-                : 'text-[var(--text-secondary)]',
-            ].join(' ')}
-            style={{
-              backgroundColor:
-                counts.highRisk > 0
-                  ? 'var(--sem-danger-solid)'
-                  : counts.active > 0
-                    ? 'var(--sem-warn-solid)'
-                    : 'var(--surface-sunken)',
-            }}
-          >
-            {counts.active}
-          </span>
-        ),
+        badge:
+          counts.active > 0 ? (
+            <span className="num-mono text-[10.5px] font-medium text-[var(--text-muted)]">
+              {counts.active}
+            </span>
+          ) : undefined,
       },
       {
         value: 'history',
@@ -501,13 +522,50 @@ function OpsAnalyticsInner({
         title: t('评分公式与实机遥测', 'Hazard Formula & Live Runtime'),
       },
     ],
-    [t, counts.highRisk, counts.active]
+    [t, counts.active]
+  );
+
+  // Sliding filter pills inside Tab 1 (no provenance badge crammed into row)
+  const filterOptions = useMemo<ReadonlyArray<SegmentedOption<QueueFilter>>>(
+    () => [
+      {
+        value: 'all',
+        label: t('全部', 'All'),
+        badge: (
+          <span className="num-mono text-[10px] text-[var(--text-muted)]">{counts.all}</span>
+        ),
+      },
+      {
+        value: 'flammable',
+        label: t('易燃', 'Flam'),
+        title: t('仅看 0 易燃物', 'Filter 0 Flammable items'),
+        badge: (
+          <span className="num-mono text-[10px] text-[var(--text-muted)]">{counts.flammable}</span>
+        ),
+      },
+      {
+        value: 'needs_human',
+        label: t('需人看', 'Human'),
+        title: t('仅看认不出 / 需人工复核项', 'Filter Unknown / Needs Human items'),
+        badge: (
+          <span className="num-mono text-[10px] text-[var(--text-muted)]">
+            {counts.needsHuman}
+          </span>
+        ),
+      },
+      {
+        value: 'active',
+        label: t('待清', 'Active'),
+        title: t('仅看未清理项', 'Filter uncleaned active items'),
+      },
+    ],
+    [t, counts.all, counts.flammable, counts.needsHuman]
   );
 
   const csvModeOptions = useMemo<ReadonlyArray<SegmentedOption<CsvMode>>>(
     () => [
-      { value: 'events', label: t('变化日志', 'Changes') },
-      { value: 'spots', label: t('点位调度', 'Schedule') },
+      { value: 'events', label: t('日志', 'Log') },
+      { value: 'spots', label: t('排程', 'Plan') },
     ],
     [t]
   );
@@ -531,12 +589,14 @@ function OpsAnalyticsInner({
 
   const nextSpotId = data.next_spot_id;
   const soundAlertActive = Boolean(data.sound_alert_active);
+  const patrolRound = data.patrol_round ?? 1;
   const hostPlatform = formatHostPlatform(data.gimbal.host_platform, locale);
   const recognitionText = localizeMatchMethod(matchMethodRaw, locale);
 
-  // Live Detector & Gimbal telemetry for Tab 3 Matrix
+  // Live Detector & Gimbal telemetry for Tab 3 Editorial Spec Ledger
   const detector = data.detector;
   const detectorModelName = fileBasename(detector?.model_path) || 'best.pt';
+  const detectorModelIsAscii = isAsciiPrintable(detectorModelName);
   const detectorImgsz = detector?.imgsz ?? 416;
   const detectorFallbackText = localizeFallbackReason(detector?.fallback_reason, locale);
   const isRealDetector =
@@ -545,12 +605,15 @@ function OpsAnalyticsInner({
     Array.isArray(data.gimbal.detected_ids) && data.gimbal.detected_ids.length > 0
       ? data.gimbal.detected_ids.join(' / ')
       : t('未检出', 'None');
+  const detectedServoIdsIsAscii = isAsciiPrintable(detectedServoIds);
+  const rawGimbalPort = (data.gimbal.port ?? '').trim();
   const gimbalPortLabel =
-    (data.gimbal.port ?? '').trim().toLowerCase() === 'sim-bus'
+    rawGimbalPort.toLowerCase() === 'sim-bus'
       ? t('仿真总线', 'Sim Bus')
-      : data.gimbal.port || t('未连接串口', 'No port');
+      : rawGimbalPort || t('未连接串口', 'No port');
+  const gimbalPortIsAscii = isAsciiPrintable(gimbalPortLabel);
 
-  // Interactive §5.3 Formula Bench calculations (13.0% occupancy)
+  // Interactive Formula Bench (13.0% occupancy, 10 : 5 : 1 ratio)
   const demoRoundNum = Number(demoRound);
   const demoLocCoeff = demoSpot === 'exit' ? 3.0 : 1.0;
   const demoRoundCoeff = computeRoundCoeff(demoRoundNum);
@@ -558,71 +621,73 @@ function OpsAnalyticsInner({
   const demoUnknownScore = computeHazardScore('unknown', 13.0, demoLocCoeff, demoRoundNum);
   const demoChairScore = computeHazardScore('non_flammable', 13.0, demoLocCoeff, demoRoundNum);
   const demoBoxChime = shouldTriggerSoundAlert(demoRoundNum, demoBoxScore, false);
+  const demoMaxScore = Math.max(demoBoxScore, 0.01);
 
   const effectiveEmptyState = resolveEffectiveEmptyState(data);
   const csvRowCount = csvMode === 'events' ? sortedCleanupQueue.length : data.presets.length;
 
+  const tabGlideClass =
+    tabSlideDir === 'right'
+      ? 'tab-slide-right'
+      : tabSlideDir === 'left'
+        ? 'tab-slide-left'
+        : '';
+
   return (
     <section
-      className="glass-panel flex min-h-[380px] flex-col overflow-hidden rounded-[var(--radius-lg)] lg:sticky lg:top-[60px] lg:h-[calc(100dvh-76px)] lg:max-h-[820px]"
+      ref={glassSheen.ref}
+      onPointerMove={glassSheen.onPointerMove}
+      onPointerLeave={glassSheen.onPointerLeave}
+      className="glass-panel liquid-glass-interactive squircle-panel flex min-h-[380px] flex-col overflow-hidden lg:sticky lg:top-[60px] lg:h-[calc(100dvh-76px)] lg:max-h-[820px]"
       aria-label={t(
         '全楼统一清理顺序表与评分中心',
         'Unified Building Cleanup Queue and Scoring Console'
       )}
     >
-      {/* Header & Spring-Sliding Segmented Tabs */}
-      <div className="shrink-0 border-b border-[var(--border-subtle)] px-3.5 pt-3 pb-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="truncate text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-              {t('全楼统一清理顺序表', 'Unified Cleanup Order')}
-            </h2>
-            <p className="truncate text-[11px] text-[var(--text-secondary)]">
-              {t(
-                '火灾隐患分排序、反复堆放与实机遥测',
-                'Hazard ranking, repeat-dumping & live telemetry'
-              )}
-            </p>
-          </div>
+      {/* Compact Single-Row Header (h-11) + Optical Segmented Tabs */}
+      <div className="shrink-0">
+        <div className="flex h-11 items-center justify-between gap-2 px-4">
+          <h2 className="truncate text-[14px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+            {t('全楼统一清理顺序表', 'Cleanup Order')}
+          </h2>
 
           {soundAlertActive ? (
             <span
-              className="animate-sentinel-chime inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold"
-              style={{
-                backgroundColor: 'var(--sem-danger-tint)',
-                color: 'var(--sem-danger-text)',
-                borderColor: 'var(--sem-danger-border)',
-              }}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] font-semibold"
+              style={{ color: 'var(--sem-danger-text)' }}
+              role="status"
             >
-              <Volume2 className="h-3 w-3 shrink-0" strokeWidth={2.2} />
-              <span>{t('响铃提醒', 'Alert Chime')}</span>
+              <span className="relative flex h-2 w-2">
+                <span
+                  className="animate-sentinel-beacon absolute inline-flex h-full w-full rounded-full"
+                  style={{ backgroundColor: 'var(--sem-danger-solid)' }}
+                />
+                <span
+                  className="relative inline-flex h-2 w-2 rounded-full"
+                  style={{ backgroundColor: 'var(--sem-danger-solid)' }}
+                />
+              </span>
+              <span>{t('响铃提醒', 'Chime')}</span>
             </span>
           ) : nextSpotId ? (
             <button
               type="button"
               onClick={() => void onGotoSpot(nextSpotId)}
-              className="motion-press inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)]"
-              style={{
-                backgroundColor: 'var(--sem-brand-tint)',
-                color: 'var(--sem-brand-text)',
-                borderColor: 'var(--sem-brand-border)',
-              }}
-              title={t(
-                `点击跳转至下一站点位 ${nextSpotId}`,
-                `Jump to next scheduled spot ${nextSpotId}`
-              )}
+              className="apple-press inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
+              title={t(`下一站点位 ${nextSpotId}`, `Next scheduled spot ${nextSpotId}`)}
             >
-              <Navigation className="h-3 w-3 shrink-0" strokeWidth={2.2} />
-              <span>{t(`下一站：${nextSpotId}`, `Next: ${nextSpotId}`)}</span>
+              <span className={isAsciiPrintable(nextSpotId) ? 'num-mono' : 'font-sans'}>
+                → {nextSpotId}
+              </span>
             </button>
           ) : null}
         </div>
 
-        <div className="mt-2.5">
+        <div className="px-3.5 pb-2.5">
           <SegmentedControl<OpsTab>
             value={activeTab}
             options={tabOptions}
-            onChange={setActiveTab}
+            onChange={handleTabChange}
             ariaLabel={t('运维面板视图切换', 'Operations console views')}
             size="sm"
             role="tablist"
@@ -631,275 +696,191 @@ function OpsAnalyticsInner({
         </div>
       </div>
 
-      {/* Scrollable Panel Body */}
-      <div className="apple-scroll-clean flex-1 overflow-y-auto px-3.5 py-3">
+      {/* Scrollable De-Boxed Interior */}
+      <div className="apple-scroll-clean flex-1 overflow-y-auto">
         {/* ======================== TAB 1: UNIFIED CLEANUP PRIORITY TABLE ======================== */}
         {activeTab === 'queue' && (
-          <div className="animate-sentinel-fade-up flex flex-col gap-2.5">
-            {/* Top KPI Micro-Strip */}
-            <div className="grid grid-cols-3 gap-2">
-              <div
-                className="rounded-[var(--radius-md)] border px-2.5 py-2"
-                style={{
-                  backgroundColor:
-                    counts.highRisk > 0 ? 'var(--sem-danger-tint)' : 'var(--surface-card)',
-                  borderColor:
-                    counts.highRisk > 0 ? 'var(--sem-danger-border)' : 'var(--border-subtle)',
-                  boxShadow: 'var(--elev-1)',
-                }}
-              >
-                <div className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
-                  <Flame
-                    className="h-3 w-3 shrink-0"
-                    style={{
-                      color: counts.highRisk > 0 ? 'var(--sem-danger-text)' : 'var(--text-muted)',
-                    }}
-                    strokeWidth={2.2}
-                  />
-                  <span className="truncate">{t('高危 / 阻塞', 'High / Block')}</span>
+          <div key="queue" className={['flex flex-col', tabGlideClass].filter(Boolean).join(' ')}>
+            {/* Full-Bleed Editorial Hairline Metric Band (0 shadows, 0 pastel boxes) */}
+            <div className="grid grid-cols-3 divide-x divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+              <div className="px-3.5 py-2.5">
+                <div className="type-micro truncate text-[var(--text-muted)]">
+                  {t('高危 / 阻塞', 'High / Block')}
                 </div>
-                <div className="mt-0.5 flex items-baseline justify-between gap-1">
-                  <span
-                    className="telemetry-num text-[19px] font-semibold tracking-[-0.03em]"
-                    style={{
-                      color:
-                        counts.highRisk > 0 ? 'var(--sem-danger-text)' : 'var(--text-primary)',
-                    }}
-                  >
-                    {counts.highRisk}
-                  </span>
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    {t('优先', 'urgent')}
+                <div className="mt-1 flex items-baseline">
+                  <AnimatedNumber
+                    value={counts.highRisk}
+                    format={formatInt}
+                    className={[
+                      'num-display text-[24px] font-bold leading-none tracking-[-0.03em]',
+                      counts.highRisk > 0
+                        ? 'text-[var(--sem-danger-text)]'
+                        : 'text-[var(--text-muted)]',
+                    ].join(' ')}
+                  />
+                  <span className="ml-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                    {t('项', 'urgent')}
                   </span>
                 </div>
               </div>
 
-              <div
-                className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-2"
-                style={{ boxShadow: 'var(--elev-1)' }}
-              >
-                <div className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
-                  <Inbox
-                    className="h-3 w-3 shrink-0"
-                    style={{ color: 'var(--sem-warn-text)' }}
-                    strokeWidth={2.1}
-                  />
-                  <span className="truncate">{t('待清理', 'Active')}</span>
+              <div className="px-3.5 py-2.5">
+                <div className="type-micro truncate text-[var(--text-muted)]">
+                  {t('待清理', 'Active')}
                 </div>
-                <div className="mt-0.5 flex items-baseline justify-between gap-1">
-                  <span
-                    className="telemetry-num text-[19px] font-semibold tracking-[-0.03em]"
-                    style={{
-                      color: counts.active > 0 ? 'var(--sem-warn-text)' : 'var(--sem-clear-text)',
-                    }}
-                  >
-                    {counts.active}
-                  </span>
-                  <span className="text-[11px] text-[var(--text-muted)]">
+                <div className="mt-1 flex items-baseline">
+                  <AnimatedNumber
+                    value={counts.active}
+                    format={formatInt}
+                    className={[
+                      'num-display text-[24px] font-bold leading-none tracking-[-0.03em]',
+                      counts.active > 0
+                        ? 'text-[var(--text-primary)]'
+                        : 'text-[var(--text-muted)]',
+                    ].join(' ')}
+                  />
+                  <span className="ml-1.5 text-[11px] font-medium text-[var(--text-muted)]">
                     {t('项', 'items')}
                   </span>
                 </div>
               </div>
 
-              <div
-                className="rounded-[var(--radius-md)] border px-2.5 py-2"
-                style={{
-                  backgroundColor:
-                    counts.repeatSpots > 0 ? 'var(--sem-warn-tint)' : 'var(--surface-card)',
-                  borderColor:
-                    counts.repeatSpots > 0 ? 'var(--sem-warn-border)' : 'var(--border-subtle)',
-                  boxShadow: 'var(--elev-1)',
-                }}
-              >
-                <div className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
-                  <Repeat
-                    className="h-3 w-3 shrink-0"
-                    style={{
-                      color: counts.repeatSpots > 0 ? 'var(--sem-warn-text)' : 'var(--text-muted)',
-                    }}
-                    strokeWidth={2.1}
-                  />
-                  <span className="truncate">{t('反复堆放', 'Repeat')}</span>
+              <div className="px-3.5 py-2.5">
+                <div className="type-micro truncate text-[var(--text-muted)]">
+                  {t('反复堆放', 'Repeat')}
                 </div>
-                <div className="mt-0.5 flex items-baseline justify-between gap-1">
-                  <span
-                    className="telemetry-num text-[19px] font-semibold tracking-[-0.03em]"
-                    style={{
-                      color:
-                        counts.repeatSpots > 0 ? 'var(--sem-warn-text)' : 'var(--text-primary)',
-                    }}
-                  >
-                    {counts.repeatSpots}
-                  </span>
-                  <span className="text-[11px] text-[var(--text-muted)]">
+                <div className="mt-1 flex items-baseline">
+                  <AnimatedNumber
+                    value={counts.repeatSpots}
+                    format={formatInt}
+                    className={[
+                      'num-display text-[24px] font-bold leading-none tracking-[-0.03em]',
+                      counts.repeatSpots > 0
+                        ? 'text-[var(--sem-warn-text)]'
+                        : 'text-[var(--text-muted)]',
+                    ].join(' ')}
+                  />
+                  <span className="ml-1.5 text-[11px] font-medium text-[var(--text-muted)]">
                     {t('点位', 'spots')}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Filter Pills + Single Queue-Level Simulation Provenance Pill */}
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <div
-                className="flex flex-wrap items-center gap-1"
-                role="group"
-                aria-label={t('筛选清理项', 'Filter cleanup items')}
-              >
-                {(
-                  [
-                    { id: 'all', label: t('全部', 'All'), count: counts.all },
-                    { id: 'flammable', label: t('0 易燃物', '0 Flammable'), count: counts.flammable },
-                    { id: 'needs_human', label: t('需人看', 'Needs Human'), count: counts.needsHuman },
-                    { id: 'active', label: t('待清理', 'Active'), count: counts.active },
-                  ] as const
-                ).map((item) => {
-                  const active = filter === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setFilter(item.id);
-                        setShowAllItems(false);
-                      }}
-                      className="motion-press inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-1 text-[11px] font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)]"
-                      style={
-                        active
-                          ? {
-                              backgroundColor: 'var(--text-primary)',
-                              color: 'var(--surface-card)',
-                              borderColor: 'transparent',
-                            }
-                          : {
-                              backgroundColor: 'var(--surface-control)',
-                              color: 'var(--text-secondary)',
-                              borderColor: 'transparent',
-                            }
-                      }
-                    >
-                      <span>{item.label}</span>
-                      <span className="font-mono text-[10px] opacity-80">{item.count}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {isQueueSimulated ? (
-                <span
-                  className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-medium"
-                  style={{
-                    backgroundColor: 'var(--sem-review-tint)',
-                    color: 'var(--sem-review-text)',
-                    borderColor: 'var(--sem-review-border)',
-                  }}
-                  title={t(
-                    '流程集成仿真数据，不代表真实模型检测准确率',
-                    'Pipeline integration simulation — not real YOLO model accuracy'
-                  )}
-                >
-                  {t('集成仿真（非准确率）', 'Integration Sim')}
-                </span>
-              ) : (
-                <span className="hidden shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] sm:inline-flex">
-                  <SlidersHorizontal className="h-3 w-3" />
-                  <span>{t('按隐患分降序', 'By score')}</span>
-                </span>
-              )}
+            {/* Sliding Filter Strip */}
+            <div className="border-b border-[var(--border-subtle)] px-3.5 py-2">
+              <SegmentedControl<QueueFilter>
+                value={filter}
+                options={filterOptions}
+                onChange={handleFilterChange}
+                ariaLabel={t('筛选清理项', 'Filter cleanup items')}
+                size="sm"
+                fullWidth
+              />
             </div>
 
-            {/* Ranked FLIP Cleanup Queue OR Accurate State-Aware Empty State */}
+            {/* Flush Editorial Hairline Cleanup Queue + Scroll-Safe FLIP */}
             {visibleItems.length === 0 ? (
-              <QueueEmptyState
-                hasAnyItems={sortedCleanupQueue.length > 0}
-                filter={filter}
-                totalCount={counts.all}
-                v3State={effectiveEmptyState}
-                qualityReason={data.quality?.reason}
-                onResetFilter={() => setFilter('all')}
-              />
+              <div className="px-4 py-6">
+                <QueueEmptyState
+                  hasAnyItems={sortedCleanupQueue.length > 0}
+                  filter={filter}
+                  totalCount={counts.all}
+                  v3State={effectiveEmptyState}
+                  qualityReason={data.quality?.reason}
+                  onResetFilter={() => handleFilterChange('all')}
+                />
+              </div>
             ) : (
-              <div ref={listRef} className="flex flex-col gap-2">
-                {displayedItems.map((item) => (
-                  <CleanupItemCard
+              <div ref={listRef} className="divide-y divide-[var(--border-subtle)]">
+                {displayedItems.map((item, idx) => (
+                  <div
                     key={item.id}
-                    item={item}
-                    displayRank={globalRankById.get(item.id) ?? item.rank ?? 1}
-                    isActiveSpot={item.spot_id === data.active_spot_id}
-                    onCleanupAction={handleCleanupItemAction}
-                    onGotoSpot={onGotoSpot}
-                  />
+                    className={staggerDone ? undefined : 'stagger-enter'}
+                    style={
+                      staggerDone
+                        ? undefined
+                        : ({ '--stagger-i': Math.min(idx, 5) } as CSSProperties)
+                    }
+                  >
+                    <CleanupItemCard
+                      item={item}
+                      displayRank={globalRankById.get(item.id) ?? item.rank ?? 1}
+                      isActiveSpot={item.spot_id === data.active_spot_id}
+                      onCleanupAction={handleCleanupItemAction}
+                      onGotoSpot={onGotoSpot}
+                    />
+                  </div>
                 ))}
 
                 {visibleItems.length > INITIAL_VISIBLE_LIMIT && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllItems((prev) => !prev)}
-                    className="motion-press mt-0.5 inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                  >
-                    {showAllItems ? (
-                      <>
-                        <ChevronUp className="h-3.5 w-3.5" strokeWidth={2} />
-                        <span>
-                          {t(
-                            `收起至前 ${INITIAL_VISIBLE_LIMIT} 条`,
-                            `Show top ${INITIAL_VISIBLE_LIMIT}`
-                          )}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <ChevronDown className="h-3.5 w-3.5" strokeWidth={2} />
-                        <span>
-                          {t(
-                            `展开更多（还有 ${hiddenCount} 条）`,
-                            `Show more (${hiddenCount} more)`
-                          )}
-                        </span>
-                      </>
-                    )}
-                  </button>
+                  <div className="px-3.5 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllItems((prev) => !prev)}
+                      className="apple-press squircle-control inline-flex w-full cursor-pointer items-center justify-center gap-1.5 border border-[var(--border-subtle)] bg-transparent px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
+                    >
+                      {showAllItems ? (
+                        <>
+                          <ChevronUp className="h-3.5 w-3.5" strokeWidth={2} />
+                          <span>
+                            {t('收起至前 ', 'Show top ')}
+                            <span className="num-mono">{INITIAL_VISIBLE_LIMIT}</span>
+                            {t(' 条', '')}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown className="h-3.5 w-3.5" strokeWidth={2} />
+                          <span>
+                            {t('展开更多（还有 ', 'Show more (')}
+                            <span className="num-mono">{hiddenCount}</span>
+                            {t(' 条）', ' more)')}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 )}
               </div>
             )}
           </div>
         )}
 
-        {/* ======================== TAB 2: REPEAT HISTORY & LOCALIZED CSV ======================== */}
+        {/* ======================== TAB 2: REPEAT HISTORY & SLIM 4-COL CSV ======================== */}
         {activeTab === 'history' && (
-          <div className="animate-sentinel-fade-up flex flex-col gap-3">
+          <div
+            key="history"
+            className={['flex flex-col px-3.5 py-3', tabGlideClass].filter(Boolean).join(' ')}
+          >
             <WeeklyHotspotChart
               hotspots={data.weekly_hotspots}
               presets={data.presets}
               patrolSchedule={data.patrol_schedule}
               nextSpotId={data.next_spot_id}
               repeatThreshold={data.repeat_threshold ?? 2}
-              patrolRound={data.patrol_round ?? 1}
+              patrolRound={patrolRound}
               activeSpotId={data.active_spot_id}
               connection={data.connection}
               onSelectSpot={onGotoSpot}
             />
 
-            {/* §5.7 State-Change-Only CSV Preview (Localized Table) + Canonical UTF-8 Export */}
-            <div
-              className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3"
-              style={{ boxShadow: 'var(--elev-1)' }}
-            >
+            {/* Editorial Hairline State-Change CSV Section */}
+            <div className="mt-4 border-t border-[var(--border-subtle)] pt-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--surface-control)] text-[var(--text-primary)]">
-                    <FileSpreadsheet className="h-3.5 w-3.5" strokeWidth={2} />
+                <div className="min-w-0">
+                  <div className="type-micro text-[var(--text-muted)]">
+                    {t('状态变化日志', 'STATE-CHANGE LOG')}
                   </div>
-                  <div className="min-w-0">
-                    <h4 className="truncate text-[12.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-                      {t('状态变化日志导出', 'State-Change CSV Export')}
-                    </h4>
-                    <p
-                      className="truncate font-mono text-[10.5px] text-[var(--text-muted)]"
-                      title={csvFilename}
-                    >
-                      {csvFilename} · {t(`共 ${csvRowCount} 行`, `${csvRowCount} rows`)}
-                    </p>
-                  </div>
+                  <p
+                    className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]"
+                    title={csvFilename}
+                  >
+                    <span className="num-mono">{csvFilename}</span>
+                    <span className="mx-1 text-[var(--text-dim)]">·</span>
+                    <span className="num-mono">{csvRowCount}</span>
+                    {t(' 行', ' rows')}
+                  </p>
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -914,7 +895,7 @@ function OpsAnalyticsInner({
                   <button
                     type="button"
                     onClick={() => void handleCopyCsv()}
-                    className="motion-press inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)]"
+                    className="apple-press squircle-control inline-flex h-7 w-7 cursor-pointer items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-control)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
                     title={t('复制标准 CSV 到剪贴板', 'Copy canonical CSV to clipboard')}
                     aria-label={t('复制 CSV', 'Copy CSV')}
                   >
@@ -932,8 +913,11 @@ function OpsAnalyticsInner({
                   <button
                     type="button"
                     onClick={handleDownloadCsv}
-                    className="motion-press inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)]"
-                    style={{ backgroundColor: 'var(--sem-brand-solid)' }}
+                    className="apple-press squircle-control inline-flex h-7 cursor-pointer items-center gap-1 px-2.5 text-[11px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
+                    style={{
+                      backgroundColor: 'var(--action-primary-bg)',
+                      color: 'var(--action-primary-fg)',
+                    }}
                     title={t('导出标准 UTF-8 CSV 文件', 'Download canonical UTF-8 CSV file')}
                   >
                     <Download className="h-3 w-3" strokeWidth={2.2} />
@@ -944,11 +928,10 @@ function OpsAnalyticsInner({
 
               {copyState === 'error' && (
                 <p
-                  className="mt-2 rounded-[var(--radius-sm)] border px-2.5 py-1 text-[11px]"
+                  className="mt-2 border-l-2 py-0.5 pl-2.5 text-[11px]"
                   style={{
-                    backgroundColor: 'var(--sem-warn-tint)',
+                    borderColor: 'var(--sem-warn-solid)',
                     color: 'var(--sem-warn-text)',
-                    borderColor: 'var(--sem-warn-border)',
                   }}
                 >
                   {t(
@@ -958,56 +941,72 @@ function OpsAnalyticsInner({
                 </p>
               )}
 
-              {/* Zero-Mixing Localized Table Preview (canonical §5.7 UTF-8 used on Copy/Export) */}
-              <div className="apple-scroll-clean mt-2.5 overflow-x-auto rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)]">
+              {/* Slim 4-Column Borderless Preview Table (0px horizontal overflow at 370px) */}
+              <div className="mt-2.5 border-y border-[var(--border-subtle)]">
                 {csvMode === 'events' ? (
                   sortedCleanupQueue.length === 0 ? (
-                    <div className="px-3 py-4 text-center text-[11px] text-[var(--text-muted)]">
+                    <div className="py-4 text-center text-[11px] text-[var(--text-muted)]">
                       {t('暂无状态变化记录（仅在发现或变更时写入）', 'No state-change rows logged yet')}
                     </div>
                   ) : (
-                    <table className="w-full border-collapse text-left text-[11px]">
+                    <table className="w-full table-fixed border-collapse text-left text-[11px]">
                       <thead>
                         <tr className="border-b border-[var(--border-subtle)] text-[var(--text-muted)]">
-                          <th className="px-2 py-1.5 font-medium">{t('时间', 'Time')}</th>
-                          <th className="px-2 py-1.5 font-medium">{t('点位', 'Spot')}</th>
-                          <th className="px-2 py-1.5 font-medium">{t('类别', 'Class')}</th>
-                          <th className="px-2 py-1.5 text-right font-medium">{t('占画面', 'Occ')}</th>
-                          <th className="px-2 py-1.5 text-right font-medium">{t('轮数', 'Rd')}</th>
-                          <th className="px-2 py-1.5 text-right font-medium">{t('隐患分', 'Score')}</th>
+                          <th className="w-[34%] py-1.5 pr-2 font-medium">{t('点位', 'Spot')}</th>
+                          <th className="w-[24%] py-1.5 pr-2 font-medium">{t('类别', 'Class')}</th>
+                          <th className="w-[24%] py-1.5 pr-2 text-right font-medium">
+                            {t('占比·轮', 'Occ·Rd')}
+                          </th>
+                          <th className="w-[18%] py-1.5 text-right font-medium">
+                            {t('隐患分', 'Score')}
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-subtle)]">
                         {sortedCleanupQueue.slice(0, CSV_PREVIEW_LIMIT).map((item) => (
                           <tr key={item.id} className="text-[var(--text-secondary)]">
-                            <td className="px-2 py-1.5 font-mono whitespace-nowrap">
-                              {formatClock(item.first_seen)}
+                            <td className="truncate py-1.5 pr-2 font-medium text-[var(--text-primary)]">
+                              <span
+                                className={
+                                  isAsciiPrintable(item.spot_id) ? 'num-mono mr-1' : 'mr-1 font-sans'
+                                }
+                              >
+                                {item.spot_id}
+                              </span>
+                              <span>{spotLabel(item.spot_name)}</span>
                             </td>
-                            <td className="px-2 py-1.5 whitespace-nowrap font-medium text-[var(--text-primary)]">
-                              {item.spot_id} {spotLabel(item.spot_name)}
-                            </td>
-                            <td className="px-2 py-1.5 whitespace-nowrap">
+                            <td className="truncate py-1.5 pr-2">
                               {item.category === 'flammable'
-                                ? t('0 易燃物', '0 Flammable')
+                                ? t('易燃物', 'Flammable')
                                 : item.category === 'non_flammable'
-                                  ? t('1 不易燃物', '1 Non-Flammable')
+                                  ? t('不易燃', 'Non-Flam')
                                   : t('认不出', 'Unknown')}
                             </td>
-                            <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
-                              {formatOccupancyPct(item.occupancy_pct)}
-                            </td>
-                            <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
-                              {t(`第 ${item.rounds_present} 轮`, `R${item.rounds_present}`)}
+                            <td className="py-1.5 pr-2 text-right whitespace-nowrap">
+                              <span className="num-mono">
+                                {formatOccupancyPct(item.occupancy_pct)}
+                              </span>
+                              <span className="mx-1 text-[var(--text-dim)]">·</span>
+                              {locale === 'zh' ? (
+                                <>
+                                  <span className="num-mono">{item.rounds_present}</span>
+                                  <span>轮</span>
+                                </>
+                              ) : (
+                                <span className="num-mono">R{item.rounds_present}</span>
+                              )}
                             </td>
                             <td
-                              className="px-2 py-1.5 text-right font-mono font-semibold whitespace-nowrap"
+                              className="py-1.5 text-right font-semibold whitespace-nowrap"
                               style={{
                                 color: isUrgentItem(item)
                                   ? 'var(--sem-danger-text)'
                                   : 'var(--text-primary)',
                               }}
                             >
-                              {formatHazardScore(item.hazard_score)}
+                              <span className="num-mono">
+                                {formatHazardScore(item.hazard_score)}
+                              </span>
                             </td>
                           </tr>
                         ))}
@@ -1015,14 +1014,19 @@ function OpsAnalyticsInner({
                     </table>
                   )
                 ) : (
-                  <table className="w-full border-collapse text-left text-[11px]">
+                  <table className="w-full table-fixed border-collapse text-left text-[11px]">
                     <thead>
                       <tr className="border-b border-[var(--border-subtle)] text-[var(--text-muted)]">
-                        <th className="px-2 py-1.5 font-medium">{t('点位', 'Spot')}</th>
-                        <th className="px-2 py-1.5 text-right font-medium">{t('位置系数', 'Loc')}</th>
-                        <th className="px-2 py-1.5 text-right font-medium">{t('清了又堆', 'Redumps')}</th>
-                        <th className="px-2 py-1.5 text-center font-medium">{t('反复堆放', 'Repeat')}</th>
-                        <th className="px-2 py-1.5 text-right font-medium">{t('下轮频次', 'Visits')}</th>
+                        <th className="w-[42%] py-1.5 pr-2 font-medium">{t('点位', 'Spot')}</th>
+                        <th className="w-[18%] py-1.5 pr-2 text-right font-medium">
+                          {t('系数', 'Loc')}
+                        </th>
+                        <th className="w-[20%] py-1.5 pr-2 text-right font-medium">
+                          {t('复堆', 'Redump')}
+                        </th>
+                        <th className="w-[20%] py-1.5 text-right font-medium">
+                          {t('下轮', 'Next')}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -1033,34 +1037,29 @@ function OpsAnalyticsInner({
                         const locCoeff = spot.location_coeff ?? (spot.id === 'C' ? 1 : 3);
                         return (
                           <tr key={spot.id} className="text-[var(--text-secondary)]">
-                            <td className="px-2 py-1.5 whitespace-nowrap font-medium text-[var(--text-primary)]">
-                              {spot.id} {spotLabel(spot.name)}
-                            </td>
-                            <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
-                              ×{locCoeff}
-                            </td>
-                            <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
-                              {redumps}
-                            </td>
-                            <td className="px-2 py-1.5 text-center whitespace-nowrap">
+                            <td className="truncate py-1.5 pr-2 font-medium text-[var(--text-primary)]">
                               <span
-                                className="inline-flex rounded-full px-1.5 py-[1px] text-[10.5px] font-semibold"
-                                style={
-                                  isRepeat
-                                    ? {
-                                        backgroundColor: 'var(--sem-warn-tint)',
-                                        color: 'var(--sem-warn-text)',
-                                      }
-                                    : {
-                                        color: 'var(--text-muted)',
-                                      }
+                                className={
+                                  isAsciiPrintable(spot.id) ? 'num-mono mr-1' : 'mr-1 font-sans'
                                 }
                               >
-                                {isRepeat ? t('是', 'Yes') : t('否', 'No')}
+                                {spot.id}
                               </span>
+                              <span>{spotLabel(spot.name)}</span>
                             </td>
-                            <td className="px-2 py-1.5 text-right font-mono font-semibold whitespace-nowrap text-[var(--text-primary)]">
-                              {visits}×
+                            <td className="py-1.5 pr-2 text-right whitespace-nowrap">
+                              <span className="num-mono">×{locCoeff}</span>
+                            </td>
+                            <td
+                              className="py-1.5 pr-2 text-right whitespace-nowrap"
+                              style={{
+                                color: isRepeat ? 'var(--sem-warn-text)' : 'var(--text-secondary)',
+                              }}
+                            >
+                              <span className="num-mono font-medium">{redumps}</span>
+                            </td>
+                            <td className="py-1.5 text-right font-semibold whitespace-nowrap text-[var(--text-primary)]">
+                              <span className="num-mono">{visits}×</span>
                             </td>
                           </tr>
                         );
@@ -1070,55 +1069,47 @@ function OpsAnalyticsInner({
                 )}
               </div>
 
-              {csvMode === 'events' && sortedCleanupQueue.length > CSV_PREVIEW_LIMIT && (
-                <p className="mt-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
-                  {t(
-                    `预览前 ${CSV_PREVIEW_LIMIT} 行，导出文件包含全部 ${sortedCleanupQueue.length} 行标准 §5.7 UTF-8 字段。`,
-                    `Previewing top ${CSV_PREVIEW_LIMIT} rows — export includes all ${sortedCleanupQueue.length} canonical §5.7 UTF-8 rows.`
-                  )}
-                </p>
-              )}
-
-              <p className="mt-1.5 text-[11px] leading-[1.45] text-[var(--text-muted)]">
-                {t(
-                  '仅记录状态变化与跨轮确认事件（不写冗余空场行）；导出 CSV 按标准 14 列字段输出，含数据来源标记。',
-                  'Logs strictly on state transitions and confirmed rounds (no CLEAR spam); exported CSV uses the canonical 14-column schema with provenance.'
-                )}
+              <p className="mt-2 text-[11px] leading-[1.48] text-[var(--text-muted)]">
+                {csvMode === 'events' && sortedCleanupQueue.length > CSV_PREVIEW_LIMIT
+                  ? t(
+                      `预览前 ${CSV_PREVIEW_LIMIT} 条，导出包含全部 ${sortedCleanupQueue.length} 条状态变化记录（含时间、匹配方式与来源标记）。`,
+                      `Showing top ${CSV_PREVIEW_LIMIT} of ${sortedCleanupQueue.length} state-change rows; CSV export includes full 14-column audit fields.`
+                    )
+                  : t(
+                      '仅在状态变化或跨轮确认时写入，避免冗余空场记录；导出 UTF-8 CSV 含完整 14 列审计字段。',
+                      'Writes strictly on state transitions and confirmed rounds (no CLEAR spam); exported UTF-8 CSV contains all 14 audit columns.'
+                    )}
               </p>
             </div>
           </div>
         )}
 
-        {/* ======================== TAB 3: FORMULA BENCH & LIVE RUNTIME MATRIX ======================== */}
+        {/* ======================== TAB 3: EDITORIAL SPEC SHEET (01..04) ======================== */}
         {activeTab === 'formula' && (
-          <div className="animate-sentinel-fade-up flex flex-col gap-3">
-            {/* Interactive §5.3 Formula Bench + Evacuation Obstruction Rule */}
-            <div
-              className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3.5"
-              style={{ boxShadow: 'var(--elev-1)' }}
-            >
+          <div
+            key="formula"
+            className={['flex flex-col px-4 py-3', tabGlideClass].filter(Boolean).join(' ')}
+          >
+            {/* 01 HAZARD SCORING — Monochrome Ledger + 10:5:1 Live Proportional Ratio Bars */}
+            <section className="pb-4">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
-                  <Calculator
-                    className="h-3.5 w-3.5 shrink-0"
-                    style={{ color: 'var(--sem-brand-text)' }}
-                    strokeWidth={2.1}
-                  />
-                  <span>{t('火灾隐患分交互算分器', 'Interactive Hazard Formula')}</span>
-                </span>
-                <span className="rounded-full bg-[var(--surface-sunken)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                <h3 className="type-micro text-[var(--text-muted)]">
+                  <span className="num-mono mr-1.5 text-[var(--text-dim)]">01</span>
+                  {t('算分器', 'HAZARD SCORING')}
+                </h3>
+                <span className="text-[11px] text-[var(--text-muted)]">
                   {t('两类 + 认不出', '2 Classes + Unknown')}
                 </span>
               </div>
 
-              <div className="mt-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-2.5 py-2 text-center font-mono text-[11px] font-semibold text-[var(--text-primary)]">
+              <div className="squircle-control mt-2 bg-[var(--surface-sunken)] px-3 py-2 text-center text-[11.5px] font-medium text-[var(--text-primary)]">
                 {t(
-                  '隐患分 = 易燃系数 × 占画面% × 位置系数 × 放置轮数系数 ÷ 10',
+                  '隐患分 = 易燃系数 × 占通道% × 位置系数 × 轮数系数 ÷ 10',
                   'Score = Flammable × Occ% × Location × Round ÷ 10'
                 )}
               </div>
 
-              {/* Dual Segmented Controls: Spot Multiplier + Round Multiplier */}
+              {/* Dual Optical Segmented Controls */}
               <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                 <SegmentedControl<FormulaDemoSpot>
                   value={demoSpot}
@@ -1136,155 +1127,146 @@ function OpsAnalyticsInner({
                 />
               </div>
 
-              <div className="mt-2.5 flex flex-col gap-1.5">
-                {/* 0 Flammable — --sem-danger-* */}
-                <div
-                  className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border px-2.5 py-2"
-                  style={{
-                    backgroundColor: 'var(--sem-danger-tint)',
-                    borderColor: 'var(--sem-danger-border)',
-                  }}
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: 'var(--sem-danger-solid)' }}
-                      />
-                      <span>{t('纸箱堆（0 易燃物 ×2.0）', 'Cardboard (0 Flammable ×2.0)')}</span>
-                      {demoBoxChime && (
+              {/* 3-Row Monochrome Ledger + Proportional Ratio Bars (10 : 5 : 1) */}
+              <div className="mt-2.5 divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                {[
+                  {
+                    key: 'flammable',
+                    dot: 'var(--sem-danger-solid)',
+                    scoreColor: 'var(--sem-danger-text)',
+                    label: t('纸箱堆 · 0 易燃物', 'Cardboard · 0 Flammable'),
+                    factor: '2.0',
+                    score: demoBoxScore,
+                    ratio: demoBoxScore / demoMaxScore,
+                    chime: demoBoxChime,
+                  },
+                  {
+                    key: 'unknown',
+                    dot: 'var(--sem-warn-solid)',
+                    scoreColor: 'var(--sem-warn-text)',
+                    label: t('未知物 · 认不出（需人看）', 'Unknown · Needs Human'),
+                    factor: '1.0',
+                    score: demoUnknownScore,
+                    ratio: demoUnknownScore / demoMaxScore,
+                    chime: false,
+                  },
+                  {
+                    key: 'non_flammable',
+                    dot: 'var(--sem-info-solid)',
+                    scoreColor: 'var(--sem-info-text)',
+                    label: t('同尺寸金属椅 · 1 不易燃物', 'Metal Chair · 1 Non-Flammable'),
+                    factor: '0.2',
+                    score: demoChairScore,
+                    ratio: demoChairScore / demoMaxScore,
+                    chime: false,
+                  },
+                ].map((row) => (
+                  <div key={row.key} className="py-2.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
                         <span
-                          className="rounded-full px-1.5 py-[1px] text-[10px] font-semibold text-white"
-                          style={{ backgroundColor: 'var(--sem-danger-solid)' }}
-                        >
-                          {t('触发响铃', 'Chime')}
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: row.dot }}
+                        />
+                        <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                          {row.label}
                         </span>
-                      )}
-                    </div>
-                    <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
-                      2.0 × 13.0% × {demoLocCoeff.toFixed(1)} × {demoRoundCoeff.toFixed(1)} ÷ 10
-                    </div>
-                  </div>
-                  <div
-                    className="shrink-0 font-mono text-[15px] font-bold whitespace-nowrap"
-                    style={{ color: 'var(--sem-danger-text)' }}
-                  >
-                    <AnimatedNumber value={demoBoxScore} format={formatHazardScore} />{' '}
-                    <span className="text-[11px] font-semibold">{t('分', 'pts')}</span>
-                  </div>
-                </div>
+                        {row.chime && (
+                          <span
+                            className="shrink-0 rounded-full px-1.5 py-[1px] text-[10px] font-semibold text-white"
+                            style={{ backgroundColor: 'var(--sem-danger-solid)' }}
+                          >
+                            {t('响铃', 'Chime')}
+                          </span>
+                        )}
+                      </div>
 
-                {/* Unknown — --sem-warn-* amber (strictly NOT indigo!) */}
-                <div
-                  className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border px-2.5 py-1.5"
-                  style={{
-                    backgroundColor: 'var(--sem-warn-tint)',
-                    borderColor: 'var(--sem-warn-border)',
-                  }}
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
-                      <Eye
-                        className="h-3 w-3 shrink-0"
-                        style={{ color: 'var(--sem-warn-text)' }}
-                      />
-                      <span>{t('未知物（认不出 ×1.0 · 需人看）', 'Unknown (×1.0 · Needs Human)')}</span>
+                      <div className="shrink-0 whitespace-nowrap" style={{ color: row.scoreColor }}>
+                        <AnimatedNumber
+                          value={row.score}
+                          format={formatHazardScore}
+                          className="num-display text-[17px] font-bold"
+                        />
+                        <span className="ml-1 text-[11px] font-medium text-[var(--text-muted)]">
+                          {t('分', 'pts')}
+                        </span>
+                      </div>
                     </div>
-                    <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
-                      1.0 × 13.0% × {demoLocCoeff.toFixed(1)} × {demoRoundCoeff.toFixed(1)} ÷ 10
-                    </div>
-                  </div>
-                  <div
-                    className="shrink-0 font-mono text-[14px] font-bold whitespace-nowrap"
-                    style={{ color: 'var(--sem-warn-text)' }}
-                  >
-                    <AnimatedNumber value={demoUnknownScore} format={formatHazardScore} />{' '}
-                    <span className="text-[11px] font-semibold">{t('分', 'pts')}</span>
-                  </div>
-                </div>
 
-                {/* 1 Non-Flammable — --sem-info-* cyan (strictly NEVER green!) */}
-                <div
-                  className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border px-2.5 py-1.5"
-                  style={{
-                    backgroundColor: 'var(--sem-info-tint)',
-                    borderColor: 'var(--sem-info-border)',
-                  }}
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: 'var(--sem-info-solid)' }}
-                      />
-                      <span>
-                        {t('同尺寸金属椅（1 不易燃物 ×0.2）', 'Metal Chair (1 Non-Flammable ×0.2)')}
+                    {/* Live Proportional Ratio Bar (GPU scaleX, 10 : 5 : 1 visual weight) */}
+                    <div className="mt-1.5 flex items-center gap-2.5">
+                      <div className="h-1 flex-1 overflow-hidden rounded-full bg-[var(--surface-sunken)]">
+                        <div
+                          className="h-full w-full origin-left rounded-full"
+                          style={{
+                            backgroundColor: row.dot,
+                            transform: `scaleX(${Math.max(0.04, Math.min(1, row.ratio))})`,
+                            transition: 'transform 320ms var(--spring-snappy)',
+                          }}
+                        />
+                      </div>
+                      <span className="num-mono shrink-0 text-[10.5px] text-[var(--text-muted)]">
+                        {row.factor} × 13.0% × {demoLocCoeff.toFixed(1)} ×{' '}
+                        {demoRoundCoeff.toFixed(1)} ÷ 10
                       </span>
                     </div>
-                    <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
-                      0.2 × 13.0% × {demoLocCoeff.toFixed(1)} × {demoRoundCoeff.toFixed(1)} ÷ 10
-                    </div>
                   </div>
-                  <div
-                    className="shrink-0 font-mono text-[14px] font-bold whitespace-nowrap"
-                    style={{ color: 'var(--sem-info-text)' }}
-                  >
-                    <AnimatedNumber value={demoChairScore} format={formatHazardScore} />{' '}
-                    <span className="text-[11px] font-semibold">{t('分', 'pts')}</span>
-                  </div>
-                </div>
+                ))}
               </div>
 
-              {/* Evacuation Obstruction Dual-Trigger Alert Rule (commit 28f6934) */}
+              {/* Crisp Left-Rule Dual Chime Callout (zero pastel box) */}
               <div
-                className="mt-2.5 flex items-start gap-2 rounded-[var(--radius-sm)] border px-2.5 py-2 text-[11px] leading-[1.48]"
-                style={{
-                  backgroundColor: 'var(--sem-danger-tint)',
-                  borderColor: 'var(--sem-danger-border)',
-                }}
+                className="mt-3 border-l-2 py-0.5 pl-3 text-[11px] leading-[1.52] text-[var(--text-secondary)]"
+                style={{ borderColor: 'var(--sem-danger-solid)' }}
               >
-                <AlertOctagon
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                  style={{ color: 'var(--sem-danger-text)' }}
-                  strokeWidth={2.1}
-                />
-                <div className="min-w-0 text-[var(--text-secondary)]">
-                  <strong className="font-semibold text-[var(--text-primary)]">
-                    {t('双轨响铃触发条件：', 'Dual Alert Chime Rule: ')}
-                  </strong>
-                  {t(
-                    `① 连续 ≥ ${SOUND_ALERT_MIN_ROUNDS} 轮且隐患分 > ${SOUND_ALERT_MIN_SCORE.toFixed(1)} 分；② 逃生阻塞：任意类别在楼梯口 / 出口占画面 ≥ ${EXIT_OBSTRUCTION_THRESHOLD_PCT}%（其余点位 ≥ ${OTHER_OBSTRUCTION_THRESHOLD_PCT}%）且连续 ≥ ${SOUND_ALERT_MIN_ROUNDS} 轮。`,
-                    `(1) ≥ ${SOUND_ALERT_MIN_ROUNDS} rounds & score > ${SOUND_ALERT_MIN_SCORE.toFixed(1)} pts; or (2) Exit Obstruction: any class occupying ≥ ${EXIT_OBSTRUCTION_THRESHOLD_PCT}% at stairwell/exit (≥ ${OTHER_OBSTRUCTION_THRESHOLD_PCT}% elsewhere) for ≥ ${SOUND_ALERT_MIN_ROUNDS} rounds.`
-                  )}
-                </div>
+                <strong className="font-semibold text-[var(--text-primary)]">
+                  {t('双轨响铃条件：', 'Dual Alert Chime: ')}
+                </strong>
+                {locale === 'zh' ? (
+                  <>
+                    ① 连续 ≥ <span className="num-mono">{SOUND_ALERT_MIN_ROUNDS}</span> 轮且隐患分
+                    &gt; <span className="num-mono">{SOUND_ALERT_MIN_SCORE.toFixed(1)}</span>{' '}
+                    分；② 逃生阻塞：任意类别在楼梯口 / 出口占通道 ≥{' '}
+                    <span className="num-mono">{EXIT_OBSTRUCTION_THRESHOLD_PCT}%</span>
+                    （其余点位 ≥{' '}
+                    <span className="num-mono">{OTHER_OBSTRUCTION_THRESHOLD_PCT}%</span>
+                    ）且连续 ≥ <span className="num-mono">{SOUND_ALERT_MIN_ROUNDS}</span> 轮。
+                  </>
+                ) : (
+                  <>
+                    (1) ≥ <span className="num-mono">{SOUND_ALERT_MIN_ROUNDS}</span> rounds &amp;
+                    score &gt;{' '}
+                    <span className="num-mono">{SOUND_ALERT_MIN_SCORE.toFixed(1)}</span> pts; or
+                    (2) Exit Obstruction: any class occupying ≥{' '}
+                    <span className="num-mono">{EXIT_OBSTRUCTION_THRESHOLD_PCT}%</span> at
+                    stairwell/exit (≥{' '}
+                    <span className="num-mono">{OTHER_OBSTRUCTION_THRESHOLD_PCT}%</span> elsewhere)
+                    for ≥ <span className="num-mono">{SOUND_ALERT_MIN_ROUNDS}</span> rounds.
+                  </>
+                )}
               </div>
 
-              <p className="mt-2 text-[11px] leading-[1.46] text-[var(--text-muted)]">
+              <p className="mt-2 text-[11px] leading-[1.48] text-[var(--text-muted)]">
                 {t(
-                  '权重参考 CATAS 燃烧热负荷比例（易燃 2.0 vs 不易燃 0.2），轮数系数 1.0 → 1.5 → 2.0（封顶 2.0）；均为初始建议值，物业可按楼栋实际微调。',
-                  'Weights reflect CATAS fire-load ratios (2.0 vs 0.2) with round factor 1.0 → 1.5 → 2.0 (cap 2.0). All starter weights are tunable by property managers.'
+                  '系数参考 CATAS 燃烧热负荷差异（易燃 2.0 vs 不易燃 0.2），轮数系数 1.0 → 1.5 → 2.0（封顶 2.0）；均为初始建议值，物业可按楼栋实际调整。',
+                  'Starter weights reflect CATAS fire-load ratios (2.0 vs 0.2) with round factor 1.0 → 1.5 → 2.0 (cap 2.0), tunable by property management.'
                 )}
               </p>
-            </div>
+            </section>
 
-            {/* 4-Row Comparison Table vs Detection-Only */}
-            <div
-              className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3.5"
-              style={{ boxShadow: 'var(--elev-1)' }}
-            >
-              <div className="mb-2 flex items-center gap-1.5">
-                <Scale className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={2} />
-                <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                  {t('对比仅做目标检测的方案', 'Comparison vs Detection-Only')}
-                </span>
-              </div>
+            {/* 02 COMPARISON VS DETECTION-ONLY */}
+            <section className="border-t border-[var(--border-subtle)] py-4">
+              <h3 className="type-micro text-[var(--text-muted)]">
+                <span className="num-mono mr-1.5 text-[var(--text-dim)]">02</span>
+                {t('对比仅目标检测', 'VS DETECTION-ONLY')}
+              </h3>
 
-              <div className="overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px]">
-                <div className="grid grid-cols-12 bg-[var(--surface-sunken)] px-2.5 py-1.5 font-semibold text-[var(--text-secondary)]">
+              <div className="mt-2 text-[11px]">
+                <div className="grid grid-cols-12 border-b border-[var(--border-subtle)] py-1.5 font-semibold text-[var(--text-muted)]">
                   <div className="col-span-3">{t('维度', 'Axis')}</div>
-                  <div className="col-span-4">{t('仅目标检测', 'Detect-Only')}</div>
-                  <div className="col-span-5" style={{ color: 'var(--sem-brand-text)' }}>
-                    {t('本系统', 'Our System')}
+                  <div className="col-span-4">{t('仅检测', 'Detect-Only')}</div>
+                  <div className="col-span-5 text-[var(--text-primary)]">
+                    {t('本系统', 'This System')}
                   </div>
                 </div>
                 <div className="divide-y divide-[var(--border-subtle)]">
@@ -1296,8 +1278,8 @@ function OpsAnalyticsInner({
                     },
                     {
                       axis: t('跨轮记忆', 'Duration'),
-                      base: t('单帧孤立，无时间记忆', 'Stateless single frame'),
-                      ours: t('IoU 跨轮加权，高危 / 阻塞响铃', 'IoU rounds; risk / exit chime'),
+                      base: t('单帧孤立，无历史记忆', 'Stateless single frame'),
+                      ours: t('跨轮加权，高危 / 阻塞响铃', 'IoU rounds; risk / exit chime'),
                     },
                     {
                       axis: t('巡查排程', 'Schedule'),
@@ -1310,8 +1292,8 @@ function OpsAnalyticsInner({
                       ours: t('差分兜底标“需人看”+ 拒识', 'Diff Unknown + abstention'),
                     },
                   ].map((row) => (
-                    <div key={row.axis} className="grid grid-cols-12 items-start gap-1 px-2.5 py-2">
-                      <div className="col-span-3 font-semibold text-[var(--text-primary)]">
+                    <div key={row.axis} className="grid grid-cols-12 items-start gap-1 py-2">
+                      <div className="col-span-3 font-medium text-[var(--text-primary)]">
                         {row.axis}
                       </div>
                       <div className="col-span-4 text-[var(--text-muted)]">{row.base}</div>
@@ -1322,212 +1304,195 @@ function OpsAnalyticsInner({
                   ))}
                 </div>
               </div>
-            </div>
+            </section>
 
-            {/* Live Hardware, Detector & Honest T1-T4 Matrix */}
-            <div
-              className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3.5"
-              style={{ boxShadow: 'var(--elev-1)' }}
-            >
+            {/* 03 LIVE DETECTOR & HARDWARE SPEC LEDGER */}
+            <section className="border-t border-[var(--border-subtle)] py-4">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
-                  <Cpu className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={2} />
-                  <span>{t('实时检测器与硬件矩阵', 'Live Detector & Hardware Matrix')}</span>
-                </span>
+                <h3 className="type-micro text-[var(--text-muted)]">
+                  <span className="num-mono mr-1.5 text-[var(--text-dim)]">03</span>
+                  {t('实时遥测与诚实边界', 'LIVE TELEMETRY & PROVENANCE')}
+                </h3>
                 <span
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-semibold"
-                  style={{
-                    backgroundColor: 'var(--sem-clear-tint)',
-                    color: 'var(--sem-clear-text)',
-                    borderColor: 'var(--sem-clear-border)',
-                  }}
+                  className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium"
+                  style={{ color: 'var(--sem-clear-text)' }}
                 >
-                  <Lock className="h-2.5 w-2.5" strokeWidth={2.4} />
+                  <Lock className="h-3 w-3" strokeWidth={2.2} />
                   <span>{t('仅本地运行', 'Local Only')}</span>
                 </span>
               </div>
 
               {detectorFallbackText && (
                 <div
-                  className="mt-2.5 rounded-[var(--radius-sm)] border px-2.5 py-1.5 text-[11px] font-medium"
+                  className="mt-2 border-l-2 py-0.5 pl-2.5 text-[11px] font-medium"
                   style={{
-                    backgroundColor: 'var(--sem-danger-tint)',
+                    borderColor: 'var(--sem-danger-solid)',
                     color: 'var(--sem-danger-text)',
-                    borderColor: 'var(--sem-danger-border)',
                   }}
                 >
-                  {t('模型回退说明：', 'Detector fallback: ')}
+                  {t('模型回退：', 'Detector fallback: ')}
                   {detectorFallbackText}
                 </div>
               )}
 
-              <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {/* Detector card */}
-                <div className="min-w-0 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-2.5">
-                  <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
-                    {t('视觉检测器', 'Object Detector')}
-                  </div>
-                  <div
-                    className="mt-0.5 truncate text-[12px] font-semibold text-[var(--text-primary)]"
-                    title={
-                      isRealDetector
-                        ? `${detectorModelName} (${detectorImgsz} px)`
-                        : t('集成仿真检测器', 'Mock Detector')
-                    }
-                  >
-                    {isRealDetector
-                      ? `YOLO · ${detectorModelName}`
-                      : t('集成仿真检测器', 'Mock Detector (Sim)')}
-                  </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
-                    <span>{detectorImgsz} px</span>
-                    <span>·</span>
-                    <span>
-                      {detector?.people_masking
-                        ? t('行人遮罩开', 'Mask On')
-                        : t('行人遮罩关', 'Mask Off')}
+              <dl className="mt-2 divide-y divide-[var(--border-subtle)] text-[11.5px]">
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <dt className="shrink-0 text-[var(--text-secondary)]">
+                    {t('视觉检测器', 'Detector')}
+                  </dt>
+                  <dd className="min-w-0 truncate text-right font-medium text-[var(--text-primary)]">
+                    {isRealDetector ? (
+                      <>
+                        <span className="num-mono">YOLO</span>
+                        <span className="mx-1 text-[var(--text-dim)]">·</span>
+                        <span className={detectorModelIsAscii ? 'num-mono' : 'font-sans'}>
+                          {detectorModelName}
+                        </span>
+                        <span className="mx-1 text-[var(--text-dim)]">·</span>
+                        <span className="num-mono">{detectorImgsz} px</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>{t('集成仿真检测器', 'Mock Detector')}</span>
+                        <span className="mx-1 text-[var(--text-dim)]">·</span>
+                        <span className="num-mono">{detectorImgsz} px</span>
+                      </>
+                    )}
+                  </dd>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <dt className="shrink-0 text-[var(--text-secondary)]">
+                    {t('行人遮罩', 'People Masking')}
+                  </dt>
+                  <dd className="text-right font-medium text-[var(--text-primary)]">
+                    {detector?.people_masking
+                      ? t('已启用（过滤路过行人）', 'Enabled (passersby masked)')
+                      : t('未启用', 'Disabled')}
+                  </dd>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <dt className="shrink-0 text-[var(--text-secondary)]">
+                    {t('ESP32 / 舵机总线', 'ESP32 / Servo Bus')}
+                  </dt>
+                  <dd className="min-w-0 truncate text-right font-medium text-[var(--text-primary)]">
+                    <span>{data.gimbal.connected ? t('在线', 'Online') : t('离线', 'Offline')}</span>
+                    <span className="mx-1 text-[var(--text-dim)]">·</span>
+                    <span className={gimbalPortIsAscii ? 'num-mono' : 'font-sans'}>
+                      {gimbalPortLabel}
                     </span>
-                  </div>
+                    <span className="mx-1 text-[var(--text-dim)]">·</span>
+                    <span className={detectedServoIdsIsAscii ? 'num-mono' : 'font-sans'}>
+                      ID {detectedServoIds}
+                    </span>
+                  </dd>
                 </div>
 
-                {/* Gimbal / Bus card */}
-                <div className="min-w-0 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-2.5">
-                  <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
-                    {t('ESP32 / 2× STS3215 总线', 'ESP32 / 2× STS3215 Bus')}
-                  </div>
-                  <div
-                    className="mt-0.5 truncate text-[12px] font-semibold text-[var(--text-primary)]"
-                    title={`${gimbalPortLabel} · ID ${detectedServoIds}`}
-                  >
-                    {data.gimbal.connected ? t('在线', 'Online') : t('离线', 'Offline')} ·{' '}
-                    <span className="font-mono text-[11px]">{gimbalPortLabel}</span>
-                  </div>
-                  <div className="mt-1 font-mono text-[10.5px] text-[var(--text-secondary)]">
-                    {t(`舵机 ID：${detectedServoIds}`, `IDs: ${detectedServoIds}`)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-2 divide-y divide-[var(--border-subtle)] text-[11px]">
-                <div className="flex items-center justify-between gap-2 py-1.5">
-                  <span className="shrink-0 text-[var(--text-secondary)]">
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <dt className="shrink-0 text-[var(--text-secondary)]">
                     {t('边缘主机', 'Edge Host')}
-                  </span>
-                  <span
-                    className="truncate font-medium text-[var(--text-primary)]"
+                  </dt>
+                  <dd
+                    className="min-w-0 truncate text-right font-medium text-[var(--text-primary)]"
                     title={hostPlatform}
                   >
                     {hostPlatform}
-                  </span>
+                  </dd>
                 </div>
-                <div className="flex items-center justify-between gap-2 py-1.5">
-                  <span className="shrink-0 text-[var(--text-secondary)]">
-                    {t('认地点工具', 'Spot Matcher')}
-                  </span>
-                  <span className="truncate font-medium text-[var(--text-primary)]">
-                    {recognitionText} · {t('现成工具', 'Off-the-shelf')}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2 pt-1.5">
-                  <span className="shrink-0 text-[var(--text-secondary)]">
-                    {t('隐私与诚实边界', 'Privacy & Honesty')}
-                  </span>
-                  <span className="text-right font-medium text-[var(--text-primary)]">
-                    {t('零云端上传 · 无人脸识别', 'Zero cloud upload · No face ID')}
-                  </span>
-                </div>
-              </div>
 
-              {/* Honest T1-T4 Verification Status Pills */}
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2.5">
-                <span
-                  className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium"
-                  style={{
-                    backgroundColor: 'var(--sem-clear-tint)',
-                    color: 'var(--sem-clear-text)',
-                    borderColor: 'var(--sem-clear-border)',
-                  }}
-                >
-                  <Check className="h-2.5 w-2.5" strokeWidth={2.4} />
-                  <span>{t('T1–T3 宿主机联调通过', 'T1–T3 Host QA Verified')}</span>
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <dt className="shrink-0 text-[var(--text-secondary)]">
+                    {t('认地点工具', 'Spot Matcher')}
+                  </dt>
+                  <dd className="min-w-0 truncate text-right font-medium text-[var(--text-primary)]">
+                    {recognitionText}
+                    <span className="mx-1 text-[var(--text-dim)]">·</span>
+                    <span className="text-[var(--text-muted)]">
+                      {t('现成工具', 'Off-the-shelf')}
+                    </span>
+                  </dd>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <dt className="shrink-0 text-[var(--text-secondary)]">
+                    {t('隐私边界', 'Privacy')}
+                  </dt>
+                  <dd className="text-right font-medium text-[var(--text-primary)]">
+                    {t('零云端上传 · 无人脸识别', 'Zero cloud upload · No face ID')}
+                  </dd>
+                </div>
+              </dl>
+
+              {/* Quiet Inline T1-T4 Verification Readout */}
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: 'var(--sem-clear-solid)' }}
+                  />
+                  <span className="num-mono font-semibold text-[var(--text-primary)]">T1–T3</span>
+                  <span>{t('宿主机联调通过', 'Host QA Passed')}</span>
                 </span>
-                <span
-                  className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium"
-                  style={
-                    data.connection === 'live_hardware'
-                      ? {
-                          backgroundColor: 'var(--sem-clear-tint)',
-                          color: 'var(--sem-clear-text)',
-                          borderColor: 'var(--sem-clear-border)',
-                        }
-                      : {
-                          backgroundColor: 'var(--sem-warn-tint)',
-                          color: 'var(--sem-warn-text)',
-                          borderColor: 'var(--sem-warn-border)',
-                        }
-                  }
-                >
+                <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{
+                      backgroundColor:
+                        data.connection === 'live_hardware'
+                          ? 'var(--sem-clear-solid)'
+                          : 'var(--sem-warn-solid)',
+                    }}
+                  />
+                  <span className="num-mono font-semibold text-[var(--text-primary)]">T4</span>
                   <span>
                     {data.connection === 'live_hardware'
-                      ? t('T4 树莓派 5 实机在线', 'T4 Pi 5 Live Online')
-                      : t('T4 树莓派 5 实机待验收', 'T4 Physical Pi 5 Pending')}
+                      ? t('树莓派 5 实机在线', 'Pi 5 Live Online')
+                      : t('树莓派 5 实机待验收', 'Physical Pi 5 Pending')}
                   </span>
                 </span>
               </div>
-            </div>
+            </section>
 
-            {/* 3-Step Real-Building Rollout Stepper */}
-            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-3">
-              <div className="flex items-center gap-2">
-                <div
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-card)] text-[var(--text-primary)]"
-                  style={{ boxShadow: 'var(--elev-1)' }}
-                >
-                  <Server className="h-3.5 w-3.5" strokeWidth={2} />
-                </div>
-                <span className="text-[12px] font-semibold text-[var(--text-primary)]">
-                  {t('真实楼宇三步推广路径', '3-Step Real-Building Rollout')}
-                </span>
-              </div>
+            {/* 04 THREE-STEP REAL-BUILDING ROLLOUT */}
+            <section className="border-t border-[var(--border-subtle)] pt-4 pb-1">
+              <h3 className="type-micro text-[var(--text-muted)]">
+                <span className="num-mono mr-1.5 text-[var(--text-dim)]">04</span>
+                {t('三步落地', '3-STEP ROLLOUT')}
+              </h3>
 
-              <ol className="mt-2.5 flex flex-col gap-2 text-[11px]">
+              <ol className="mt-2.5 divide-y divide-[var(--border-subtle)] text-[11.5px]">
                 {[
                   {
-                    step: '1',
+                    step: '01',
                     title: t('单层试点', 'Single-Floor Pilot'),
                     desc: t(
-                      '验证火灾隐患排名与物业现场清理先后顺序一致',
+                      '验证火灾隐患排序与物业现场清理先后一致',
                       'Validate hazard ranking alignment with on-site property cleanup order'
                     ),
                   },
                   {
-                    step: '2',
+                    step: '02',
                     title: t('存量监控 + 边缘主机', 'Existing CCTV + Edge Host'),
                     desc: t(
-                      '直接接入楼道既有 RTSP 监控流，无需额外机械云台',
+                      '直接接入既有楼道 RTSP 监控流，无需机械云台',
                       'Ingest existing corridor RTSP feeds on a local edge host with zero moving parts'
                     ),
                   },
                   {
-                    step: '3',
+                    step: '03',
                     title: t('小区复堆治理', 'Estate Repeat-Dumping View'),
                     desc: t(
-                      '汇总跨楼栋反复堆放点位，辅助物业优化巡查与清障排班',
+                      '汇总跨楼栋反复堆放点位，辅助制定巡查与清障排班',
                       'Aggregate repeat-dumping spots across towers to guide patrol schedules'
                     ),
                   },
                 ].map((item) => (
-                  <li key={item.step} className="flex items-start gap-2">
-                    <span
-                      className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full font-mono text-[10px] font-bold"
-                      style={{
-                        backgroundColor: 'var(--sem-brand-tint)',
-                        color: 'var(--sem-brand-text)',
-                      }}
-                    >
+                  <li key={item.step} className="flex items-start gap-2.5 py-2">
+                    <span className="num-mono mt-0.5 shrink-0 text-[11px] font-semibold text-[var(--text-dim)]">
                       {item.step}
                     </span>
-                    <div className="min-w-0 leading-[1.45]">
+                    <div className="min-w-0 leading-[1.48]">
                       <span className="font-semibold text-[var(--text-primary)]">{item.title}</span>
                       <span className="text-[var(--text-secondary)]">
                         {t('：', ': ')}
@@ -1537,10 +1502,41 @@ function OpsAnalyticsInner({
                   </li>
                 ))}
               </ol>
-            </div>
+            </section>
           </div>
         )}
       </div>
+
+      {/* Calm Bottom Hairline Provenance Footer (100% honest, zero row wrap) */}
+      <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-4 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="h-[5px] w-[5px] shrink-0 rounded-full"
+            style={{
+              backgroundColor: isQueueSimulated
+                ? 'var(--sem-review-solid)'
+                : 'var(--sem-clear-solid)',
+            }}
+          />
+          <span className="type-micro truncate text-[var(--text-muted)]">
+            {isQueueSimulated
+              ? t('集成仿真（非模型准确率）', 'Integration Sim · Not Model Accuracy')
+              : t('树莓派 5 实机本地推理', 'Live Local Pi 5 Inference')}
+          </span>
+        </div>
+
+        <span className="shrink-0 text-[11px] text-[var(--text-dim)]">
+          {locale === 'zh' ? (
+            <>
+              第 <span className="num-mono font-medium text-[var(--text-secondary)]">{patrolRound}</span> 轮
+            </>
+          ) : (
+            <span className="num-mono font-medium text-[var(--text-secondary)]">
+              R{patrolRound}
+            </span>
+          )}
+        </span>
+      </footer>
     </section>
   );
 }
@@ -1566,12 +1562,9 @@ function QueueEmptyState({
 
   if (hasAnyItems) {
     return (
-      <div
-        className="flex flex-col items-center justify-center rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-5 py-8 text-center"
-        style={{ boxShadow: 'var(--elev-1)' }}
-      >
+      <div className="flex flex-col items-center justify-center py-6 text-center">
         <div
-          className="flex h-11 w-11 items-center justify-center rounded-full"
+          className="flex h-10 w-10 items-center justify-center rounded-full"
           style={{
             backgroundColor: 'var(--sem-clear-tint)',
             color: 'var(--sem-clear-text)',
@@ -1589,28 +1582,29 @@ function QueueEmptyState({
         <button
           type="button"
           onClick={onResetFilter}
-          className="motion-press mt-3 cursor-pointer rounded-full px-3.5 py-1.5 text-[11.5px] font-semibold text-white"
-          style={{ backgroundColor: 'var(--sem-brand-solid)' }}
+          className="apple-press squircle-control mt-3 cursor-pointer px-3.5 py-1.5 text-[11.5px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
+          style={{
+            backgroundColor: 'var(--action-primary-bg)',
+            color: 'var(--action-primary-fg)',
+          }}
         >
-          {t(`查看全部（${totalCount}）`, `Show All (${totalCount})`)}
+          {t('查看全部（', 'Show All (')}
+          <span className="num-mono">{totalCount}</span>
+          {t('）', ')')}
         </button>
       </div>
     );
   }
 
-  // Empty queue: reflect actual v3_state honestly instead of claiming All Clear during abstention!
   if (v3State === 'UNREADABLE') {
     return (
-      <div
-        className="flex flex-col items-center justify-center rounded-[var(--radius-lg)] border px-5 py-8 text-center"
-        style={{
-          backgroundColor: 'var(--sem-review-tint)',
-          borderColor: 'var(--sem-review-border)',
-        }}
-      >
+      <div className="flex flex-col items-center justify-center py-6 text-center">
         <div
-          className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface-card)]"
-          style={{ color: 'var(--sem-review-text)' }}
+          className="flex h-10 w-10 items-center justify-center rounded-full"
+          style={{
+            backgroundColor: 'var(--sem-review-tint)',
+            color: 'var(--sem-review-text)',
+          }}
         >
           <EyeOff className="h-5 w-5" strokeWidth={1.9} />
         </div>
@@ -1626,16 +1620,13 @@ function QueueEmptyState({
 
   if (v3State === 'MISALIGNED') {
     return (
-      <div
-        className="flex flex-col items-center justify-center rounded-[var(--radius-lg)] border px-5 py-8 text-center"
-        style={{
-          backgroundColor: 'var(--sem-review-tint)',
-          borderColor: 'var(--sem-review-border)',
-        }}
-      >
+      <div className="flex flex-col items-center justify-center py-6 text-center">
         <div
-          className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface-card)]"
-          style={{ color: 'var(--sem-review-text)' }}
+          className="flex h-10 w-10 items-center justify-center rounded-full"
+          style={{
+            backgroundColor: 'var(--sem-review-tint)',
+            color: 'var(--sem-review-text)',
+          }}
         >
           <AlertTriangle className="h-5 w-5" strokeWidth={1.9} />
         </div>
@@ -1654,16 +1645,13 @@ function QueueEmptyState({
 
   if (v3State === 'UNKNOWN_SPOT') {
     return (
-      <div
-        className="flex flex-col items-center justify-center rounded-[var(--radius-lg)] border px-5 py-8 text-center"
-        style={{
-          backgroundColor: 'var(--sem-review-tint)',
-          borderColor: 'var(--sem-review-border)',
-        }}
-      >
+      <div className="flex flex-col items-center justify-center py-6 text-center">
         <div
-          className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface-card)]"
-          style={{ color: 'var(--sem-review-text)' }}
+          className="flex h-10 w-10 items-center justify-center rounded-full"
+          style={{
+            backgroundColor: 'var(--sem-review-tint)',
+            color: 'var(--sem-review-text)',
+          }}
         >
           <HelpCircle className="h-5 w-5" strokeWidth={1.9} />
         </div>
@@ -1682,16 +1670,13 @@ function QueueEmptyState({
 
   if (v3State === 'NO_REF') {
     return (
-      <div
-        className="flex flex-col items-center justify-center rounded-[var(--radius-lg)] border px-5 py-8 text-center"
-        style={{
-          backgroundColor: 'var(--sem-warn-tint)',
-          borderColor: 'var(--sem-warn-border)',
-        }}
-      >
+      <div className="flex flex-col items-center justify-center py-6 text-center">
         <div
-          className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface-card)]"
-          style={{ color: 'var(--sem-warn-text)' }}
+          className="flex h-10 w-10 items-center justify-center rounded-full"
+          style={{
+            backgroundColor: 'var(--sem-warn-tint)',
+            color: 'var(--sem-warn-text)',
+          }}
         >
           <Camera className="h-5 w-5" strokeWidth={1.9} />
         </div>
@@ -1709,12 +1694,9 @@ function QueueEmptyState({
   }
 
   return (
-    <div
-      className="flex flex-col items-center justify-center rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-5 py-8 text-center"
-      style={{ boxShadow: 'var(--elev-1)' }}
-    >
+    <div className="flex flex-col items-center justify-center py-6 text-center">
       <div
-        className="flex h-11 w-11 items-center justify-center rounded-full"
+        className="flex h-10 w-10 items-center justify-center rounded-full"
         style={{
           backgroundColor: 'var(--sem-clear-tint)',
           color: 'var(--sem-clear-text)',

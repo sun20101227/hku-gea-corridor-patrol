@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Crosshair, Move, Route } from 'lucide-react';
+import { Crosshair, Move, Route, Unlock } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useLocale } from '../i18n';
+import { useLiquidGlassSheen } from '../motion';
 import type {
   ActionResult,
   PidConfig,
@@ -19,7 +20,6 @@ import {
   ServoHealthStrip,
 } from './gimbal/ServoHealthStrip';
 import { SpotPatrolDeck } from './gimbal/SpotPatrolDeck';
-import { getSerialStatus } from './gimbal/gimbalMath';
 
 export interface GimbalHudProps {
   data: SentinelState;
@@ -58,11 +58,11 @@ function GimbalHudInner({
 }: GimbalHudProps) {
   const { t } = useLocale();
   const { isWriteLocked, openSignIn } = useAuth();
+  const glassSheen = useLiquidGlassSheen<HTMLElement>();
   const [gimbalOpen, setGimbalOpen] = useState(false);
   const [pidDrawerOpen, setPidDrawerOpen] = useState(false);
 
   const { gimbal, pid, presets } = data;
-  const serial = getSerialStatus(gimbal, t);
 
   const modeOptions: ReadonlyArray<SegmentedOption<SystemMode>> = useMemo(
     () => [
@@ -103,10 +103,13 @@ function GimbalHudInner({
 
   return (
     <section
+      ref={glassSheen.ref}
+      onPointerMove={glassSheen.onPointerMove}
+      onPointerLeave={glassSheen.onPointerLeave}
       aria-label={t('多点位巡查与双轴云台控制台', 'Spot Patrol & Dual-Axis Gimbal Deck')}
-      className="glass-panel flex flex-col gap-3.5 rounded-[var(--radius-lg)] p-4 sm:p-5"
+      className="glass-panel squircle-panel liquid-glass-interactive flex flex-col gap-3.5 p-4 sm:p-5"
     >
-      {/* Primary Deck: Spot Recognition, A/B/C Checkpoints & Direct Vision Thresholds */}
+      {/* Primary Deck: Spot Patrol, A/B/C Checkpoints, Policy & Vision Thresholds */}
       <SpotPatrolDeck
         data={data}
         showSavePose={gimbalOpen}
@@ -127,26 +130,14 @@ function GimbalHudInner({
 
         <Collapsible open={gimbalOpen} innerClassName="pt-3.5">
           <div className="flex flex-col gap-3.5">
-            {/* Mode Bar & Active Motion Badge */}
+            {/* Mode Bar (no duplicate serial pill — lives once in GimbalCollapsedHeader above) */}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span
-                  className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-semibold"
-                  style={{
-                    backgroundColor: serial.tint,
-                    color: serial.text,
-                    borderColor: serial.border,
-                  }}
-                >
-                  <span
-                    className="h-1.5 w-1.5 rounded-full"
-                    style={{ backgroundColor: serial.solid }}
-                  />
-                  <span>{serial.label}</span>
+              <div className="flex items-center gap-2">
+                <span className="type-micro text-[var(--text-muted)]">
+                  {t('运行模式', 'OPERATING MODE')}
                 </span>
-
                 {gimbal.moving && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--sem-brand-border)] bg-[var(--sem-brand-tint)] px-2.5 py-0.5 font-semibold text-[var(--sem-brand-text)]">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--sem-brand-border)] bg-[var(--sem-brand-tint)] px-2 py-0.5 text-[11px] font-medium text-[var(--sem-brand-text)]">
                     <span className="animate-sentinel-pulse h-1.5 w-1.5 rounded-full bg-[var(--sem-brand-solid)]" />
                     <span>{t('转向中', 'Moving')}</span>
                   </span>
@@ -163,14 +154,30 @@ function GimbalHudInner({
               />
             </div>
 
-            {/* ESP32 & STS3215 Health Gauges + Torque Switch + Calibrate */}
+            {/* Consolidated Single Calm Amber Freewheel Notice (replaces 4× duplicate banners) */}
+            {!gimbal.torque_enabled && (
+              <div
+                role="status"
+                className="squircle-control flex items-center gap-2 border border-[var(--sem-warn-border)] bg-[var(--sem-warn-tint)] px-3 py-2 text-[11.5px] font-medium text-[var(--sem-warn-text)]"
+              >
+                <Unlock className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {t(
+                    '自由释放模式已开启 — 可直接手调云台，重新开启扭矩后恢复电动点动与自动巡查。',
+                    'Freewheel active — move gimbal freely by hand; re-engage torque to resume motorized control & patrol.'
+                  )}
+                </span>
+              </div>
+            )}
+
+            {/* ESP32 & STS3215 Flat Hairline Health Meters + Torque Switch + Single Calibrate */}
             <ServoHealthStrip
               gimbal={gimbal}
               onSetTorque={onSetTorque}
               onOpenCalibration={onOpenCalibration}
             />
 
-            {/* Precision 2-Axis Compass Dial + Servo Axis Cards + Tactile Jog Pad */}
+            {/* Braun / Apple Watch Ultra 2-Axis Compass + Servo Axis Cards + Tactile Jog Pad */}
             <div className="grid grid-cols-1 items-center gap-4 py-1 md:grid-cols-12">
               <div className="flex justify-center md:col-span-6 lg:col-span-7">
                 <GimbalCompass
@@ -189,14 +196,14 @@ function GimbalHudInner({
               <div className="flex flex-col gap-3 md:col-span-6 lg:col-span-5">
                 <div className="grid grid-cols-2 gap-2.5">
                   <ServoAxisCard
-                    title={t('舵机 1 · 偏航', 'Servo 1 · Yaw')}
+                    title={t('偏航', 'Yaw')}
                     servoId={1}
                     tick={gimbal.yaw}
                     deg={gimbal.yaw_deg}
                     torqueEnabled={gimbal.torque_enabled}
                   />
                   <ServoAxisCard
-                    title={t('舵机 2 · 俯仰', 'Servo 2 · Pitch')}
+                    title={t('俯仰', 'Pitch')}
                     servoId={2}
                     tick={gimbal.pitch}
                     deg={gimbal.pitch_deg}
@@ -207,7 +214,6 @@ function GimbalHudInner({
                 <ServoJogPad
                   onJog={(dy, dp) => void onJogGimbal(dy, dp)}
                   onCenter={() => void onCenterGimbal()}
-                  onOpenCalibration={onOpenCalibration}
                   torqueEnabled={gimbal.torque_enabled}
                   locked={isWriteLocked}
                   onLockedAttempt={handleLockedControl}

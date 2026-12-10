@@ -3,6 +3,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
@@ -30,12 +31,22 @@ export interface SegmentedControlProps<T extends string> {
   title?: string;
 }
 
-interface ThumbRect {
+interface LensInsets {
   left: number;
-  width: number;
+  right: number;
   visible: boolean;
+  animate: boolean;
 }
 
+/**
+ * Apple iOS 26 Liquid Glass SegmentedControl with compositor-only horizontal `clip-path`
+ * Lens and gelatinous surface-tension droplet pulse on value transitions.
+ * - `measure` is stable (`[]`) so `ResizeObserver` mounts once and NEVER cancels an active
+ *   spring transition when `value` changes (fixing P1 #1).
+ * - Lens wrapper sits at `inset-y-[3px] inset-x-0` with adaptive `drop-shadow` while the
+ *   inner `.apple-segmented-thumb` clips horizontally only (`inset(0px R 0px L round 9999px)`),
+ *   keeping top/bottom specular meniscus rims and outer glass depth 100% intact (fixing P1 #2).
+ */
 export function SegmentedControl<T extends string>({
   value,
   options,
@@ -49,41 +60,100 @@ export function SegmentedControl<T extends string>({
 }: SegmentedControlProps<T>) {
   const reducedMotion = useReducedMotion();
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const lensWrapRef = useRef<HTMLSpanElement | null>(null);
   const buttonRefs = useRef<Map<T, HTMLButtonElement>>(new Map());
-  const hasMeasuredRef = useRef(false);
+  const dropletAnimRef = useRef<Animation | null>(null);
 
-  const [thumb, setThumb] = useState<ThumbRect>({ left: 0, width: 0, visible: false });
-  const [animateThumb, setAnimateThumb] = useState(false);
+  const valueRef = useRef<T>(value);
+  const reducedMotionRef = useRef<boolean>(reducedMotion);
+  const prevValueRef = useRef<T>(value);
+  valueRef.current = value;
+  reducedMotionRef.current = reducedMotion;
 
-  const measure = useCallback(() => {
-    const activeBtn = buttonRefs.current.get(value);
-    if (!activeBtn) {
-      setThumb((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+  const [lens, setLens] = useState<LensInsets>({
+    left: 3,
+    right: 3,
+    visible: false,
+    animate: false,
+  });
+
+  // Stable measure callback: reads latest value/reducedMotion via refs so ResizeObserver
+  // never tears down or overwrites `animate: true` when geometry is unchanged.
+  const measure = useCallback((allowAnimate: boolean) => {
+    const track = trackRef.current;
+    const activeBtn = buttonRefs.current.get(valueRef.current);
+    if (!track || !activeBtn) {
+      setLens((prev) => (prev.visible ? { ...prev, visible: false, animate: false } : prev));
       return;
     }
-    const left = activeBtn.offsetLeft;
-    const width = activeBtn.offsetWidth;
-    setThumb((prev) => {
-      if (prev.visible && prev.left === left && prev.width === width) {
+
+    const trackWidth = track.clientWidth;
+    const btnLeft = activeBtn.offsetLeft;
+    const btnWidth = activeBtn.offsetWidth;
+    if (trackWidth <= 0 || btnWidth <= 0) {
+      return;
+    }
+
+    const nextLeft = Math.max(3, btnLeft);
+    const nextRight = Math.max(3, trackWidth - (btnLeft + btnWidth));
+
+    setLens((prev) => {
+      if (prev.visible && prev.left === nextLeft && prev.right === nextRight) {
         return prev;
       }
-      return { left, width, visible: width > 0 };
+      return {
+        left: nextLeft,
+        right: nextRight,
+        visible: true,
+        animate: allowAnimate && prev.visible && !reducedMotionRef.current,
+      };
     });
-    if (!hasMeasuredRef.current && width > 0) {
-      hasMeasuredRef.current = true;
-      window.requestAnimationFrame(() => setAnimateThumb(true));
-    }
-  }, [value]);
+  }, []);
 
+  // Value-change effect: slides glass lens & triggers gelatinous surface-tension pulse
   useLayoutEffect(() => {
-    measure();
+    const valueChanged = prevValueRef.current !== value;
+    prevValueRef.current = value;
+    measure(valueChanged);
+
+    if (valueChanged && !reducedMotionRef.current) {
+      const wrap = lensWrapRef.current;
+      if (wrap && typeof wrap.animate === 'function') {
+        if (dropletAnimRef.current) {
+          dropletAnimRef.current.cancel();
+        }
+        try {
+          dropletAnimRef.current = wrap.animate(
+            [
+              { transform: 'scale(1, 1)' },
+              { transform: 'scale(1.012, 1.06)', offset: 0.42 },
+              { transform: 'scale(1, 1)' },
+            ],
+            {
+              duration: 260,
+              easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            }
+          );
+        } catch {
+          // Ignore WAAPI fallback errors
+        }
+      }
+    }
+  }, [value, measure]);
+
+  // Mount ResizeObserver ONCE per option count (0ms snap on resize/locale width shift
+  // or delayed reveal inside Collapsible; never tears down or fires on value clicks)
+  const optionCount = options.length;
+  useLayoutEffect(() => {
     const track = trackRef.current;
     if (!track || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => measure());
+    const ro = new ResizeObserver(() => {
+      measure(false);
+    });
     ro.observe(track);
     buttonRefs.current.forEach((btn) => ro.observe(btn));
     return () => ro.disconnect();
-  }, [measure, options]);
+  }, [measure, optionCount]);
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
@@ -132,6 +202,15 @@ export function SegmentedControl<T extends string>({
   const sizeClasses =
     size === 'sm' ? 'h-7 px-2.5 text-[11px] gap-1' : 'h-8 px-3 text-[12px] gap-1.5';
 
+  const clipValue = `inset(0px ${lens.right}px 0px ${lens.left}px round 9999px)`;
+  const lensStyle: CSSProperties & { '--seg-l'?: string; '--seg-r'?: string } = {
+    '--seg-l': `${lens.left}px`,
+    '--seg-r': `${lens.right}px`,
+    clipPath: clipValue,
+    WebkitClipPath: clipValue,
+    transition: lens.animate ? 'clip-path 320ms var(--spring-bouncy)' : 'none',
+  };
+
   return (
     <div
       ref={trackRef}
@@ -146,20 +225,19 @@ export function SegmentedControl<T extends string>({
         .filter(Boolean)
         .join(' ')}
     >
-      {/* Spring-sliding active indicator thumb (compositor translate3d) */}
-      {thumb.visible && (
+      {/* Floating Liquid Glass Droplet Wrapper (preserves outer drop-shadow & top/bottom rims) */}
+      {lens.visible && (
         <span
+          ref={lensWrapRef}
           aria-hidden="true"
-          className="apple-segmented-thumb pointer-events-none absolute top-[3px] bottom-[3px] left-0 rounded-full"
-          style={{
-            width: `${thumb.width}px`,
-            transform: `translate3d(${thumb.left}px, 0, 0)`,
-            transition:
-              animateThumb && !reducedMotion
-                ? 'transform 260ms var(--spring-snappy), width 260ms var(--spring-snappy)'
-                : 'none',
-          }}
-        />
+          className="pointer-events-none absolute inset-y-[3px] inset-x-0"
+          style={{ filter: 'var(--lens-drop-shadow)' }}
+        >
+          <span
+            className="apple-segmented-thumb pointer-events-none absolute inset-0 rounded-full"
+            style={lensStyle}
+          />
+        </span>
       )}
 
       {options.map((opt, idx) => {
@@ -189,7 +267,7 @@ export function SegmentedControl<T extends string>({
             }}
             onKeyDown={(e) => handleKeyDown(e, idx)}
             className={[
-              'motion-press relative z-10 inline-flex cursor-pointer items-center justify-center whitespace-nowrap rounded-full font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)] disabled:cursor-not-allowed disabled:opacity-45',
+              'apple-press relative z-10 inline-flex cursor-pointer items-center justify-center whitespace-nowrap rounded-full font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-45',
               fullWidth ? 'flex-1' : '',
               sizeClasses,
               active

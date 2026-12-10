@@ -13,41 +13,18 @@ export interface ScenarioDockProps {
   onSelectScenario: (scenario: SimScenario) => void;
 }
 
-const SCENARIO_TONE_VAR: Readonly<
-  Record<ScenarioTone, { solid: string; text: string; tint: string; border: string }>
-> = {
-  clear: {
-    solid: 'var(--sem-clear-solid)',
-    text: 'var(--sem-clear-text)',
-    tint: 'var(--sem-clear-tint)',
-    border: 'var(--sem-clear-border)',
-  },
-  info: {
-    solid: 'var(--sem-info-solid)',
-    text: 'var(--sem-info-text)',
-    tint: 'var(--sem-info-tint)',
-    border: 'var(--sem-info-border)',
-  },
-  danger: {
-    solid: 'var(--sem-danger-solid)',
-    text: 'var(--sem-danger-text)',
-    tint: 'var(--sem-danger-tint)',
-    border: 'var(--sem-danger-border)',
-  },
-  warn: {
-    solid: 'var(--sem-warn-solid)',
-    text: 'var(--sem-warn-text)',
-    tint: 'var(--sem-warn-tint)',
-    border: 'var(--sem-warn-border)',
-  },
-  review: {
-    solid: 'var(--sem-review-solid)',
-    text: 'var(--sem-review-text)',
-    tint: 'var(--sem-review-tint)',
-    border: 'var(--sem-review-border)',
-  },
+const ACTIVE_LED_TOKEN: Readonly<Record<ScenarioTone, string>> = {
+  clear: 'var(--sem-clear-solid)',
+  info: 'var(--sem-info-solid)',
+  danger: 'var(--sem-danger-solid)',
+  warn: 'var(--sem-warn-solid)',
+  review: 'var(--sem-review-solid)',
 };
 
+/**
+ * 2×4 Optical Test-Pattern Matrix (zero horizontal overflow / clipping at 1280px & 1440px).
+ * Machined Ink active state + clean mono keycaps (1..8) + zero rainbow dots on idle buttons.
+ */
 export const ScenarioDock = memo(function ScenarioDock({
   activeScenario,
   onSelectScenario,
@@ -57,20 +34,19 @@ export const ScenarioDock = memo(function ScenarioDock({
   const activeSpec = getScenarioSpec(normalizedActive);
 
   return (
-    <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 sm:px-4">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+    <div className="border-t border-[var(--border-subtle)] px-3 py-2 sm:px-3.5">
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
         <span className="text-[11.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-          {t('集成仿真场景（1–8）', 'Integration Sim Scenarios (1-8)')}
+          {t('集成仿真场景', 'Integration Sim Scenarios')}
         </span>
-        <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+        <span className="truncate text-[11px] font-medium text-[var(--text-secondary)]">
           {t(activeSpec.zhTag, activeSpec.enTag)}
         </span>
       </div>
 
-      <div className="apple-scroll-clean flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
+      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
         {SCENARIO_LIST.map((item) => {
           const isActive = normalizedActive === item.id;
-          const palette = SCENARIO_TONE_VAR[item.tone];
           return (
             <button
               key={item.id}
@@ -81,8 +57,8 @@ export const ScenarioDock = memo(function ScenarioDock({
               style={
                 isActive
                   ? {
-                      backgroundColor: palette.solid,
-                      color: '#FFFFFF',
+                      backgroundColor: 'var(--action-primary-bg)',
+                      color: 'var(--action-primary-fg)',
                       borderColor: 'transparent',
                     }
                   : {
@@ -91,22 +67,27 @@ export const ScenarioDock = memo(function ScenarioDock({
                       borderColor: 'var(--border-subtle)',
                     }
               }
-              className={`motion-press inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--sem-brand-solid)] ${
+              className={`apple-press squircle-control flex h-7 w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 border px-2 text-[11px] font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] ${
                 isActive ? '' : 'hover:bg-[var(--surface-control-hover)]'
               }`}
             >
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ backgroundColor: isActive ? '#FFFFFF' : palette.solid }}
-              />
-              <span>{t(item.zhShort, item.enShort)}</span>
-              <span
-                className="telemetry-num text-[10px] opacity-70"
-                aria-hidden="true"
-              >
-                {item.hotkey}
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="num-mono shrink-0 text-[10.5px] font-semibold opacity-60"
+                >
+                  {item.hotkey}
+                </span>
+                <span className="truncate">{t(item.zhShort, item.enShort)}</span>
               </span>
+
+              {isActive && (
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: ACTIVE_LED_TOKEN[item.tone] }}
+                />
+              )}
             </button>
           );
         })}

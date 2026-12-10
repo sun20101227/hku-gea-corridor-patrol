@@ -10,8 +10,9 @@ export interface CollapsibleProps {
 }
 
 /**
- * Pure CSS grid-template-rows (0fr -> 1fr) accordion with zero JS measurement
- * and zero vertical snap. Sets `inert` when closed so keyboard Tab skips hidden controls.
+ * Pure CSS grid-template-rows (0fr -> 1fr) accordion with `contain: layout style`
+ * and smooth `--spring-gentle` timing. Sets `inert` when closed so keyboard Tab
+ * skips hidden controls.
  */
 export function Collapsible({
   open,

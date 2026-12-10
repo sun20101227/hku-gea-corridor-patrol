@@ -1,5 +1,5 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Crosshair, Lock, Unlock } from 'lucide-react';
+import React, { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { Crosshair, Lock } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocale } from '../../i18n';
 import type { PresetSpot } from '../../types/sentinel';
@@ -9,10 +9,12 @@ import {
   SERVO_MAX,
   SERVO_MIN,
   clamp,
+  describeAzimuthArc,
   formatSignedDeg,
   getSpotStateVisual,
   padOffsetToTicks,
   projectPoseToPad,
+  unwrapAngleDeg,
 } from './gimbalMath';
 
 export interface GimbalCompassProps {
@@ -27,18 +29,26 @@ export interface GimbalCompassProps {
   onMoveGimbal: (yaw?: number, pitch?: number) => void;
 }
 
-const DIAL_SIZE = 240;
-const CX = 120;
-const CY = 120;
-const R_OUTER = 92;
-const R_RING = 77;
-const R_PAD = 63;
-const R_PAD_USABLE = 52;
+/* ============================================================================
+   Braun / Apple Watch Ultra Precision Dial Geometry (viewBox 260×260)
+   Generous edge padding; strict separation between bezel, ring, tags, and pad.
+   ============================================================================ */
+const DIAL_SIZE = 260;
+const CX = 130;
+const CY = 130;
+const R_BEZEL = 104;
+const R_TICK_OUT = 100;
+const R_RING = 83;
+const R_TAG = 71;
+const R_PAD = 61;
+const R_PAD_USABLE = 50;
 
-const P_VIEW_W = 68;
-const P_VIEW_H = 220;
-const P_TOP = 28;
-const P_BOTTOM = 192;
+/* Slim vertical pitch inclinometer geometry (50px wide, centered track) */
+const P_VIEW_W = 52;
+const P_VIEW_H = 192;
+const P_TRACK_X = 18;
+const P_TOP = 14;
+const P_BOTTOM = 178;
 const P_MID = (P_TOP + P_BOTTOM) / 2;
 const P_HALF = (P_BOTTOM - P_TOP) / 2;
 
@@ -53,6 +63,7 @@ export function GimbalCompass({
   activeSpotId,
   onMoveGimbal,
 }: GimbalCompassProps) {
+  const uid = useId().replace(/:/g, '');
   const { t } = useLocale();
   const { isWriteLocked, openSignIn } = useAuth();
   const dialSvgRef = useRef<SVGSVGElement | null>(null);
@@ -76,40 +87,59 @@ export function GimbalCompass({
     );
   }, [openSignIn, t]);
 
-  // 72 precision radial ticks around outer bezel
-  const ticks = useMemo(() => {
+  // 72-tick graduated chapter ring: 5° hairline, 15° medium, 30° major, 90° cardinal
+  const chapterTicks = useMemo(() => {
     const list: Array<{
       deg: number;
       x1: number;
       y1: number;
       x2: number;
       y2: number;
-      major: boolean;
-      cardinal: boolean;
+      tier: 'zero' | 'cardinal' | 'major' | 'medium' | 'minor';
     }> = [];
     for (let deg = 0; deg < 360; deg += 5) {
       const rad = ((deg - 90) * Math.PI) / 180;
-      const cardinal = deg % 90 === 0;
-      const major = deg % 30 === 0;
-      const inner = cardinal ? R_OUTER - 7.5 : major ? R_OUTER - 5 : R_OUTER - 3;
+      const tier =
+        deg === 0
+          ? 'zero'
+          : deg % 90 === 0
+            ? 'cardinal'
+            : deg % 30 === 0
+              ? 'major'
+              : deg % 15 === 0
+                ? 'medium'
+                : 'minor';
+      const len =
+        tier === 'zero' || tier === 'cardinal'
+          ? 9
+          : tier === 'major'
+            ? 7
+            : tier === 'medium'
+              ? 5
+              : 3.2;
+      const inner = R_TICK_OUT - len;
       list.push({
         deg,
         x1: CX + inner * Math.cos(rad),
         y1: CY + inner * Math.sin(rad),
-        x2: CX + R_OUTER * Math.cos(rad),
-        y2: CY + R_OUTER * Math.sin(rad),
-        major,
-        cardinal,
+        x2: CX + R_TICK_OUT * Math.cos(rad),
+        y2: CY + R_TICK_OUT * Math.sin(rad),
+        tier,
       });
     }
     return list;
   }, []);
 
   const pitchTicks = useMemo(() => {
-    const list: Array<{ deg: number; y: number; major: boolean }> = [];
+    const list: Array<{ deg: number; y: number; major: boolean; corridor: boolean }> = [];
     for (let deg = -90; deg <= 90; deg += 15) {
       const y = P_MID - (deg / 90) * P_HALF;
-      list.push({ deg, y, major: deg % 45 === 0 });
+      list.push({
+        deg,
+        y,
+        major: deg % 45 === 0,
+        corridor: Math.abs(deg) === 45,
+      });
     }
     return list;
   }, []);
@@ -121,6 +151,21 @@ export function GimbalCompass({
     ? clamp(pitchDeg, -90, 90)
     : ((pitch - SERVO_CENTER) / PITCH_SPAN) * 90;
 
+  // Seam-safe cumulative azimuth pointer angle (shortest arc across ±180° seam; StrictMode-idempotent)
+  const prevWrappedYawRef = useRef<number>(effectiveYawDeg);
+  const unwrappedYawRef = useRef<number>(effectiveYawDeg);
+  if (prevWrappedYawRef.current !== effectiveYawDeg) {
+    unwrappedYawRef.current = unwrapAngleDeg(
+      unwrappedYawRef.current,
+      effectiveYawDeg
+    );
+    prevWrappedYawRef.current = effectiveYawDeg;
+  }
+  const continuousYawDeg = unwrappedYawRef.current;
+
+  // Swept degree vernier arc from 0° to current yaw along R_RING
+  const vernierArcPath = describeAzimuthArc(CX, CY, R_RING, effectiveYawDeg);
+
   // Polar-clamped 2D reticle projection (NEVER escapes R_PAD_USABLE)
   const livePad = projectPoseToPad(yaw, pitch, CX, CY, R_PAD_USABLE);
 
@@ -128,34 +173,47 @@ export function GimbalCompass({
   const pitchNorm = clamp((pitch - SERVO_CENTER) / PITCH_SPAN, -1, 1);
   const pitchOffsetPx = -pitchNorm * P_HALF;
 
-  // Preset markers attached directly near their polar-clamped (px, py) dots
-  const presetMarkers = useMemo(() => {
-    const projected = presets.map((preset) => {
-      const p = projectPoseToPad(preset.yaw, preset.pitch, CX, CY, R_PAD_USABLE - 4);
-      const deg = ((preset.yaw - SERVO_CENTER) / SERVO_CENTER) * 180;
-      return { preset, p, deg };
-    });
+  // Corridor ±45° bracket Y bounds on pitch inclinometer
+  const corridorTopY = P_MID - 0.5 * P_HALF;
+  const corridorBotY = P_MID + 0.5 * P_HALF;
 
-    return projected.map(({ preset, p, deg }) => {
-      // Attach pill directly to its own dot (~14px offset) without overlapping neighbors:
-      // left-side presets offset up-left, right-side up-right, center presets below dot.
-      let offX = 0;
-      let offY = 15;
-      if (p.dx < -5) {
-        offX = -11;
-        offY = -13;
-      } else if (p.dx > 5) {
-        offX = 11;
-        offY = -13;
-      } else if (p.dy > 20) {
-        offY = -14;
+  // Plot preset waypoints ONCE cleanly on the outer azimuth ring (R_RING)
+  // with gentle angular repulsion on R_TAG so labels never collide over the inner aim pad
+  const ringWaypoints = useMemo(() => {
+    const items = presets
+      .map((preset) => {
+        const deg = clamp(
+          ((preset.yaw - SERVO_CENTER) / SERVO_CENTER) * 180,
+          -179,
+          179
+        );
+        return { preset, deg, labelDeg: deg };
+      })
+      .sort((a, b) => a.deg - b.deg);
+
+    // 2-pass repulsion in degrees so nearby spot labels stay crisp
+    const minSepDeg = 18;
+    for (let pass = 0; pass < 2; pass += 1) {
+      for (let i = 1; i < items.length; i += 1) {
+        const gap = items[i].labelDeg - items[i - 1].labelDeg;
+        if (gap < minSepDeg) {
+          const push = (minSepDeg - gap) / 2;
+          items[i - 1].labelDeg = clamp(items[i - 1].labelDeg - push, -172, 172);
+          items[i].labelDeg = clamp(items[i].labelDeg + push, -172, 172);
+        }
       }
+    }
 
-      const lx = clamp(p.x + offX, CX - R_PAD + 14, CX + R_PAD - 14);
-      const ly = clamp(p.y + offY, CY - R_PAD + 10, CY + R_PAD - 10);
-      const pillW = Math.max(20, preset.id.length * 7 + 10);
-
-      return { preset, p, deg, lx, ly, pillW };
+    return items.map(({ preset, deg, labelDeg }) => {
+      const dotRad = ((deg - 90) * Math.PI) / 180;
+      const tagRad = ((labelDeg - 90) * Math.PI) / 180;
+      return {
+        preset,
+        rx: CX + R_RING * Math.cos(dotRad),
+        ry: CY + R_RING * Math.sin(dotRad),
+        tx: CX + R_TAG * Math.cos(tagRad),
+        ty: CY + R_TAG * Math.sin(tagRad),
+      };
     });
   }, [presets]);
 
@@ -305,34 +363,58 @@ export function GimbalCompass({
   const accentStroke = torqueEnabled
     ? 'var(--sem-brand-solid)'
     : 'var(--sem-warn-solid)';
+  const bezelGradId = `gimbal-bezel-${uid}`;
+  const padGradId = `gimbal-pad-${uid}`;
 
   return (
     <div className="flex flex-col items-center gap-2">
-      <div className="flex items-center justify-center gap-3 sm:gap-4">
-        {/* 220x220 Animated Precision Compass Dial */}
+      <div className="flex items-center justify-center gap-3.5 sm:gap-5">
+        {/* Braun / Apple Watch Ultra Precision Azimuth Compass (viewBox 260×260) */}
         <div className="relative select-none">
           <svg
             ref={dialSvgRef}
             viewBox={`0 0 ${DIAL_SIZE} ${DIAL_SIZE}`}
-            className="h-[212px] w-[212px] sm:h-[224px] sm:w-[224px]"
+            className="h-[224px] w-[224px] sm:h-[238px] sm:w-[238px]"
             role="img"
             aria-label={t(
               `双轴云台罗盘：偏航 ${Math.round(yaw)} 刻（${formatSignedDeg(effectiveYawDeg)}），俯仰 ${Math.round(pitch)} 刻（${formatSignedDeg(effectivePitchDeg)}）`,
               `Dual-axis gimbal compass: yaw ${Math.round(yaw)} ticks (${formatSignedDeg(effectiveYawDeg)}), pitch ${Math.round(pitch)} ticks (${formatSignedDeg(effectivePitchDeg)})`
             )}
           >
-            {/* Outer bezel hairline */}
+            <defs>
+              {/* Adaptive Light brushed aluminum / Dark anodized graphite dial sheen */}
+              <radialGradient id={bezelGradId} cx="35%" cy="25%" r="75%">
+                <stop offset="0%" stopColor="var(--surface-card)" stopOpacity="0.96" />
+                <stop offset="62%" stopColor="var(--surface-sunken)" stopOpacity="0.88" />
+                <stop offset="100%" stopColor="var(--surface-control)" stopOpacity="0.95" />
+              </radialGradient>
+              <radialGradient id={padGradId} cx="50%" cy="32%" r="70%">
+                <stop offset="0%" stopColor="var(--surface-card)" stopOpacity="0.95" />
+                <stop offset="100%" stopColor="var(--surface-sunken)" stopOpacity="0.98" />
+              </radialGradient>
+            </defs>
+
+            {/* Machined Outer Bezel Disc + Specular Hairline */}
             <circle
               cx={CX}
               cy={CY}
-              r={R_OUTER + 3}
-              fill="none"
+              r={R_BEZEL}
+              fill={`url(#${bezelGradId})`}
               stroke="var(--border-subtle)"
               strokeWidth="1"
             />
+            <circle
+              cx={CX}
+              cy={CY}
+              r={R_BEZEL - 1}
+              fill="none"
+              stroke="var(--border-specular)"
+              strokeWidth="0.75"
+              opacity="0.75"
+            />
 
-            {/* 72 radial bezel ticks */}
-            {ticks.map((tick) => (
+            {/* 72-Tick Graduated Chapter Ring (5° / 15° / 30° / 90°) */}
+            {chapterTicks.map((tick) => (
               <line
                 key={tick.deg}
                 x1={tick.x1}
@@ -340,110 +422,144 @@ export function GimbalCompass({
                 x2={tick.x2}
                 y2={tick.y2}
                 stroke={
-                  tick.deg === 0
+                  tick.tier === 'zero'
                     ? accentStroke
-                    : tick.cardinal
-                      ? 'var(--text-secondary)'
-                      : tick.major
-                        ? 'var(--text-muted)'
-                        : 'var(--border-strong)'
+                    : tick.tier === 'cardinal'
+                      ? 'var(--text-primary)'
+                      : tick.tier === 'major'
+                        ? 'var(--text-secondary)'
+                        : tick.tier === 'medium'
+                          ? 'var(--text-muted)'
+                          : 'var(--border-strong)'
                 }
                 strokeWidth={
-                  tick.deg === 0 ? 1.8 : tick.cardinal ? 1.3 : tick.major ? 1 : 0.7
+                  tick.tier === 'zero'
+                    ? 1.8
+                    : tick.tier === 'cardinal'
+                      ? 1.5
+                      : tick.tier === 'major'
+                        ? 1.2
+                        : tick.tier === 'medium'
+                          ? 0.9
+                          : 0.6
                 }
                 strokeLinecap="round"
-                opacity={tick.cardinal ? 0.92 : tick.major ? 0.68 : 0.5}
+                opacity={
+                  tick.tier === 'zero' || tick.tier === 'cardinal'
+                    ? 0.95
+                    : tick.tier === 'major'
+                      ? 0.78
+                      : tick.tier === 'medium'
+                        ? 0.6
+                        : 0.45
+                }
               />
             ))}
 
-            {/* 2048 Top Center Detent Triangle */}
+            {/* 0° Inverted Triangle Detent at 12 o'clock */}
             <path
-              d={`M ${CX} ${CY - R_OUTER - 1} L ${CX - 3.8} ${CY - R_OUTER - 6.5} L ${CX + 3.8} ${CY - R_OUTER - 6.5} Z`}
+              d={`M ${CX} ${CY - R_BEZEL - 1} L ${CX - 4} ${CY - R_BEZEL - 6.8} L ${CX + 4} ${CY - R_BEZEL - 6.8} Z`}
               fill={accentStroke}
             />
 
-            {/* Crisp >= 9.5px Cardinal Labels (zero edge clipping) */}
+            {/* Unified Degree Bezel Labels (>= 10.5px, generous SVG margin) */}
             <text
               x={CX}
               y="14"
               textAnchor="middle"
-              className="telemetry-num text-[9.5px] font-semibold"
+              className="num-mono text-[10.5px] font-semibold"
               fill={torqueEnabled ? 'var(--sem-brand-text)' : 'var(--sem-warn-text)'}
             >
-              2048
+              0°
             </text>
             <text
-              x="236"
-              y={CY + 3.5}
+              x="252"
+              y={CY + 3.8}
               textAnchor="end"
-              className="telemetry-num fill-[var(--text-secondary)] text-[9.5px] font-medium"
+              className="num-mono fill-[var(--text-secondary)] text-[10.5px] font-medium"
             >
               +90°
             </text>
             <text
-              x="4"
-              y={CY + 3.5}
+              x="8"
+              y={CY + 3.8}
               textAnchor="start"
-              className="telemetry-num fill-[var(--text-secondary)] text-[9.5px] font-medium"
+              className="num-mono fill-[var(--text-secondary)] text-[10.5px] font-medium"
             >
               -90°
             </text>
             <text
               x={CX}
-              y="234"
+              y="254"
               textAnchor="middle"
-              className="telemetry-num fill-[var(--text-secondary)] text-[9.5px] font-medium"
+              className="num-mono fill-[var(--text-secondary)] text-[10.5px] font-medium"
             >
               ±180°
             </text>
 
-            {/* Yaw Ring Base Track */}
+            {/* Outer Azimuth Channel Track */}
             <circle
               cx={CX}
               cy={CY}
               r={R_RING}
               fill="none"
               stroke="var(--bg-segmented)"
-              strokeWidth="3.5"
+              strokeWidth="3"
             />
 
-            {/* Preset Waypoint Markers on Yaw Ring */}
-            {presetMarkers.map(({ preset, deg }) => {
-              const rad = ((deg - 90) * Math.PI) / 180;
-              const rx = CX + R_RING * Math.cos(rad);
-              const ry = CY + R_RING * Math.sin(rad);
+            {/* Swept Precision Degree Vernier Arc from 0° to live yaw */}
+            {vernierArcPath && (
+              <path
+                d={vernierArcPath}
+                fill="none"
+                stroke={accentStroke}
+                strokeWidth="2.8"
+                strokeLinecap="round"
+                opacity="0.45"
+              />
+            )}
+
+            {/* Preset Waypoints Plotted ONCE Cleanly on Outer Azimuth Ring (R_RING) */}
+            {ringWaypoints.map(({ preset, rx, ry, tx, ty }) => {
               const isActive = preset.id === activeSpotId;
               const st = getSpotStateVisual(preset.last_state, t);
               return (
-                <circle
-                  key={`ring-${preset.id}`}
-                  cx={rx}
-                  cy={ry}
-                  r={isActive ? 3.8 : 2.8}
-                  fill={isActive ? 'var(--sem-brand-solid)' : st.dotColor}
-                  stroke="var(--surface-card)"
-                  strokeWidth="1.3"
-                />
+                <g key={`wp-${preset.id}`} className="pointer-events-none">
+                  <circle
+                    cx={rx}
+                    cy={ry}
+                    r={isActive ? 3.8 : 2.8}
+                    fill={isActive ? 'var(--sem-brand-solid)' : st.dotColor}
+                    stroke="var(--surface-card)"
+                    strokeWidth="1.4"
+                  />
+                  <text
+                    x={tx}
+                    y={ty + 3.2}
+                    textAnchor="middle"
+                    className="num-mono text-[9.5px] font-bold"
+                    fill={
+                      isActive ? 'var(--sem-brand-text)' : 'var(--text-secondary)'
+                    }
+                  >
+                    {preset.id}
+                  </text>
+                </g>
               );
             })}
 
-            {/* Smooth CSS-Rotated Yaw Needle & On-Ring Indicator (zero chord cutting) */}
+            {/* Seam-Safe Continuous Azimuth Watch-Hand Pointer (never 356° spins across ±180°) */}
             <g
               style={{
-                transform: `rotate(${effectiveYawDeg.toFixed(2)}deg)`,
+                transform: `rotate(${continuousYawDeg.toFixed(2)}deg)`,
                 transformOrigin: `${CX}px ${CY}px`,
-                transition: 'transform 220ms var(--ease-settle)',
+                transition: 'transform 380ms var(--spring-snappy)',
               }}
             >
-              {/* Precision pointer tick between bezel & yaw ring */}
-              <line
-                x1={CX}
-                y1={CY - R_RING - 6}
-                x2={CX}
-                y2={CY - R_PAD - 3}
-                stroke={accentStroke}
-                strokeWidth="2"
-                strokeLinecap="round"
+              {/* Tapered precision pointer from azimuth ring toward chapter scale */}
+              <polygon
+                points={`${CX},${CY - R_TICK_OUT + 1} ${CX - 3},${CY - R_RING + 3} ${CX},${CY - R_RING + 6.5} ${CX + 3},${CY - R_RING + 3}`}
+                fill={accentStroke}
               />
               {moving && torqueEnabled && (
                 <circle
@@ -458,19 +574,19 @@ export function GimbalCompass({
               <circle
                 cx={CX}
                 cy={CY - R_RING}
-                r="5"
+                r="4.2"
                 fill={accentStroke}
                 stroke="var(--surface-card)"
-                strokeWidth="2"
+                strokeWidth="1.8"
               />
             </g>
 
-            {/* Inner Recessed Interactive Click-to-Aim Pad */}
+            {/* Recessed Inner Interactive Aim Pad (softened dashed rim in Freewheel, zero amber flood) */}
             <circle
               cx={CX}
               cy={CY}
               r={R_PAD}
-              fill={torqueEnabled ? 'var(--surface-sunken)' : 'var(--sem-warn-tint)'}
+              fill={`url(#${padGradId})`}
               stroke={
                 torqueEnabled ? 'var(--border-subtle)' : 'var(--sem-warn-solid)'
               }
@@ -478,91 +594,50 @@ export function GimbalCompass({
               strokeDasharray={torqueEnabled ? undefined : '4 3'}
             />
 
-            {/* Concentric ±45° Guide Ring & Center 2048 Crosshair */}
+            {/* Concentric ±45° Guide Ring & Fine Optical Crosshair */}
             <circle
               cx={CX}
               cy={CY}
               r={R_PAD_USABLE * 0.5}
               fill="none"
               stroke="var(--border-subtle)"
-              strokeWidth="1"
+              strokeWidth="0.9"
               strokeDasharray="2.5 3"
             />
             <line
-              x1={CX - R_PAD + 6}
+              x1={CX - R_PAD + 7}
               y1={CY}
-              x2={CX + R_PAD - 6}
+              x2={CX + R_PAD - 7}
               y2={CY}
               stroke="var(--border-subtle)"
-              strokeWidth="1"
+              strokeWidth="0.9"
             />
             <line
               x1={CX}
-              y1={CY - R_PAD + 6}
+              y1={CY - R_PAD + 7}
               x2={CX}
-              y2={CY + R_PAD - 6}
+              y2={CY + R_PAD - 7}
               stroke="var(--border-subtle)"
-              strokeWidth="1"
+              strokeWidth="0.9"
             />
             <circle
               cx={CX}
               cy={CY}
-              r="2.2"
+              r="2"
               fill="none"
-              stroke="var(--text-muted)"
-              strokeWidth="1"
+              stroke="var(--text-dim)"
+              strokeWidth="0.9"
             />
 
-            {/* Attached Preset Waypoint Dots & Crisp >= 9.5px Pills */}
-            {presetMarkers.map(({ preset, p, lx, ly, pillW }) => {
-              const isActive = preset.id === activeSpotId;
-              const st = getSpotStateVisual(preset.last_state, t);
-              return (
-                <g key={`pad-${preset.id}`} className="pointer-events-none">
-                  <line
-                    x1={p.x}
-                    y1={p.y}
-                    x2={lx}
-                    y2={ly}
-                    stroke={
-                      isActive ? 'var(--sem-brand-border)' : 'var(--border-strong)'
-                    }
-                    strokeWidth="0.9"
-                  />
-                  <circle
-                    cx={p.x}
-                    cy={p.y}
-                    r={isActive ? 3.8 : 2.8}
-                    fill={st.dotColor}
-                    stroke="var(--surface-card)"
-                    strokeWidth="1.2"
-                  />
-                  <rect
-                    x={lx - pillW / 2}
-                    y={ly - 7}
-                    width={pillW}
-                    height="14"
-                    rx="7"
-                    fill="var(--surface-card)"
-                    stroke={
-                      isActive ? 'var(--sem-brand-solid)' : 'var(--border-strong)'
-                    }
-                    strokeWidth={isActive ? '1.1' : '0.8'}
-                  />
-                  <text
-                    x={lx}
-                    y={ly + 3.2}
-                    textAnchor="middle"
-                    className="telemetry-num text-[9.5px] font-semibold"
-                    fill={
-                      isActive ? 'var(--sem-brand-text)' : 'var(--text-primary)'
-                    }
-                  >
-                    {preset.id}
-                  </text>
-                </g>
-              );
-            })}
+            {/* Subtle Center-Bottom Instrument Stamp (keeps ticks cleanly separated from degree bezel) */}
+            <text
+              x={CX}
+              y={CY + R_PAD - 10}
+              textAnchor="middle"
+              className="num-mono fill-[var(--text-dim)] text-[9.5px] font-medium tracking-[0.06em]"
+            >
+              MID 2048
+            </text>
 
             {/* Hover Preview Crosshair */}
             {hoverAim && canCommand && (
@@ -602,7 +677,7 @@ export function GimbalCompass({
               className="pointer-events-none"
               style={{
                 transform: `translate3d(${livePad.dx.toFixed(2)}px, ${livePad.dy.toFixed(2)}px, 0)`,
-                transition: 'transform 200ms var(--ease-settle)',
+                transition: 'transform 320ms var(--spring-snappy)',
               }}
             >
               {moving && torqueEnabled && (
@@ -618,10 +693,10 @@ export function GimbalCompass({
               <circle
                 cx={CX}
                 cy={CY}
-                r="5.5"
+                r="5"
                 fill={accentStroke}
                 stroke="var(--surface-card)"
-                strokeWidth="2"
+                strokeWidth="1.8"
               />
             </g>
 
@@ -649,8 +724,12 @@ export function GimbalCompass({
           </svg>
         </div>
 
-        {/* Keyboard-Accessible Vertical Pitch Elevation Bar */}
-        <div className="flex flex-col items-center select-none">
+        {/* Slim Calibrated Vertical Pitch Inclinometer (48–52px column, centered PITCH header) */}
+        <div className="flex w-[52px] flex-col items-center gap-1 select-none">
+          <span className="type-micro text-center text-[var(--text-muted)]">
+            {t('俯仰', 'PITCH')}
+          </span>
+
           <svg
             ref={pitchSvgRef}
             viewBox={`0 0 ${P_VIEW_W} ${P_VIEW_H}`}
@@ -662,9 +741,9 @@ export function GimbalCompass({
             aria-valuenow={Math.round(pitch)}
             aria-valuetext={`${Math.round(pitch)} (${formatSignedDeg(effectivePitchDeg)})`}
             aria-disabled={!torqueEnabled}
-            className={`h-[208px] w-[66px] touch-none rounded-[var(--radius-sm)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sem-brand-solid)] sm:h-[218px] ${
+            className={`squircle-xs h-[188px] w-[52px] touch-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:h-[196px] ${
               !torqueEnabled
-                ? 'cursor-not-allowed opacity-75'
+                ? 'cursor-not-allowed opacity-70'
                 : isWriteLocked
                   ? 'cursor-pointer'
                   : 'cursor-ns-resize'
@@ -675,47 +754,49 @@ export function GimbalCompass({
             onPointerCancel={handlePitchPointerCancel}
             onKeyDown={handlePitchKeyDown}
           >
-            <text
-              x="28"
-              y="14"
-              textAnchor="middle"
-              className="fill-[var(--text-secondary)] text-[9.5px] font-semibold tracking-[0.04em]"
-            >
-              {t('俯仰', 'PITCH')}
-            </text>
+            {/* ±45° Corridor Operating Zone Bracket */}
+            <path
+              d={`M 9 ${corridorTopY} L 5 ${corridorTopY} L 5 ${corridorBotY} L 9 ${corridorBotY}`}
+              fill="none"
+              stroke="var(--border-strong)"
+              strokeWidth="1"
+              strokeLinecap="round"
+            />
 
-            {/* Elevation Scale Ticks (+90°, 0°, -90°) */}
+            {/* Graduated Elevation Ticks (+90°, ±45°, 0°, -90°) */}
             {pitchTicks.map((tick) => (
               <g key={tick.deg}>
                 <line
-                  x1={tick.major ? 10 : 14}
+                  x1={tick.major ? 8 : 11}
                   y1={tick.y}
-                  x2={21}
+                  x2={14.5}
                   y2={tick.y}
                   stroke={
                     tick.deg === 0
                       ? accentStroke
-                      : tick.major
+                      : tick.corridor
                         ? 'var(--text-secondary)'
-                        : 'var(--border-strong)'
+                        : tick.major
+                          ? 'var(--text-muted)'
+                          : 'var(--border-strong)'
                   }
-                  strokeWidth={tick.deg === 0 ? 1.6 : tick.major ? 1.1 : 0.75}
+                  strokeWidth={tick.deg === 0 ? 1.5 : tick.major ? 1.1 : 0.7}
                   strokeLinecap="round"
                 />
                 {tick.deg === 90 && (
                   <text
-                    x="37"
+                    x="27"
                     y={tick.y + 3.2}
-                    className="telemetry-num fill-[var(--text-secondary)] text-[9.5px]"
+                    className="num-mono fill-[var(--text-secondary)] text-[9.5px]"
                   >
                     +90°
                   </text>
                 )}
                 {tick.deg === 0 && (
                   <text
-                    x="37"
+                    x="27"
                     y={tick.y + 3.2}
-                    className="telemetry-num text-[9.5px] font-semibold"
+                    className="num-mono text-[9.5px] font-semibold"
                     fill={
                       torqueEnabled
                         ? 'var(--sem-brand-text)'
@@ -727,9 +808,9 @@ export function GimbalCompass({
                 )}
                 {tick.deg === -90 && (
                   <text
-                    x="37"
+                    x="27"
                     y={tick.y + 3.2}
-                    className="telemetry-num fill-[var(--text-secondary)] text-[9.5px]"
+                    className="num-mono fill-[var(--text-secondary)] text-[9.5px]"
                   >
                     -90°
                   </text>
@@ -737,117 +818,120 @@ export function GimbalCompass({
               </g>
             ))}
 
-            {/* Vertical Track */}
+            {/* Slim Machined Vertical Channel */}
             <rect
-              x="25"
+              x={P_TRACK_X - 2}
               y={P_TOP}
-              width="6"
+              width="4"
               height={P_BOTTOM - P_TOP}
-              rx="3"
+              rx="2"
               fill="var(--bg-segmented)"
             />
 
-            {/* Positive (Up) Pitch Fill — GPU scaleY() */}
+            {/* Positive (Up) Pitch Vernier Fill — GPU scaleY() */}
             <rect
-              x="25"
+              x={P_TRACK_X - 2}
               y={P_TOP}
-              width="6"
+              width="4"
               height={P_HALF}
-              rx="3"
+              rx="2"
               fill={accentStroke}
               style={{
-                transformOrigin: `28px ${P_MID}px`,
+                transformOrigin: `${P_TRACK_X}px ${P_MID}px`,
                 transform: `scaleY(${pitchNorm > 0 ? pitchNorm : 0})`,
                 transition: 'transform 200ms var(--ease-settle)',
               }}
             />
 
-            {/* Negative (Down) Pitch Fill — GPU scaleY() */}
+            {/* Negative (Down) Pitch Vernier Fill — GPU scaleY() */}
             <rect
-              x="25"
+              x={P_TRACK_X - 2}
               y={P_MID}
-              width="6"
+              width="4"
               height={P_HALF}
-              rx="3"
+              rx="2"
               fill={accentStroke}
               style={{
-                transformOrigin: `28px ${P_MID}px`,
+                transformOrigin: `${P_TRACK_X}px ${P_MID}px`,
                 transform: `scaleY(${pitchNorm < 0 ? Math.abs(pitchNorm) : 0})`,
                 transition: 'transform 200ms var(--ease-settle)',
               }}
             />
 
-            {/* 2048 Center Reference Line */}
+            {/* 0° Center Hairline */}
             <line
-              x1="23"
+              x1={P_TRACK_X - 4}
               y1={P_MID}
-              x2="33"
+              x2={P_TRACK_X + 4}
               y2={P_MID}
               stroke="var(--surface-card)"
-              strokeWidth="1.4"
+              strokeWidth="1.2"
             />
 
-            {/* GPU-Translated Pitch Thumb Indicator */}
-            <circle
-              cx="28"
-              cy={P_MID}
-              r="5.2"
-              fill={accentStroke}
-              stroke="var(--surface-card)"
-              strokeWidth="2"
+            {/* Machined Notched Thumb — GPU translate3d() */}
+            <g
               style={{
                 transform: `translate3d(0, ${pitchOffsetPx.toFixed(2)}px, 0)`,
-                transition: 'transform 200ms var(--ease-settle)',
+                transition: 'transform 320ms var(--spring-snappy)',
               }}
-            />
-
-            <text
-              x="28"
-              y="212"
-              textAnchor="middle"
-              className="telemetry-num fill-[var(--text-primary)] text-[10px] font-semibold"
             >
-              {formatSignedDeg(effectivePitchDeg)}
-            </text>
+              <rect
+                x={P_TRACK_X - 7}
+                y={P_MID - 3.5}
+                width="14"
+                height="7"
+                rx="2.5"
+                fill={accentStroke}
+                stroke="var(--surface-card)"
+                strokeWidth="1.4"
+              />
+              <line
+                x1={P_TRACK_X - 3.5}
+                y1={P_MID}
+                x2={P_TRACK_X + 3.5}
+                y2={P_MID}
+                stroke="var(--surface-card)"
+                strokeWidth="1"
+                strokeLinecap="round"
+              />
+            </g>
           </svg>
+
+          <span className="num-mono text-[11px] font-semibold text-[var(--text-primary)]">
+            {formatSignedDeg(effectivePitchDeg)}
+          </span>
         </div>
       </div>
 
-      {/* Live Interactive / Freewheel / Auth Status Footer */}
-      <div className="telemetry-num flex min-h-[22px] items-center justify-center text-[11px]">
-        {!torqueEnabled ? (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--sem-warn-border)] bg-[var(--sem-warn-tint)] px-2.5 py-0.5 font-sans font-medium text-[var(--sem-warn-text)]">
-            <Unlock className="h-3 w-3 shrink-0" />
-            <span>
-              {t('自由释放模式 · 点击瞄准已锁定', 'Freewheel mode · Click-to-aim locked')}
-            </span>
-          </span>
-        ) : isWriteLocked ? (
+      {/* Calm Single-Line Compass Footer (zero duplicate Freewheel banner) */}
+      <div className="flex min-h-[22px] items-center justify-center text-[11px]">
+        {isWriteLocked && torqueEnabled ? (
           <button
             type="button"
             onClick={promptAuth}
-            className="motion-press inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 py-0.5 font-sans font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="apple-press squircle-xs inline-flex cursor-pointer items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--surface-control)] px-2.5 py-0.5 font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:text-[var(--text-primary)]"
           >
             <Lock className="h-3 w-3 shrink-0" />
             <span>
               {t('只读预览 · 登录管理员后可点击瞄准', 'Read-only · Sign in to aim')}
             </span>
           </button>
-        ) : hoverAim ? (
+        ) : hoverAim && canCommand ? (
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--sem-brand-border)] bg-[var(--sem-brand-tint)] px-2.5 py-0.5 text-[var(--sem-brand-text)]">
             <Crosshair className="h-3 w-3 shrink-0" />
             <span>
-              {t(
-                `瞄准 偏航 ${hoverAim.yaw} · 俯仰 ${hoverAim.pitch}`,
-                `Aim Yaw ${hoverAim.yaw} · Pitch ${hoverAim.pitch}`
-              )}
+              {t('瞄准 偏航', 'Aim Yaw')}{' '}
+              <span className="num-mono font-semibold">{hoverAim.yaw}</span>
+              {' · '}
+              {t('俯仰', 'Pitch')}{' '}
+              <span className="num-mono font-semibold">{hoverAim.pitch}</span>
             </span>
           </span>
         ) : (
-          <span className="font-sans text-[var(--text-muted)]">
+          <span className="text-[var(--text-muted)]">
             {t(
               '点击或拖动表盘瞄准 · 俯仰条支持方向键',
-              'Click or drag dial to aim · Pitch bar supports arrow keys'
+              'Click or drag dial to aim · Arrow keys adjust pitch'
             )}
           </span>
         )}

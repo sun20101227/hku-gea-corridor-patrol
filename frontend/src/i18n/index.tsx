@@ -234,7 +234,7 @@ export function localizeMatchMethod(
     return locale === 'zh' ? '手动点位' : 'Manual Spot';
   }
   if (key === 'pose') {
-    return locale === 'zh' ? '云台位置' : 'Gimbal Pose';
+    return locale === 'zh' ? '云台姿态' : 'Pose';
   }
   return locale === 'zh' ? '未匹配' : 'Unmatched';
 }

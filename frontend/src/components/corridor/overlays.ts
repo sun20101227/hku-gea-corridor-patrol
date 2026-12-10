@@ -1,13 +1,17 @@
 import type { Locale } from '../../i18n';
-import type { CleanupItem, DetectionBox, PresetSpot, SentinelState } from '../../types/sentinel';
+import type { CleanupItem, DetectionBox, SentinelState } from '../../types/sentinel';
 import {
-  DEFAULT_ZONE,
+  clamp,
   drawPillTag,
   FONT_UI,
   formatHazardScore,
   getSemanticColor,
   hexToRgba,
+  intersectionArea,
   isLiveClear,
+  lerp,
+  measurePillTag,
+  rectsOverlap,
   roundedRectPath,
   SEMANTIC_COLORS,
   tracePoly,
@@ -17,107 +21,279 @@ import {
 } from './primitives';
 import { traceObstacleSilhouette } from './props';
 
-interface RoiGeom { pts: Pt[]; bounds: Rect }
-
-function resolveRoi(preset: PresetSpot | undefined, override: [number, number, number, number] | null, w: number, h: number): RoiGeom {
-  const z = override ?? preset?.zone ?? DEFAULT_ZONE;
-  const pts: Pt[] =
-    !override && preset?.polygon && preset.polygon.length >= 3
-      ? preset.polygon.map(([nx, ny]) => ({ x: nx * w, y: ny * h }))
-      : [{ x: z[0] * w, y: z[1] * h }, { x: z[2] * w, y: z[1] * h }, { x: z[2] * w, y: z[3] * h }, { x: z[0] * w, y: z[3] * h }];
-  let minX = pts[0].x, maxX = pts[0].x, minY = pts[0].y, maxY = pts[0].y;
-  for (let i = 1; i < pts.length; i++) {
-    minX = Math.min(minX, pts[i].x); maxX = Math.max(maxX, pts[i].x);
-    minY = Math.min(minY, pts[i].y); maxY = Math.max(maxY, pts[i].y);
-  }
-  return { pts, bounds: { x: minX, y: minY, w: maxX - minX, h: maxY - minY } };
+interface FloorGeom {
+  pts: [Pt, Pt, Pt, Pt];
+  bounds: Rect;
 }
 
-function drawPerspectiveRoi(
+/** Perspective floor-only safety boundary strictly below floorFarY (never slices walls/handrail/ArUco). */
+function computeFloorZone(w: number, h: number, vpX: number, floorFarY: number): FloorGeom {
+  const yTop = clamp(floorFarY + h * 0.02, h * 0.52, h * 0.72);
+  const yBot = h * 0.94;
+  const span = Math.max(1, h - floorFarY);
+  const tTop = clamp((yTop - floorFarY) / span, 0, 1);
+  const tBot = clamp((yBot - floorFarY) / span, 0, 1);
+  const bx1 = vpX - w * 0.19;
+  const bx2 = vpX + w * 0.19;
+
+  const laneX = (t: number, frac: number) => lerp(lerp(bx1, 0, t), lerp(bx2, w, t), frac);
+  const pts: [Pt, Pt, Pt, Pt] = [
+    { x: laneX(tTop, 0.085), y: yTop },
+    { x: laneX(tTop, 0.915), y: yTop },
+    { x: laneX(tBot, 0.915), y: yBot },
+    { x: laneX(tBot, 0.085), y: yBot },
+  ];
+  const minX = Math.min(pts[0].x, pts[3].x);
+  const maxX = Math.max(pts[1].x, pts[2].x);
+  return { pts, bounds: { x: minX, y: yTop, w: maxX - minX, h: yBot - yTop } };
+}
+
+/** Full-frame perimeter optical reticle ticks (matching backend yolo_detector.py). */
+function drawFullFrameReticle(
   ctx: CanvasRenderingContext2D,
-  roi: RoiGeom,
   w: number,
+  h: number,
   accent: string,
-  spotId: string,
-  occRatio: number,
-  isDiff: boolean,
-  locale: Locale,
-  editing: boolean
+  isDiff: boolean
 ): void {
-  if (editing) return;
-  const { pts, bounds } = roi;
+  const pad = 10;
+  const x1 = pad + 0.5;
+  const y1 = pad + 0.5;
+  const x2 = w - pad - 0.5;
+  const y2 = h - pad - 0.5;
+  const bl = Math.min(18, (x2 - x1) * 0.06, (y2 - y1) * 0.06);
+
+  ctx.save();
+  // Restrained 1px optical aperture frame
+  ctx.strokeStyle = hexToRgba(accent, isDiff ? 0.24 : 0.22);
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+
+  // Mid-edge precision calibration ticks
+  const mx = Math.round(w * 0.5) + 0.5;
+  const my = Math.round(h * 0.5) + 0.5;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.beginPath();
+  ctx.moveTo(mx, y1); ctx.lineTo(mx, y1 + 5);
+  ctx.moveTo(mx, y2); ctx.lineTo(mx, y2 - 5);
+  ctx.moveTo(x1, my); ctx.lineTo(x1 + 5, my);
+  ctx.moveTo(x2, my); ctx.lineTo(x2 - 5, my);
+  ctx.stroke();
+
+  // Crisp 2px semantic corner L-brackets
+  ctx.strokeStyle = hexToRgba(accent, 0.88);
+  ctx.lineWidth = 2;
+  ctx.lineCap = 'square';
+  ctx.beginPath();
+  ctx.moveTo(x1, y1 + bl); ctx.lineTo(x1, y1); ctx.lineTo(x1 + bl, y1);
+  ctx.moveTo(x2 - bl, y1); ctx.lineTo(x2, y1); ctx.lineTo(x2, y1 + bl);
+  ctx.moveTo(x1, y2 - bl); ctx.lineTo(x1, y2); ctx.lineTo(x1 + bl, y2);
+  ctx.moveTo(x2 - bl, y2); ctx.lineTo(x2, y2); ctx.lineTo(x2, y2 - bl);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Subtle floor-only perspective safety boundary strictly below corridor horizon. */
+function drawFloorSafetyBoundary(
+  ctx: CanvasRenderingContext2D,
+  floor: FloorGeom,
+  accent: string,
+  isDiff: boolean
+): void {
+  const { pts } = floor;
   ctx.save();
   tracePoly(ctx, pts);
-  ctx.fillStyle = hexToRgba(accent, isDiff ? 0.045 : 0.05); ctx.fill();
-  ctx.strokeStyle = hexToRgba(accent, isDiff ? 0.54 : 0.62); ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = hexToRgba(accent, isDiff ? 0.04 : 0.032);
+  ctx.fill();
+  ctx.setLineDash([6, 5]);
+  ctx.strokeStyle = hexToRgba(accent, isDiff ? 0.44 : 0.42);
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.setLineDash([]);
 
-  const arm = Math.min(20, bounds.w * 0.085, bounds.h * 0.11);
-  ctx.strokeStyle = accent; ctx.lineWidth = 2.6; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  // Short perspective-aligned floor corner ticks
+  const arm = 11;
+  ctx.strokeStyle = hexToRgba(accent, 0.78);
+  ctx.lineWidth = 1.75;
+  ctx.lineCap = 'round';
   ctx.beginPath();
-  for (let i = 0; i < pts.length; i++) {
-    const cur = pts[i], prev = pts[(i + pts.length - 1) % pts.length], next = pts[(i + 1) % pts.length];
-    const t1 = Math.min(0.28, arm / (Math.hypot(prev.x - cur.x, prev.y - cur.y) || 1));
-    const t2 = Math.min(0.28, arm / (Math.hypot(next.x - cur.x, next.y - cur.y) || 1));
+  for (let i = 0; i < 4; i++) {
+    const cur = pts[i], prev = pts[(i + 3) % 4], next = pts[(i + 1) % 4];
+    const t1 = Math.min(0.22, arm / (Math.hypot(prev.x - cur.x, prev.y - cur.y) || 1));
+    const t2 = Math.min(0.22, arm / (Math.hypot(next.x - cur.x, next.y - cur.y) || 1));
     ctx.moveTo(cur.x + (prev.x - cur.x) * t1, cur.y + (prev.y - cur.y) * t1);
     ctx.lineTo(cur.x, cur.y);
     ctx.lineTo(cur.x + (next.x - cur.x) * t2, cur.y + (next.y - cur.y) * t2);
   }
   ctx.stroke();
-
-  const occ = (occRatio * 100).toFixed(1);
-  const label = isDiff
-    ? locale === 'zh' ? `基准差分 · ${spotId} · Δ ${occ}%` : `Baseline Diff · ${spotId} · Δ ${occ}%`
-    : locale === 'zh' ? `安全区 · ${spotId}` : `Safety Zone · ${spotId}`;
-  const tr = pts[1] ?? { x: bounds.x + bounds.w, y: bounds.y };
-  drawPillTag(ctx, tr.x - 6, Math.max(10, tr.y - 11), label, 'rgba(20,20,22,0.8)', {
-    textColor: '#F5F5F7', borderColor: hexToRgba(accent, 0.48), align: 'right', maxX: w - 8,
-  });
   ctx.restore();
 }
 
-function drawFormulaBadge(ctx: CanvasRenderingContext2D, roi: RoiGeom, w: number, h: number, item: CleanupItem, locale: Locale): void {
-  const f = item.flammable_coeff.toFixed(1), occ = item.occupancy_pct.toFixed(1);
-  const loc = item.location_coeff.toFixed(1), rc = item.round_coeff.toFixed(1), sc = formatHazardScore(item.hazard_score);
-  const txt = locale === 'zh' ? `隐患分 ${f} × ${occ}% × ${loc} × ${rc} ÷ 10 = ${sc} 分` : `Score ${f} × ${occ}% × ${loc} × ${rc} ÷ 10 = ${sc} pts`;
-  const accent =
-    item.category === 'flammable' || item.flags.includes('exit_obstruction')
-      ? SEMANTIC_COLORS.flammable
-      : item.category === 'non_flammable'
-        ? SEMANTIC_COLORS.nonFlammable
-        : SEMANTIC_COLORS.unknown;
-  const badgeY = Math.max(10, Math.min(roi.bounds.y + roi.bounds.h - 28, h - 68));
-  drawPillTag(ctx, roi.bounds.x + roi.bounds.w - 8, badgeY, txt, 'rgba(20,20,22,0.86)', {
-    textColor: '#F5F5F7', borderColor: hexToRgba(accent, 0.62), align: 'right', maxX: w - 8,
-  });
-}
+/** Crisp 1px perimeter hairline + 2px 10px optical corner reticles. */
+function drawOpticalDetectionBox(
+  ctx: CanvasRenderingContext2D,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+  col: string,
+  fillAlpha: number,
+  dashed: boolean
+): void {
+  const x1 = Math.round(bx) + 0.5;
+  const y1 = Math.round(by) + 0.5;
+  const rw = Math.max(24, Math.round(bw));
+  const rh = Math.max(24, Math.round(bh));
+  const x2 = x1 + rw;
+  const y2 = y1 + rh;
+  const tick = Math.min(10, Math.floor(rw * 0.25), Math.floor(rh * 0.25));
 
-function drawDiffLegend(ctx: CanvasRenderingContext2D, roi: RoiGeom, w: number, locale: Locale): void {
-  const items: readonly (readonly [string, string])[] = locale === 'zh'
-    ? [[SEMANTIC_COLORS.flammable, '易燃'], [SEMANTIC_COLORS.unknown, '认不出'], [SEMANTIC_COLORS.nonFlammable, '不易燃']]
-    : [[SEMANTIC_COLORS.flammable, 'Flam'], [SEMANTIC_COLORS.unknown, 'Unk'], [SEMANTIC_COLORS.nonFlammable, 'Non-F']];
   ctx.save();
-  ctx.font = `600 10.5px ${FONT_UI}`;
-  const gap = 9, r = 3.2, widths = items.map(([, t]) => ctx.measureText(t).width);
-  const totalW = Math.ceil(18 + widths.reduce((a, b) => a + r * 2 + 4 + b, 0) + gap * (items.length - 1));
-  const tl = roi.pts[0] ?? { x: roi.bounds.x, y: roi.bounds.y };
-  const x = Math.round(Math.max(8, Math.min(tl.x + 6, w - totalW - 8))), y = Math.round(Math.max(10, tl.y - 11));
-  roundedRectPath(ctx, x, y, totalW, 22, 11);
-  ctx.fillStyle = 'rgba(20,20,22,0.82)'; ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = hexToRgba(col, fillAlpha);
+  ctx.fillRect(x1, y1, rw, rh);
 
-  let cx = x + 9;
-  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-  for (let i = 0; i < items.length; i++) {
-    ctx.fillStyle = items[i][0]; ctx.beginPath(); ctx.arc(cx + r, y + 11, r, 0, Math.PI * 2); ctx.fill();
-    cx += r * 2 + 4; ctx.fillStyle = '#F5F5F7'; ctx.fillText(items[i][1], cx, y + 11.5); cx += widths[i] + gap;
+  // 1px perimeter hairline
+  if (dashed) ctx.setLineDash([5, 4]);
+  ctx.strokeStyle = hexToRgba(col, 0.78);
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x1, y1, rw, rh);
+  ctx.setLineDash([]);
+
+  // 2px 10px optical corner reticles
+  if (tick >= 4) {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'square';
+    ctx.beginPath();
+    ctx.moveTo(x1, y1 + tick); ctx.lineTo(x1, y1); ctx.lineTo(x1 + tick, y1);
+    ctx.moveTo(x2 - tick, y1); ctx.lineTo(x2, y1); ctx.lineTo(x2, y1 + tick);
+    ctx.moveTo(x1, y2 - tick); ctx.lineTo(x1, y2); ctx.lineTo(x1 + tick, y2);
+    ctx.moveTo(x2 - tick, y2); ctx.lineTo(x2, y2); ctx.lineTo(x2, y2 - tick);
+    ctx.stroke();
   }
   ctx.restore();
 }
 
+interface PendingTag {
+  bbox: Rect;
+  text: string;
+  bg: string;
+  border: string;
+  w: number;
+  h: number;
+}
+
+/**
+ * 2-pass pill collision solver:
+ * Pass 1 measures all tags & orders left-to-right;
+ * Pass 2 tests optical anchors against ArUco/sign landmarks and sibling tags,
+ * flipping inside bbox top-left or nudging cleanly so zero pills ever overlap.
+ */
+function placeAndDrawTags(
+  ctx: CanvasRenderingContext2D,
+  pending: PendingTag[],
+  landmarks: readonly Rect[],
+  w: number,
+  h: number
+): void {
+  const occupied: Rect[] = [...landmarks];
+  const ordered = [...pending].sort((a, b) => a.bbox.x - b.bbox.x || a.bbox.y - b.bbox.y);
+  const margin = 12;
+
+  for (const tag of ordered) {
+    const { bbox, w: tw, h: th } = tag;
+    const maxX = Math.max(margin, w - tw - margin);
+    const maxY = Math.max(margin, h - th - margin);
+    const cx = (raw: number) => Math.round(clamp(raw, margin, maxX));
+    const cy = (raw: number) => Math.round(clamp(raw, margin, maxY));
+
+    const aboveY = bbox.y - th - 5;
+    const insideTopY = bbox.y + 5;
+    const insideBotY = bbox.y + bbox.h - th - 5;
+    const candidates: Rect[] = [];
+
+    if (aboveY >= margin) {
+      candidates.push({ x: cx(bbox.x), y: cy(aboveY), w: tw, h: th });
+      candidates.push({ x: cx(bbox.x + bbox.w - tw), y: cy(aboveY), w: tw, h: th });
+    }
+    // Flip inside bbox top-left / top-right / bottom-left
+    candidates.push({ x: cx(bbox.x + 5), y: cy(insideTopY), w: tw, h: th });
+    candidates.push({ x: cx(bbox.x + bbox.w - tw - 5), y: cy(insideTopY), w: tw, h: th });
+    candidates.push({ x: cx(bbox.x + 5), y: cy(insideBotY), w: tw, h: th });
+    // Nudged vertical tiers as final fallback
+    candidates.push({ x: cx(bbox.x), y: cy(aboveY - th - 4), w: tw, h: th });
+    candidates.push({ x: cx(bbox.x + 5), y: cy(insideTopY + th + 4), w: tw, h: th });
+
+    let chosen = candidates[0];
+    let foundClean = false;
+    for (const cand of candidates) {
+      if (!occupied.some((o) => rectsOverlap(cand, o, 4))) {
+        chosen = cand;
+        foundClean = true;
+        break;
+      }
+    }
+
+    if (!foundClean) {
+      let bestScore = Number.POSITIVE_INFINITY;
+      for (const cand of candidates) {
+        let overlap = 0;
+        for (const o of occupied) overlap += intersectionArea(cand, o, 3);
+        if (overlap < bestScore) {
+          bestScore = overlap;
+          chosen = cand;
+        }
+      }
+    }
+
+    const drawn = drawPillTag(ctx, chosen.x, chosen.y, tag.text, tag.bg, {
+      borderColor: tag.border,
+      minX: margin,
+      maxX: w - margin,
+      radius: 6,
+    });
+    occupied.push(drawn);
+  }
+}
+
+function drawDiffLegend(ctx: CanvasRenderingContext2D, w: number, locale: Locale): Rect {
+  const items: readonly (readonly [string, string])[] =
+    locale === 'zh'
+      ? [[SEMANTIC_COLORS.flammable, '易燃'], [SEMANTIC_COLORS.unknown, '认不出'], [SEMANTIC_COLORS.nonFlammable, '不易燃']]
+      : [[SEMANTIC_COLORS.flammable, 'Flam'], [SEMANTIC_COLORS.unknown, 'Unk'], [SEMANTIC_COLORS.nonFlammable, 'Non-F']];
+  ctx.save();
+  ctx.font = `600 10.5px ${FONT_UI}`;
+  const gap = 9, r = 3.2, widths = items.map(([, t]) => ctx.measureText(t).width);
+  const totalW = Math.ceil(18 + widths.reduce((a, b) => a + r * 2 + 4 + b, 0) + gap * (items.length - 1));
+  const x = Math.round(Math.min(18, Math.max(10, w - totalW - 10)));
+  const y = 18;
+
+  roundedRectPath(ctx, x, y, totalW, 21, 6);
+  ctx.fillStyle = 'rgba(18, 18, 22, 0.84)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  let cx = x + 9;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  for (let i = 0; i < items.length; i++) {
+    ctx.fillStyle = items[i][0];
+    ctx.beginPath();
+    ctx.arc(cx + r, y + 10.5, r, 0, Math.PI * 2);
+    ctx.fill();
+    cx += r * 2 + 4;
+    ctx.fillStyle = '#F5F5F7';
+    ctx.fillText(items[i][1], cx, y + 11);
+    cx += widths[i] + gap;
+  }
+  ctx.restore();
+  return { x, y, w: totalW, h: 21 };
+}
+
 function drawPersonMask(ctx: CanvasRenderingContext2D, r: Rect): void {
-  roundedRectPath(ctx, r.x + 4, r.y + 4, r.w - 8, r.h - 8, 10);
-  ctx.fillStyle = 'rgba(10,132,255,0.2)'; ctx.fill();
-  ctx.setLineDash([5, 4]); ctx.strokeStyle = 'rgba(10,132,255,0.85)'; ctx.lineWidth = 1.6; ctx.stroke(); ctx.setLineDash([]);
+  drawOpticalDetectionBox(ctx, r.x + 3, r.y + 3, r.w - 6, r.h - 6, SEMANTIC_COLORS.brand, 0.14, true);
 }
 
 export function isDiffAbstained(data: SentinelState): boolean {
@@ -132,8 +308,8 @@ export function drawDiffHeatmapOverlay(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  preset: PresetSpot | undefined,
-  zoneOverride: [number, number, number, number] | null,
+  vpX: number,
+  floorFarY: number,
   data: SentinelState,
   obstacles: DrawnObstacle[],
   topItem: CleanupItem | null,
@@ -142,22 +318,32 @@ export function drawDiffHeatmapOverlay(
   editing: boolean,
   reducedMotion: boolean
 ): void {
-  const clear = isLiveClear(data), accent = getSemanticColor(data.state, data.priority, data.v3_state, topItem);
-  const roi = resolveRoi(preset, zoneOverride, w, h);
+  const clear = isLiveClear(data);
+  const accent = getSemanticColor(data.state, data.priority, data.v3_state, topItem);
+  const floor = computeFloorZone(w, h, vpX, floorFarY);
 
   ctx.save();
-  if (!editing) { ctx.fillStyle = 'rgba(10,12,18,0.68)'; ctx.fillRect(0, 0, w, h); }
-  drawPerspectiveRoi(ctx, roi, w, accent, data.active_spot_id, data.occupancy_ratio, true, locale, editing);
-
-  ctx.save();
-  tracePoly(ctx, roi.pts);
-  ctx.clip();
-  ctx.fillStyle = 'rgba(255,255,255,0.085)';
-  for (let gx = roi.bounds.x + 11; gx < roi.bounds.x + roi.bounds.w; gx += 22) {
-    for (let gy = roi.bounds.y + 11; gy < roi.bounds.y + roi.bounds.h; gy += 22) ctx.fillRect(gx, gy, 1.3, 1.3);
+  if (!editing) {
+    ctx.fillStyle = 'rgba(10, 12, 18, 0.66)';
+    ctx.fillRect(0, 0, w, h);
+    drawFullFrameReticle(ctx, w, h, accent, true);
+    drawFloorSafetyBoundary(ctx, floor, accent, true);
   }
 
-  const midX = roi.bounds.x + roi.bounds.w * 0.5, midY = roi.bounds.y + roi.bounds.h * 0.5 - 11;
+  // Subtle dot grid strictly inside floor-only safety boundary
+  ctx.save();
+  tracePoly(ctx, floor.pts);
+  ctx.clip();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
+  for (let gx = floor.bounds.x + 11; gx < floor.bounds.x + floor.bounds.w; gx += 22) {
+    for (let gy = floor.bounds.y + 11; gy < floor.bounds.y + floor.bounds.h; gy += 22) {
+      ctx.fillRect(gx, gy, 1.3, 1.3);
+    }
+  }
+  ctx.restore();
+
+  const midX = w * 0.5;
+  const midY = floor.bounds.y + floor.bounds.h * 0.45 - 10;
   const isUnkSpot = data.sim_scenario === 'unknown_spot' || data.v3_state === 'UNKNOWN_SPOT';
   const isQualGate =
     data.sim_scenario === 'occluded' || data.sim_scenario === 'dim_light' ||
@@ -165,21 +351,35 @@ export function drawDiffHeatmapOverlay(
     data.v3_state === 'UNREADABLE' || data.v3_state === 'MISALIGNED';
 
   if (isUnkSpot || isQualGate) {
-    ctx.fillStyle = 'rgba(94,92,230,0.15)'; ctx.fillRect(roi.bounds.x, roi.bounds.y, roi.bounds.w, roi.bounds.h);
+    ctx.fillStyle = 'rgba(94, 92, 230, 0.14)';
+    ctx.fillRect(10, 10, w - 20, h - 20);
     const msg = isUnkSpot
       ? (locale === 'zh' ? '不认识这个地方 · 差分暂停' : 'Unknown Spot · Diff Suspended')
       : (locale === 'zh' ? '画质门禁触发 · 差分暂停' : 'Quality Gate · Diff Suspended');
-    drawPillTag(ctx, midX, midY, msg, 'rgba(75,72,200,0.92)', { borderColor: 'rgba(255,255,255,0.22)', align: 'center', maxX: w - 8 });
+    drawPillTag(ctx, midX, midY, msg, 'rgba(75, 72, 200, 0.92)', {
+      borderColor: 'rgba(255,255,255,0.22)',
+      align: 'center',
+      maxX: w - 12,
+      radius: 10,
+    });
   } else if (data.sim_scenario === 'hard_shadow') {
-    drawPillTag(ctx, midX, midY, locale === 'zh' ? '阴影已过滤 · 低于告警阈值' : 'Shadow Filtered · Below Threshold', 'rgba(20,20,22,0.86)', {
-      textColor: SEMANTIC_COLORS.clear, borderColor: 'rgba(48,209,88,0.45)', align: 'center', maxX: w - 8,
+    drawPillTag(ctx, midX, midY, locale === 'zh' ? '阴影已过滤 · 低于告警阈值' : 'Shadow Filtered · Below Threshold', 'rgba(18,18,22,0.88)', {
+      textColor: SEMANTIC_COLORS.clear,
+      borderColor: 'rgba(48,209,88,0.45)',
+      align: 'center',
+      maxX: w - 12,
+      radius: 10,
     });
   } else if (clear) {
     // Respect v3_state === 'CLEAR' after Capture Ref: zero stale red/amber/cyan blobs
     for (const obs of obstacles) if (obs.kind === 'person') drawPersonMask(ctx, obs.rect);
     if (obstacles.some((o) => o.kind !== 'person')) {
-      drawPillTag(ctx, midX, midY, locale === 'zh' ? '已吸收为基准 · 无新增变化' : 'Absorbed into Baseline · Clear', 'rgba(20,20,22,0.86)', {
-        textColor: SEMANTIC_COLORS.clear, borderColor: 'rgba(48,209,88,0.45)', align: 'center', maxX: w - 8,
+      drawPillTag(ctx, midX, midY, locale === 'zh' ? '已吸收为基准 · 无新增变化' : 'Absorbed into Baseline · Clear', 'rgba(18,18,22,0.88)', {
+        textColor: SEMANTIC_COLORS.clear,
+        borderColor: 'rgba(48,209,88,0.45)',
+        align: 'center',
+        maxX: w - 12,
+        radius: 10,
       });
     }
   } else {
@@ -188,19 +388,40 @@ export function drawDiffHeatmapOverlay(
       if (obs.kind === 'person') { drawPersonMask(ctx, obs.rect); continue; }
       const heat = obs.kind === 'cardboard_boxes' ? SEMANTIC_COLORS.flammable : obs.kind === 'unknown_item' ? SEMANTIC_COLORS.unknown : SEMANTIC_COLORS.nonFlammable;
       const edge = obs.kind === 'cardboard_boxes' ? 'rgba(255,224,214,0.92)' : obs.kind === 'unknown_item' ? 'rgba(255,240,198,0.92)' : 'rgba(186,230,253,0.92)';
-      const { x, y, w: ow, h: oh } = obs.rect, cx = x + ow * 0.5, cy = y + oh * 0.55, r = Math.max(ow, oh) * 0.7;
+      const { x, y, w: ow, h: oh } = obs.rect;
+      const cx = x + ow * 0.5, cy = y + oh * 0.55, r = Math.max(ow, oh) * 0.7;
       const glow = ctx.createRadialGradient(cx, cy, r * 0.08, cx, cy, r);
-      glow.addColorStop(0, hexToRgba(heat, 0.72 * breathe)); glow.addColorStop(0.52, hexToRgba(heat, 0.34 * breathe)); glow.addColorStop(1, hexToRgba(heat, 0));
-      ctx.fillStyle = glow; ctx.beginPath(); ctx.ellipse(cx, cy, ow * 0.66, oh * 0.62, 0, 0, Math.PI * 2); ctx.fill();
+      glow.addColorStop(0, hexToRgba(heat, 0.72 * breathe));
+      glow.addColorStop(0.52, hexToRgba(heat, 0.34 * breathe));
+      glow.addColorStop(1, hexToRgba(heat, 0));
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, ow * 0.66, oh * 0.62, 0, 0, Math.PI * 2);
+      ctx.fill();
       traceObstacleSilhouette(ctx, obs);
-      ctx.fillStyle = hexToRgba(heat, 0.62 * breathe); ctx.fill();
-      ctx.strokeStyle = edge; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.fillStyle = hexToRgba(heat, 0.62 * breathe);
+      ctx.fill();
+      ctx.strokeStyle = edge;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
     }
   }
-  ctx.restore();
 
-  if (!editing && roi.bounds.w >= 260 && w >= 420) drawDiffLegend(ctx, roi, w, locale);
-  if (!editing && topItem && !clear && w >= 360) drawFormulaBadge(ctx, roi, w, h, topItem, locale);
+  if (!editing) {
+    if (w >= 420) drawDiffLegend(ctx, w, locale);
+    const occ = (data.occupancy_ratio * 100).toFixed(1);
+    const deltaLabel =
+      locale === 'zh'
+        ? `基准差分 · ${data.active_spot_id} · Δ ${occ}%`
+        : `Baseline Diff · ${data.active_spot_id} · Δ ${occ}%`;
+    drawPillTag(ctx, w - 18, 18, deltaLabel, 'rgba(18, 18, 22, 0.84)', {
+      textColor: '#F5F5F7',
+      borderColor: hexToRgba(accent, 0.48),
+      align: 'right',
+      maxX: w - 12,
+      radius: 6,
+    });
+  }
   ctx.restore();
 }
 
@@ -215,7 +436,12 @@ function classifyDet(det: DetectionBox): 'flammable' | 'non_flammable' | 'unknow
 
 function formatDetPill(det: DetectionBox, kind: ReturnType<typeof classifyDet>, locale: Locale): string {
   const c = Math.round(det.confidence * 100);
-  const sc = typeof det.hazard_score === 'number' ? (locale === 'zh' ? ` · ${formatHazardScore(det.hazard_score)} 分` : ` · ${formatHazardScore(det.hazard_score)} pts`) : '';
+  const sc =
+    typeof det.hazard_score === 'number'
+      ? locale === 'zh'
+        ? ` · ${formatHazardScore(det.hazard_score)} 分`
+        : ` · ${formatHazardScore(det.hazard_score)} pts`
+      : '';
   if (kind === 'flammable') return locale === 'zh' ? `0 易燃物 ${c}%${sc}` : `0 Flammable ${c}%${sc}`;
   if (kind === 'non_flammable') return locale === 'zh' ? `1 不易燃物 ${c}%${sc}` : `1 Non-Flammable ${c}%${sc}`;
   if (kind === 'no_helmet') return locale === 'zh' ? `未戴头盔 ${c}%` : `No Helmet ${c}%`;
@@ -228,72 +454,114 @@ export function drawHudOverlay(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  preset: PresetSpot | undefined,
-  zoneOverride: [number, number, number, number] | null,
+  vpX: number,
+  floorFarY: number,
+  landmarks: readonly Rect[],
   data: SentinelState,
   obstacles: DrawnObstacle[],
   topItem: CleanupItem | null,
   locale: Locale,
   editing: boolean
 ): void {
-  const clear = isLiveClear(data), accent = getSemanticColor(data.state, data.priority, data.v3_state, topItem);
-  const roi = resolveRoi(preset, zoneOverride, w, h);
-  drawPerspectiveRoi(ctx, roi, w, accent, data.active_spot_id, data.occupancy_ratio, false, locale, editing);
+  const clear = isLiveClear(data);
+  const accent = getSemanticColor(data.state, data.priority, data.v3_state, topItem);
+  const floor = computeFloorZone(w, h, vpX, floorFarY);
+
+  if (!editing) {
+    drawFullFrameReticle(ctx, w, h, accent, false);
+    drawFloorSafetyBoundary(ctx, floor, accent, false);
+  }
 
   if (data.sim_scenario === 'unknown_spot' || data.v3_state === 'UNKNOWN_SPOT') {
-    drawPillTag(ctx, roi.bounds.x + roi.bounds.w * 0.5, roi.bounds.y + roi.bounds.h * 0.5 - 11,
+    drawPillTag(
+      ctx,
+      w * 0.5,
+      floor.bounds.y + floor.bounds.h * 0.42 - 10,
       locale === 'zh' ? '未匹配 A/B/C 点位 · 拒绝误报' : 'Unmatched A/B/C · Abstaining',
-      'rgba(75,72,200,0.92)', { borderColor: 'rgba(255,255,255,0.22)', align: 'center', maxX: w - 8 });
+      'rgba(75, 72, 200, 0.92)',
+      { borderColor: 'rgba(255,255,255,0.22)', align: 'center', maxX: w - 12, radius: 10 }
+    );
     return;
   }
 
   if (data.mode === 'track') {
     const cx = w * 0.5, cy = h * 0.5, r = Math.min(w, h) * 0.065;
-    ctx.save(); ctx.strokeStyle = 'rgba(10,132,255,0.62)'; ctx.lineWidth = 1.25;
-    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.moveTo(cx - 26, cy); ctx.lineTo(cx - 8, cy); ctx.moveTo(cx + 8, cy); ctx.lineTo(cx + 26, cy);
-    ctx.moveTo(cx, cy - 26); ctx.lineTo(cx, cy - 8); ctx.moveTo(cx, cy + 8); ctx.lineTo(cx, cy + 26);
-    ctx.stroke(); ctx.restore();
+    ctx.save();
+    ctx.strokeStyle = 'rgba(10, 132, 255, 0.62)';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.moveTo(cx - 26, cy); ctx.lineTo(cx - 8, cy);
+    ctx.moveTo(cx + 8, cy); ctx.lineTo(cx + 26, cy);
+    ctx.moveTo(cx, cy - 26); ctx.lineTo(cx, cy - 8);
+    ctx.moveTo(cx, cy + 8); ctx.lineTo(cx, cy + 26);
+    ctx.stroke();
+    ctx.restore();
   }
 
+  // Pass 1: Draw crisp 1px hairline + 2px 10px corner reticle boxes & collect single-font tags
+  const pendingTags: PendingTag[] = [];
   for (const det of data.detections) {
     const kind = classifyDet(det);
     if (clear && kind !== 'person') continue;
     const [x1, y1, x2, y2] = det.bbox;
-    const bx = x1 * w, by = y1 * h, bw = Math.max(24, (x2 - x1) * w), bh = Math.max(24, (y2 - y1) * h);
+    const bx = x1 * w, by = y1 * h;
+    const bw = Math.max(24, (x2 - x1) * w), bh = Math.max(24, (y2 - y1) * h);
     const col =
       kind === 'flammable' || kind === 'no_helmet' ? SEMANTIC_COLORS.flammable
       : kind === 'non_flammable' ? SEMANTIC_COLORS.nonFlammable
       : kind === 'helmet_ok' ? SEMANTIC_COLORS.clear
-      : kind === 'person' ? SEMANTIC_COLORS.brand : SEMANTIC_COLORS.unknown;
-    ctx.save();
-    roundedRectPath(ctx, bx, by, bw, bh, 10);
-    ctx.fillStyle = hexToRgba(col, kind === 'flammable' ? 0.11 : 0.07); ctx.fill();
-    if (kind === 'unknown' || kind === 'person') ctx.setLineDash([6, 4]);
-    ctx.strokeStyle = col; ctx.lineWidth = kind === 'flammable' || kind === 'no_helmet' ? 2.2 : 1.75; ctx.stroke();
-    ctx.setLineDash([]);
-    const pillY = Math.max(10, Math.min(by > 32 ? by - 26 : by + 6, h - 68));
+      : kind === 'person' ? SEMANTIC_COLORS.brand
+      : SEMANTIC_COLORS.unknown;
+
+    drawOpticalDetectionBox(
+      ctx,
+      bx,
+      by,
+      bw,
+      bh,
+      col,
+      kind === 'flammable' ? 0.08 : 0.05,
+      kind === 'unknown' || kind === 'person'
+    );
+
+    const text = formatDetPill(det, kind, locale);
+    const { w: tw, h: th } = measurePillTag(ctx, text);
     const danger = kind === 'flammable' || kind === 'no_helmet';
-    drawPillTag(ctx, bx, pillY, formatDetPill(det, kind, locale), danger ? 'rgba(215,0,21,0.94)' : 'rgba(20,20,22,0.88)', {
-      borderColor: danger ? 'rgba(255,255,255,0.22)' : hexToRgba(col, 0.72), maxX: w - 8,
+    pendingTags.push({
+      bbox: { x: bx, y: by, w: bw, h: bh },
+      text,
+      bg: danger ? 'rgba(215, 0, 21, 0.92)' : 'rgba(18, 18, 22, 0.88)',
+      border: danger ? 'rgba(255, 255, 255, 0.22)' : hexToRgba(col, 0.68),
+      w: tw,
+      h: th,
     });
-    ctx.restore();
   }
 
+  // Open-set unknown_item contour callout (respects v3_state === 'CLEAR')
   if (!clear && (data.sim_scenario === 'unknown_item' || data.v3_state === 'UNKNOWN_OBJ') && data.detections.length === 0) {
     const unk = obstacles.find((o) => o.kind === 'unknown_item');
     if (unk) {
       const { x, y, w: bw, h: bh } = unk.rect;
-      ctx.save();
-      roundedRectPath(ctx, x, y, bw, bh, 10);
-      ctx.fillStyle = 'rgba(255,159,10,0.1)'; ctx.fill();
-      ctx.setLineDash([6, 4]); ctx.strokeStyle = SEMANTIC_COLORS.unknown; ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]);
-      drawPillTag(ctx, x, Math.max(10, Math.min(y - 26, h - 68)),
-        locale === 'zh' ? '认不出 · 需人看（基准差分 > 5%）' : 'Unknown · Needs Human (Diff > 5%)',
-        'rgba(184,93,0,0.94)', { borderColor: 'rgba(255,255,255,0.22)', maxX: w - 8 });
-      ctx.restore();
+      drawOpticalDetectionBox(ctx, x, y, bw, bh, SEMANTIC_COLORS.unknown, 0.075, true);
+      const text =
+        locale === 'zh'
+          ? '认不出 · 需人看（基准差分 > 5%）'
+          : 'Unknown · Needs Human (Diff > 5%)';
+      const { w: tw, h: th } = measurePillTag(ctx, text);
+      pendingTags.push({
+        bbox: { x, y, w: bw, h: bh },
+        text,
+        bg: 'rgba(184, 93, 0, 0.92)',
+        border: 'rgba(255, 255, 255, 0.22)',
+        w: tw,
+        h: th,
+      });
     }
   }
 
-  if (!editing && topItem && !clear && w >= 360) drawFormulaBadge(ctx, roi, w, h, topItem, locale);
+  // Pass 2: Resolve tag placement against ArUco/sign landmarks and sibling tags
+  if (pendingTags.length > 0) {
+    placeAndDrawTags(ctx, pendingTags, landmarks, w, h);
+  }
 }

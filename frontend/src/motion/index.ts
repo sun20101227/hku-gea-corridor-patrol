@@ -1,9 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+  type RefObject,
+} from 'react';
 
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
-const FLIP_SPRING_EASING =
-  'linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 15.9%, 0.873 20.6%, 0.968 25.4%, 1.014 30.8%, 1.024 35.8%, 1.018 42.1%, 1.004 54.3%, 0.999 69.2%, 1)';
+const FLIP_ELASTIC_EASING =
+  'linear(0, 0.008, 0.032 2%, 0.132 4.3%, 0.278 6.8%, 0.692 14.2%, 0.875 18.6%, 0.992 23.2%, 1.042 28.4%, 1.048 33.4%, 1.028 41.2%, 1.005 52.4%, 0.997 66.2%, 1)';
 const FLIP_FALLBACK_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 const FOCUSABLE_SELECTOR = [
@@ -14,6 +22,11 @@ const FOCUSABLE_SELECTOR = [
   'textarea:not([disabled])',
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
+
+interface ScrollRelativePos {
+  left: number;
+  top: number;
+}
 
 /**
  * Module-level active modal stack so global shortcuts know when any dialog is
@@ -45,6 +58,37 @@ export function registerModalLayer(token: symbol = Symbol('modal-layer')): () =>
 }
 
 /**
+ * Progressive View Transition wrapper for smooth spatial route morphs (`#/` <-> `#/analyze`).
+ * Falls back immediately when `startViewTransition` is unavailable or `prefers-reduced-motion` is set.
+ */
+export function startViewTransitionSafe(cb: () => void): void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    cb();
+    return;
+  }
+
+  const prefersReduced =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia(REDUCED_MOTION_QUERY).matches;
+  const doc = document as Document & {
+    startViewTransition?: (updateCallback: () => void) => unknown;
+  };
+
+  if (prefersReduced || typeof doc.startViewTransition !== 'function') {
+    cb();
+    return;
+  }
+
+  try {
+    doc.startViewTransition(() => {
+      cb();
+    });
+  } catch {
+    cb();
+  }
+}
+
+/**
  * Subscribes cleanly to the user's `prefers-reduced-motion: reduce` setting.
  */
 export function useReducedMotion(): boolean {
@@ -73,18 +117,91 @@ export function useReducedMotion(): boolean {
   return reduced;
 }
 
+export interface LiquidGlassSheenBindings<T extends HTMLElement = HTMLElement> {
+  ref: RefObject<T | null>;
+  onPointerMove: (event: PointerEvent<T>) => void;
+  onPointerLeave: (event: PointerEvent<T>) => void;
+}
+
 /**
- * Zero-idle-cost compositor-threaded WAAPI FLIP animation for reordered lists.
- * Tag direct or descendant items inside `containerRef` with `data-flip-key={key}`.
- * Measurements and animations run ONLY when `keys` order actually changes.
+ * Pointer-reactive Liquid Glass specular glare hook paired with `.liquid-glass-interactive`.
+ * Updates `--mx`, `--my`, and `--glass-glare-o` via rAF strictly for fine mouse pointers
+ * (zero React re-renders; automatic no-op on touch or `prefers-reduced-motion`).
+ */
+export function useLiquidGlassSheen<
+  T extends HTMLElement = HTMLDivElement,
+>(): LiquidGlassSheenBindings<T> {
+  const reducedMotion = useReducedMotion();
+  const ref = useRef<T | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const pendingRef = useRef<{ target: HTMLElement; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
+
+  const onPointerMove = useCallback(
+    (event: PointerEvent<T>) => {
+      if (reducedMotion || event.pointerType !== 'mouse') return;
+      const target = ref.current ?? event.currentTarget;
+      if (!target) return;
+
+      const rect = target.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      pendingRef.current = {
+        target,
+        x: event.clientX - rect.left,
+        y: event.clientY - rect.top,
+      };
+
+      if (rafRef.current === null) {
+        rafRef.current = window.requestAnimationFrame(() => {
+          rafRef.current = null;
+          const next = pendingRef.current;
+          if (!next) return;
+          next.target.style.setProperty('--mx', `${Math.round(next.x)}px`);
+          next.target.style.setProperty('--my', `${Math.round(next.y)}px`);
+          next.target.style.setProperty('--glass-glare-o', '1');
+        });
+      }
+    },
+    [reducedMotion]
+  );
+
+  const onPointerLeave = useCallback((event: PointerEvent<T>) => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    pendingRef.current = null;
+    const target = ref.current ?? event.currentTarget;
+    if (target) {
+      target.style.setProperty('--glass-glare-o', '0');
+    }
+  }, []);
+
+  return { ref, onPointerMove, onPointerLeave };
+}
+
+/**
+ * Zero-idle-cost, scroll-safe compositor-threaded WAAPI FLIP animation for reordered lists.
+ * Records container-scroll-compensated coordinates (`rect - containerRect + scrollTop/scrollLeft`)
+ * and adds subtle mid-flight elevation (`scale(1.012)` at 35%) so climbing rows visibly float
+ * and overtake into Rank #1. Tag items inside `containerRef` with `data-flip-key={key}`.
  */
 export function useFlipList(
   keys: readonly string[],
   containerRef: RefObject<HTMLElement | null>,
-  durationMs = 320
+  durationMs = 440
 ): void {
   const reducedMotion = useReducedMotion();
-  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
+  const prevPosRef = useRef<Map<string, ScrollRelativePos>>(new Map());
   const prevSigRef = useRef<string | null>(null);
   const runningAnimsRef = useRef<WeakMap<HTMLElement, Animation>>(new WeakMap());
 
@@ -94,14 +211,22 @@ export function useFlipList(
     const container = containerRef.current;
     if (!container) return;
 
+    const scrollTop = container.scrollTop;
+    const scrollLeft = container.scrollLeft;
+    const containerRect = container.getBoundingClientRect();
+
     const nodes = container.querySelectorAll<HTMLElement>('[data-flip-key]');
-    const nextRects = new Map<string, DOMRect>();
+    const nextPos = new Map<string, ScrollRelativePos>();
     const elementsByKey = new Map<string, HTMLElement>();
 
     nodes.forEach((el) => {
       const key = el.dataset.flipKey;
       if (!key) return;
-      nextRects.set(key, el.getBoundingClientRect());
+      const rect = el.getBoundingClientRect();
+      nextPos.set(key, {
+        left: rect.left - containerRect.left + scrollLeft,
+        top: rect.top - containerRect.top + scrollTop,
+      });
       elementsByKey.set(key, el);
     });
 
@@ -109,13 +234,13 @@ export function useFlipList(
     const orderChanged = hadPrev && prevSigRef.current !== keysSig;
 
     if (orderChanged && !reducedMotion && typeof Element !== 'undefined') {
-      nextRects.forEach((nextRect, key) => {
-        const prevRect = prevRectsRef.current.get(key);
+      nextPos.forEach((next, key) => {
+        const prev = prevPosRef.current.get(key);
         const el = elementsByKey.get(key);
-        if (!prevRect || !el || typeof el.animate !== 'function') return;
+        if (!prev || !el || typeof el.animate !== 'function') return;
 
-        const dx = prevRect.left - nextRect.left;
-        const dy = prevRect.top - nextRect.top;
+        const dx = prev.left - next.left;
+        const dy = prev.top - next.top;
         if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
 
         const prevAnim = runningAnimsRef.current.get(el);
@@ -124,14 +249,18 @@ export function useFlipList(
         }
 
         const keyframes: Keyframe[] = [
-          { transform: `translate3d(${dx}px, ${dy}px, 0)` },
-          { transform: 'translate3d(0, 0, 0)' },
+          { transform: `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(1)` },
+          {
+            transform: `translate3d(${(dx * 0.35).toFixed(2)}px, ${(dy * 0.35).toFixed(2)}px, 0) scale(1.012)`,
+            offset: 0.35,
+          },
+          { transform: 'translate3d(0, 0, 0) scale(1)' },
         ];
 
         try {
           const anim = el.animate(keyframes, {
             duration: durationMs,
-            easing: FLIP_SPRING_EASING,
+            easing: FLIP_ELASTIC_EASING,
           });
           runningAnimsRef.current.set(el, anim);
         } catch {
@@ -148,7 +277,7 @@ export function useFlipList(
       });
     }
 
-    prevRectsRef.current = nextRects;
+    prevPosRef.current = nextPos;
     prevSigRef.current = keysSig;
   }, [keysSig, containerRef, durationMs, reducedMotion]);
 }
