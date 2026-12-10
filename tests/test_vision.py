@@ -963,6 +963,27 @@ class TestGate3PatrolModelClasses(unittest.TestCase):
         self.assertEqual(missing_patrol_classes({0: "0", 1: "1"}), [])
         self.assertEqual(missing_patrol_classes({0: "flammable"}), ["non_flammable"])
 
+    def test_onnxruntime_fast_path_letterbox_and_nms(self) -> None:
+        from types import SimpleNamespace
+
+        from backend.vision.yolo_detector import _OrtYoloModel
+
+        # 640x480 frame -> 320 letterbox: scale 0.5, pad_y 40. One flammable box
+        # (frame px 100..300 x 80..240) detected twice (NMS must merge) + a weak one.
+        preds = np.zeros((1, 6, 3), dtype=np.float32)  # [cx, cy, w, h, s_flam, s_non]
+        preds[0, :, 0] = [100, 120, 100, 80, 0.9, 0.1]
+        preds[0, :, 1] = [101, 121, 100, 80, 0.8, 0.1]
+        preds[0, :, 2] = [250, 200, 20, 20, 0.1, 0.2]  # below conf
+        model = _OrtYoloModel.__new__(_OrtYoloModel)
+        model._session = SimpleNamespace(run=lambda _o, _i: [preds])
+        model._input_name, model.imgsz = "images", 320
+        model.names = {0: "flammable", 1: "non_flammable"}
+        dets = model.detect(np.zeros((480, 640, 3), dtype=np.uint8), conf=0.35)
+        self.assertEqual(len(dets), 1)
+        self.assertEqual(dets[0].category, "flammable")
+        for got, want in zip(dets[0].bbox, (100 / 640, 80 / 480, 300 / 640, 240 / 480)):
+            self.assertAlmostEqual(got, want, places=3)
+
     def test_v3_blockage_model_clutter_class_maps_to_unknown_not_a_third_class(self) -> None:
         from backend.vision.taxonomy import classify_label, missing_patrol_classes, unmapped_model_classes
 

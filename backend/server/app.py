@@ -23,9 +23,12 @@ from typing import Any, AsyncIterator, Callable
 from fastapi import (
     Body,
     FastAPI,
+    File,
+    Form,
     HTTPException,
     Query,
     Request,
+    UploadFile,
     WebSocket,
     WebSocketDisconnect,
 )
@@ -507,7 +510,10 @@ def create_app(
     async def require_admin_for_writes(request: Request, call_next: Callable[..., Any]) -> Any:
         path = request.url.path
         mutating = request.method not in ("GET", "HEAD", "OPTIONS")
-        if not (mutating and path.startswith("/api/") and not path.startswith("/api/auth/")):
+        # /api/analyze/* only analyses an uploaded photo: no gimbal, patrol or DB state
+        # changes, so the stand-alone photo-analysis page works without the admin login.
+        read_only_post = path.startswith("/api/auth/") or path.startswith("/api/analyze/")
+        if not (mutating and path.startswith("/api/") and not read_only_post):
             return await call_next(request)
         host = _client_host(request)
         if path == "/api/gimbal/calibrate" and not is_loopback(host):
@@ -854,6 +860,39 @@ def create_app(
         data.setdefault("spot_id", spot_id)
         data.setdefault("zone", zone_list)
         return JSONResponse(content=data)
+
+    @fastapi_app.post("/api/analyze/image", tags=["vision"])
+    async def analyze_uploaded_image(
+        file: UploadFile = File(..., description="Corridor photo (JPEG / PNG / WebP)"),
+        location_coeff: float = Form(3.0, ge=0.0, le=10.0, description="3.0 exit/stairwell, 1.0 corridor"),
+        conf: float = Form(0.35, ge=0.05, le=0.95),
+    ) -> JSONResponse:
+        """Stand-alone photo analysis: detect + §5.3-score every item, full frame.
+
+        Independent of live patrol (no spot matching, no rounds, nothing stored).
+        No admin login needed: it changes no system state.
+        """
+        from backend.vision.photo_analysis import MAX_UPLOAD_BYTES, PhotoAnalysisError, analyze_photo, decode_image
+
+        eng = _require_engine()
+        detector = getattr(eng, "detector", None)
+        if detector is None:
+            return JSONResponse(status_code=503, content={"ok": False, "detail": "Detector not available."})
+        data = await file.read(MAX_UPLOAD_BYTES + 1)
+        try:
+            image = decode_image(data)
+        except PhotoAnalysisError as exc:
+            return JSONResponse(status_code=400, content={"ok": False, "detail": str(exc)})
+        result = await asyncio.to_thread(
+            analyze_photo,
+            image,
+            detector,
+            location_coeff=location_coeff,
+            conf=conf,
+            obstruction_base_pct=float(getattr(cfg, "obstruction_min_pct", 15.0)),
+        )
+        result["filename"] = file.filename
+        return JSONResponse(content=result)
 
     @fastapi_app.post("/api/reference/capture", tags=["vision"])
     async def capture_reference(

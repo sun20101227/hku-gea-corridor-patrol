@@ -206,6 +206,16 @@ class ReferenceCaptureRejected(Exception):
 # Gimbal must be within this many servo ticks (~4.4 deg) of the spot's saved pose.
 REFERENCE_POSE_TOLERANCE_TICKS = 50
 
+# Whole-frame inspection: the per-spot "safety zone" rectangle was removed (user
+# decision 2026-12-10). Occupancy is still a polygon overlap %, now against the
+# full frame. Stored preset zones are kept in the DB but no longer used.
+FULL_FRAME_ZONE: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
+
+
+def _effective_zone(spot: Any) -> tuple[float, float, float, float]:
+    """Inspection polygon for a spot: always the full frame."""
+    return FULL_FRAME_ZONE
+
 
 def detector_status(detector: Any) -> dict[str, Any]:
     """Lazy wrapper around ``yolo_detector.detector_status`` (keeps cv2-free imports cheap)."""
@@ -388,6 +398,16 @@ class PatrolEngine:
         self._pose_wakeup = threading.Event()
         self._pose_fast_until = 0.0
         self._pose_cmd_seq = 0
+        # Live full-frame detection overlay: the patrol model runs back-to-back on
+        # the newest frame, independent of spot matching, so boxes are always drawn.
+        # It is display only: scoring / the cleanup queue still require a matched spot.
+        self._live_enabled = not bool(getattr(detector, "is_simulated", True))
+        self._live_dets: list[Detection] = []
+        self._live_at = 0.0
+        self._live_infer_ms = 0.0
+        self._live_seq = 0
+        self._live_fps_ts: deque[float] = deque(maxlen=20)
+        self._live_thread: threading.Thread | None = None
         self._jpeg_quality = max(40, min(98, int(jpeg_quality)))
 
         # Concurrency primitives (strict lock order: _inspection_lock -> _motion_lock -> _lock)
@@ -459,14 +479,11 @@ class PatrolEngine:
         self._latest_frame: np.ndarray | None = None
         self._frame_seq: int = 0
         self._analysis_seq: int = 0
-        self._jpeg_cache: dict[str, tuple[tuple[int, int, str, str], bytes]] = {}
+        self._jpeg_cache: dict[str, tuple[tuple[int, int, str, str, int], bytes]] = {}
         self._fps_timestamps: deque[float] = deque(maxlen=30)
         self._camera_lost_since: float | None = None
         self._camera_disconnected: bool = False
         self._camera_disconnect_timeout_sec: float = 1.2
-        self._last_hotplug_probe_at: float = time.monotonic()
-        self._hotplug_probe_interval_sec: float = 3.5
-        self._hotplug_thread: threading.Thread | None = None
         self._disconnected_frame_cache: np.ndarray | None = None
 
         self._ref_cache: dict[str, np.ndarray | None] = {}
@@ -551,6 +568,11 @@ class PatrolEngine:
         self._pose_thread.start()
         self._capture_thread.start()
         self._analysis_thread.start()
+        if self._live_enabled:
+            self._live_thread = threading.Thread(
+                target=self._live_detect_loop, name="sentinel-live-detect", daemon=True
+            )
+            self._live_thread.start()
         self._analysis_wakeup.set()
         self._notify_listeners()
 
@@ -563,7 +585,7 @@ class PatrolEngine:
         self._stop_event.set()
         self._analysis_wakeup.set()
         self._pose_wakeup.set()
-        for thread in (self._capture_thread, self._analysis_thread, self._pose_thread):
+        for thread in (self._capture_thread, self._analysis_thread, self._pose_thread, self._live_thread):
             if thread is not None and thread.is_alive():
                 thread.join(timeout=2.5)
         self._capture_thread = None
@@ -701,99 +723,6 @@ class PatrolEngine:
         self._analysis_wakeup.set()
         self._notify_listeners()
 
-    def _kick_hotplug_probe(self, now: float) -> None:
-        """Run the USB camera probe off the capture thread so the video never stalls."""
-        thread = self._hotplug_thread
-        if thread is not None and thread.is_alive():
-            return
-        if (now - self._last_hotplug_probe_at) < self._hotplug_probe_interval_sec:
-            return
-        if self._settings is None or getattr(self._settings, "force_sim", True) or cv2 is None:
-            return
-        self._hotplug_thread = threading.Thread(
-            target=self._maybe_hotplug_usb_camera, args=(now,), name="usb-hotplug-probe", daemon=True
-        )
-        self._hotplug_thread.start()
-
-    def _maybe_hotplug_usb_camera(self, now: float) -> bool:
-        """Probe for a newly plugged USB camera when real hardware mode booted into sim fallback."""
-        if (
-            self._settings is None
-            or getattr(self._settings, "force_sim", True)
-            or not self.camera.is_simulated
-            or cv2 is None
-        ):
-            return False
-        if (now - self._last_hotplug_probe_at) < self._hotplug_probe_interval_sec:
-            return False
-        self._last_hotplug_probe_at = now
-
-        try:
-            from backend.hardware.camera_capture import USBCameraStream
-
-            new_cam = USBCameraStream(
-                index=int(getattr(self._settings, "camera_index", 0)),
-                width=int(getattr(self._settings, "frame_width", 640)),
-                height=int(getattr(self._settings, "frame_height", 480)),
-            )
-            if not new_cam.start():
-                try:
-                    new_cam.stop()
-                except Exception:
-                    pass
-                return False
-        except Exception as exc:
-            logger.debug("USB camera hot-plug probe failed: %s", exc)
-            return False
-
-        with self._inspection_lock:
-            old_cam = self.camera
-            with self._sim_capture_lock:
-                self.camera = new_cam
-            try:
-                old_cam.stop()
-            except Exception:
-                pass
-
-            if getattr(self.detector, "is_simulated", False):
-                try:
-                    from backend.vision.yolo_detector import create_detector
-
-                    self.detector = create_detector(
-                        ebike_model_path=getattr(self._settings, "resolved_ebike_model_path", None),
-                        people_model_path=getattr(self._settings, "resolved_people_model_path", None),
-                        camera=new_cam,
-                        force_sim=False,
-                        imgsz=getattr(self._settings, "yolo_imgsz", None),
-                    )
-                except Exception as exc:
-                    logger.warning("Hot-plug detector upgrade skipped: %s", exc)
-
-            ok, fresh = self._read_camera_frame()
-            try:
-                self.stability_gate.reset()
-                if ok and fresh is not None:
-                    self.stability_gate.update(fresh, now=now)
-            except Exception:
-                pass
-            with self._lock:
-                self._camera_lost_since = None
-                self._camera_disconnected = False
-                self._last_ref_to_live_H = None
-                self._last_inspection_at = 0.0
-                self._jpeg_cache.clear()
-                self._fps_timestamps.clear()
-                if ok and fresh is not None:
-                    self._latest_frame = fresh
-                    self._frame_seq += 1
-                self._updated_at = _utc_now_iso()
-
-        self._drop_simulated_references("USB camera hot-plugged")
-        logger.info("Hot-plugged real USB camera — switched to live video")
-        self._analysis_wakeup.set()
-        self._notify_listeners()
-        return True
-
     def _pose_poll_loop(self) -> None:
         """Keep ``_cached_pose`` fresh off the capture thread (serial reads are slow)."""
         while not self._stop_event.is_set():
@@ -818,6 +747,62 @@ class PatrolEngine:
             self._pose_wakeup.wait(timeout=0.1 if busy else 1.0)
             self._pose_wakeup.clear()
 
+    # Live overlay boxes older than this are not drawn (camera stalled / model slow).
+    LIVE_DETECTION_MAX_AGE_SEC = 1.0
+    # Cap so the live loop leaves CPU for the camera, MJPEG encoding and the Pi's browser.
+    LIVE_DETECTION_MAX_HZ = 12.0
+
+    def _live_detect_loop(self) -> None:
+        """Run the patrol model on the newest frame, back to back, for the live overlay."""
+        detect = getattr(self.detector, "detect_fast", None) or self.detector.detect
+        min_period = 1.0 / self.LIVE_DETECTION_MAX_HZ
+        last_seq = -1
+        while not self._stop_event.is_set():
+            started = time.monotonic()
+            with self._lock:
+                frame, seq = self._latest_frame, self._frame_seq
+                disconnected = self._camera_disconnected
+                conf = self._ebike_conf
+            if frame is None or disconnected or seq == last_seq:
+                self._stop_event.wait(0.02)
+                continue
+            last_seq = seq
+            try:
+                t0 = time.perf_counter()
+                dets = detect(frame, conf=conf)
+                infer_ms = (time.perf_counter() - t0) * 1000.0
+            except Exception as exc:
+                logger.warning("Live detection failed: %s", exc)
+                self._stop_event.wait(1.0)
+                continue
+            now = time.monotonic()
+            with self._lock:
+                self._live_dets = list(dets)
+                self._live_at = now
+                self._live_infer_ms = infer_ms
+                self._live_seq += 1
+                self._live_fps_ts.append(now)
+            spare = min_period - (time.monotonic() - started)
+            if spare > 0:
+                self._stop_event.wait(spare)
+
+    def _live_snapshot_locked(self) -> tuple[list[Detection] | None, float, float]:
+        """(fresh live detections or None, inference ms, live detection FPS); caller holds _lock."""
+        fresh = self._live_enabled and (time.monotonic() - self._live_at) <= self.LIVE_DETECTION_MAX_AGE_SEC
+        ts = self._live_fps_ts
+        fps = (len(ts) - 1) / (ts[-1] - ts[0]) if len(ts) >= 2 and ts[-1] > ts[0] else 0.0
+        return (list(self._live_dets) if fresh else None), self._live_infer_ms, round(fps, 1)
+
+    def _live_status_locked(self) -> dict[str, Any]:
+        """Live overlay telemetry for /api/status (display-only, not scored)."""
+        dets, infer_ms, fps = self._live_snapshot_locked()
+        return {
+            "enabled": bool(self._live_enabled),
+            "fps": fps,
+            "infer_ms": round(float(infer_ms), 1),
+            "detections": [d.to_dict() for d in (dets or [])],
+        }
+
     def _note_pose(self, pose: ServoPose, *, motion: bool = True) -> None:
         """Record a pose returned by a motion/torque command and poll fast for a while.
 
@@ -839,8 +824,6 @@ class PatrolEngine:
         frame_period = 1.0 / self._target_fps
         while not self._stop_event.is_set():
             tick_start = time.monotonic()
-            if self.camera.is_simulated:
-                self._kick_hotplug_probe(tick_start)
             pose = self._fast_pose()
             self._sync_camera_pose(pose.yaw, pose.pitch)
 
@@ -1077,7 +1060,7 @@ class PatrolEngine:
             prev_track_at, self._last_track_at = self._last_track_at, now
             detect_conf = self._ebike_conf
             spot = self._find_preset_locked(self._active_spot_id)
-            zone = tuple(spot.zone) if spot is not None else DEFAULT_ZONE
+            zone = _effective_zone(spot)
 
         t0 = time.perf_counter()
         h, w = frame.shape[:2]
@@ -1303,7 +1286,7 @@ class PatrolEngine:
         info["recognized_spot_id"] = matched.id
         ref_polygon = [(float(pt[0]), float(pt[1])) for pt in matched.polygon]
         live_polygon = list(match_res.warped_polygon) if match_res.warped_polygon else ref_polygon
-        zone = (float(matched.zone[0]), float(matched.zone[1]), float(matched.zone[2]), float(matched.zone[3]))
+        zone = _effective_zone(matched)
         return matched, spot_refs[matched.id].ref_bgr, ref_polygon, live_polygon, match_res.homography, zone, info
 
     def _apply_suppressed_boxes(
@@ -1563,7 +1546,7 @@ class PatrolEngine:
             self._analysis_seq += 1
 
         if should_log and v3_state in ("UNREADABLE", "MISALIGNED", "UNKNOWN_SPOT"):
-            zone_tuple = (float(spot.zone[0]), float(spot.zone[1]), float(spot.zone[2]), float(spot.zone[3]))
+            zone_tuple = _effective_zone(spot)
             snap_frame = self._render_frame(frame, raw_result, zone_tuple, mode="hud", spot_name=spot.name)
             inc = self.storage.record_inspection(
                 spot_id=spot.id,
@@ -1671,6 +1654,7 @@ class PatrolEngine:
                 "streak": max(0, int(self._streak)),
                 "fps": round(max(0.0, float(cam_fps)), 1),
                 "latency_ms": round(max(0.0, float(self._latency_ms)), 2),
+                "live_detection": self._live_status_locked(),
                 "local_alert_active": bool(self._local_alert_active),
                 "sim_scenario": sim_scenario,
                 "gimbal": self._serialize_pose(pose),
@@ -1705,7 +1689,8 @@ class PatrolEngine:
             frame, result = self._latest_frame, self._latest_result
             spot_id = self._active_spot_id
             preset = self._find_preset_locked(spot_id)
-            cache_key = (self._frame_seq, self._analysis_seq, spot_id, self._mode)
+            live_dets, _, _ = self._live_snapshot_locked()
+            cache_key = (self._frame_seq, self._analysis_seq, spot_id, self._mode, self._live_seq)
             cached = self._jpeg_cache.get(mode)
             if cached is not None and cached[0] == cache_key:
                 return cached[1]
@@ -1737,12 +1722,13 @@ class PatrolEngine:
             with self._lock:
                 self._latest_frame = frame
                 self._frame_seq += 1
-                cache_key = (self._frame_seq, self._analysis_seq, spot_id, self._mode)
+                cache_key = (self._frame_seq, self._analysis_seq, spot_id, self._mode, self._live_seq)
 
-        zone = tuple(preset.zone) if preset is not None else DEFAULT_ZONE
+        zone = _effective_zone(preset)
         spot_name = f"{preset.id} {preset.name}" if preset is not None else spot_id
         rendered = self._render_frame(
-            frame, result, (float(zone[0]), float(zone[1]), float(zone[2]), float(zone[3])), mode=mode, spot_name=spot_name
+            frame, result, (float(zone[0]), float(zone[1]), float(zone[2]), float(zone[3])), mode=mode,
+            spot_name=spot_name, live_dets=live_dets,
         )
         if cv2 is None:  # pragma: no cover
             return None
@@ -2417,6 +2403,7 @@ class PatrolEngine:
         spot_name: str = "",
         *,
         use_warped: bool = False,
+        live_dets: list[Detection] | None = None,
     ) -> np.ndarray:
         if mode == "raw":
             return frame_bgr
@@ -2449,6 +2436,18 @@ class PatrolEngine:
                             proj_diff, homography.astype(np.float64), (w, h), flags=cv2.INTER_NEAREST
                         )
                     render_res = replace(result, detections=proj_dets, diff_mask=proj_diff)
+
+        if mode == "hud" and live_dets is not None and not use_warped:
+            # Live boxes are in live-frame coordinates already: draw them instead of the
+            # (slower, spot-gated) inspection's boxes, even when the spot is not matched.
+            if render_res is not None:
+                render_res = replace(render_res, detections=live_dets)
+            else:
+                with self._lock:
+                    state, quality = self._state, self._quality
+                render_res = AnalysisResult(
+                    state, "NONE", "", 0.0, quality, live_dets, None, None, 0.0
+                )
 
         renderer = _load_overlay_renderer()
         if renderer is not None:

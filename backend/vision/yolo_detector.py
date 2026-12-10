@@ -163,6 +163,80 @@ def _fixed_export_imgsz(path: Path) -> int | None:
     return None
 
 
+class _OrtYoloModel:
+    """Lean ONNX Runtime runner for Ultralytics YOLOv8/11 detect exports.
+
+    Ultralytics' ONNX path costs ~160 ms/frame on a loaded Pi 5; calling
+    onnxruntime directly with 2 intra-op threads is ~74 ms for the same 320px
+    model (measured 2026-12-10). Output layout: ``[1, 4 + nc, N]`` (cx, cy, w, h
+    in input pixels, then per-class scores).
+    """
+
+    def __init__(self, path: Path, threads: int = 2) -> None:
+        import ast
+
+        import onnxruntime as ort  # type: ignore
+
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, int(threads))
+        opts.inter_op_num_threads = 1
+        self._session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
+        inp = self._session.get_inputs()[0]
+        self._input_name = inp.name
+        shape = inp.shape
+        self.imgsz = int(shape[2]) if len(shape) == 4 and isinstance(shape[2], int) else 640
+        meta = self._session.get_modelmeta().custom_metadata_map
+        try:
+            names = ast.literal_eval(meta.get("names", "{}"))
+        except (ValueError, SyntaxError):
+            names = {}
+        self.names: dict[int, str] = {int(k): str(v) for k, v in dict(names).items()}
+
+    def detect(self, frame_bgr: np.ndarray, conf: float, iou: float = 0.5) -> list[Detection]:
+        h, w = frame_bgr.shape[:2]
+        size = self.imgsz
+        scale = min(size / float(w), size / float(h))
+        nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+        pad_x, pad_y = (size - nw) // 2, (size - nh) // 2
+        canvas = np.full((size, size, 3), 114, dtype=np.uint8)
+        canvas[pad_y:pad_y + nh, pad_x:pad_x + nw] = cv2.resize(frame_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        blob = canvas[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0
+
+        out = self._session.run(None, {self._input_name: blob})[0]
+        preds = out[0].T  # (N, 4 + nc)
+        if preds.shape[1] <= 4:
+            return []
+        scores_all = preds[:, 4:]
+        cls_ids = scores_all.argmax(axis=1)
+        scores = scores_all[np.arange(len(cls_ids)), cls_ids]
+        keep = scores >= conf
+        if not np.any(keep):
+            return []
+        boxes, scores, cls_ids = preds[keep, :4], scores[keep], cls_ids[keep]
+        x1 = (boxes[:, 0] - boxes[:, 2] / 2 - pad_x) / scale
+        y1 = (boxes[:, 1] - boxes[:, 3] / 2 - pad_y) / scale
+        bw, bh = boxes[:, 2] / scale, boxes[:, 3] / scale
+        # Class-aware NMS: offset each class into its own coordinate band.
+        offset = cls_ids.astype(np.float32) * 4096.0
+        rects = np.stack([x1 + offset, y1, bw, bh], axis=1).tolist()
+        idx = cv2.dnn.NMSBoxes(rects, scores.astype(float).tolist(), float(conf), float(iou))
+        detections: list[Detection] = []
+        for i in np.array(idx).reshape(-1):
+            cid = int(cls_ids[i])
+            category, label = _classify_label(self.names.get(cid, str(cid)))
+            norm = [float(x1[i]) / w, float(y1[i]) / h, float(x1[i] + bw[i]) / w, float(y1[i] + bh[i]) / h]
+            detections.append(
+                Detection(
+                    label=label,
+                    confidence=round(float(scores[i]), 4),
+                    bbox=normalize_bbox(norm, w, h),  # already 0..1: only clamps
+                    category=category,
+                    in_zone=False,
+                )
+            )
+        return detections
+
+
 def _ascii_safe(text: str) -> str:
     """Strip non-ASCII characters (e.g. bilingual CJK suffix) for cv2 Hershey fonts."""
     if not text:
@@ -218,7 +292,8 @@ class UltralyticsYoloDetector(BaseYoloDetector):
         self.imgsz = resolve_yolo_imgsz(requested_imgsz)
         self.default_conf = float(default_conf)
         self.device = device
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # main (patrol) model
+        self._people_lock = threading.Lock()
 
         ebike_file = _resolve_existing_weight(ebike_model_path)
         people_file = _resolve_existing_weight(people_model_path)
@@ -234,8 +309,18 @@ class UltralyticsYoloDetector(BaseYoloDetector):
             logger.info("Model %s was exported with a fixed %dpx input; using imgsz=%d (not %d).",
                         ebike_file, fixed, fixed, self.imgsz)
             self.imgsz = fixed
+        # .onnx main model: run it through onnxruntime directly (2x faster on Pi 5).
+        self._ort_model: _OrtYoloModel | None = None
+        if ebike_file is not None and ebike_file.suffix.lower() == ".onnx":
+            try:
+                self._ort_model = _OrtYoloModel(ebike_file)
+                self.imgsz = self._ort_model.imgsz
+            except Exception as exc:
+                logger.warning("onnxruntime fast path unavailable (%s); using Ultralytics.", exc)
         self._ebike_model: Any = (
-            YOLO(str(ebike_file), task="detect") if ebike_file is not None else None
+            YOLO(str(ebike_file), task="detect")
+            if ebike_file is not None and self._ort_model is None
+            else None
         )
         self._people_model: Any = YOLO(str(people_file)) if people_file is not None else None
         for mdl in (self._ebike_model, self._people_model):
@@ -247,13 +332,16 @@ class UltralyticsYoloDetector(BaseYoloDetector):
         self._ebike_model_path = str(ebike_file) if ebike_file is not None else None
         self._people_model_path = str(people_file) if people_file is not None else None
 
-        names = getattr(self._ebike_model, "names", None) if self._ebike_model is not None else None
+        if self._ort_model is not None:
+            names: Any = self._ort_model.names
+        else:
+            names = getattr(self._ebike_model, "names", None) if self._ebike_model is not None else None
         self.class_names: list[str] = (
             [str(v) for v in names.values()] if isinstance(names, dict)
             else [str(v) for v in names] if isinstance(names, (list, tuple)) else []
         )
         unmapped = unmapped_model_classes(names) if names is not None else []
-        missing = missing_patrol_classes(names) if self._ebike_model is not None else []
+        missing = missing_patrol_classes(names) if self._has_main_model else []
         if missing:
             raise ValueError(
                 f"Model {self._ebike_model_path} has classes {self.class_names} but cannot output "
@@ -276,6 +364,10 @@ class UltralyticsYoloDetector(BaseYoloDetector):
         )
 
     @property
+    def _has_main_model(self) -> bool:
+        return self._ort_model is not None or self._ebike_model is not None
+
+    @property
     def yolo_imgsz(self) -> int:
         return self.imgsz
 
@@ -286,9 +378,10 @@ class UltralyticsYoloDetector(BaseYoloDetector):
     def status(self) -> dict[str, Any]:
         return {
             "kind": "ultralytics",
+            "runtime": "onnxruntime" if self._ort_model is not None else "ultralytics",
             "simulated": False,
             "model_path": self._ebike_model_path,
-            "main_model_loaded": self._ebike_model is not None,
+            "main_model_loaded": self._has_main_model,
             "people_model_path": self._people_model_path,
             "people_masking": self._people_model is not None,
             "class_names": list(self.class_names),
@@ -312,20 +405,37 @@ class UltralyticsYoloDetector(BaseYoloDetector):
         if self.device:
             predict_kwargs["device"] = self.device
 
-        with self._lock:
-            if self._ebike_model is not None:
-                results = self._ebike_model.predict(frame_bgr, **predict_kwargs)
-                detections.extend(self._extract_results(results, w, h))
+        detections.extend(self._detect_main(frame_bgr, eff_conf, predict_kwargs))
 
-            if self._people_model is not None:
-                people_kwargs = dict(predict_kwargs)
-                people_kwargs["conf"] = max(0.35, eff_conf)
-                # Restrict COCO model to person only when dedicated custom e-bike model is loaded
-                people_kwargs["classes"] = [0] if self._ebike_model is not None else [0, 1, 3]
+        if self._people_model is not None:
+            people_kwargs = dict(predict_kwargs)
+            people_kwargs["conf"] = max(0.35, eff_conf)
+            # Restrict COCO model to person only when dedicated custom e-bike model is loaded
+            people_kwargs["classes"] = [0] if self._has_main_model else [0, 1, 3]
+            with self._people_lock:
                 results = self._people_model.predict(frame_bgr, **people_kwargs)
-                detections.extend(self._extract_results(results, w, h))
+            detections.extend(self._extract_results(results, w, h))
 
         return _deduplicate_detections(detections)
+
+    def detect_fast(self, frame_bgr: np.ndarray, conf: float = 0.40) -> list[Detection]:
+        """Patrol model only (no people model): for the live full-frame overlay."""
+        if frame_bgr is None or frame_bgr.size == 0:
+            return []
+        eff_conf = max(0.05, min(0.99, float(conf if conf is not None else self.default_conf)))
+        kwargs: dict[str, Any] = {"imgsz": self.imgsz, "conf": eff_conf, "verbose": False}
+        if self.device:
+            kwargs["device"] = self.device
+        return _deduplicate_detections(self._detect_main(frame_bgr, eff_conf, kwargs))
+
+    def _detect_main(self, frame_bgr: np.ndarray, conf: float, predict_kwargs: dict[str, Any]) -> list[Detection]:
+        h, w = frame_bgr.shape[:2]
+        with self._lock:
+            if self._ort_model is not None:
+                return self._ort_model.detect(frame_bgr, conf)
+            if self._ebike_model is not None:
+                return self._extract_results(self._ebike_model.predict(frame_bgr, **predict_kwargs), w, h)
+        return []
 
     @staticmethod
     def _extract_results(results: Any, width: int, height: int) -> list[Detection]:

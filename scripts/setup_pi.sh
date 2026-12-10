@@ -269,6 +269,9 @@ if [[ ! -f "${PROJECT_ROOT}/yolo11n.pt" ]] && [[ ! -f "${PROJECT_ROOT}/models/yo
             || { rm -f "${PROJECT_ROOT}/models/yolo11n.pt.part"; echo "      [WARN] Download failed: copy yolo11n.pt into ${PROJECT_ROOT}/models/ by hand."; }
     fi
 fi
+for w in blockage.onnx; do
+    [[ -f "${PROJECT_ROOT}/models/${w}" ]] && echo "      [OK] ${w}  sha256=$(sha256sum "${PROJECT_ROOT}/models/${w}" | cut -c1-16)…  (start with SENTINEL_MODEL=models/${w})"
+done
 for w in yolo11n.pt best.pt; do
     f=""
     [[ -f "${PROJECT_ROOT}/${w}" ]] && f="${PROJECT_ROOT}/${w}"
@@ -280,6 +283,26 @@ for w in yolo11n.pt best.pt; do
         echo "                (or start with --allow-no-model; the UI then shows 'detector disabled')."
     fi
 done
+
+# USB camera autosuspend: the kernel default (power/control=auto, 2 s) can put the
+# UVC camera to sleep between a release and a reopen, after which it may never
+# deliver frames again until it is physically re-plugged. Pin UVC devices "on".
+UDEV_RULE=/etc/udev/rules.d/99-sentinel-usb-camera.rules
+UDEV_LINE='ACTION=="add", SUBSYSTEM=="usb", ATTR{bInterfaceClass}=="0e", RUN+="/bin/sh -c '"'"'echo on > /sys$env{DEVPATH}/../power/control'"'"'"'
+if [[ -f "${UDEV_RULE}" ]]; then
+    echo "      [OK] USB camera autosuspend rule present (${UDEV_RULE})."
+elif sudo -n true 2>/dev/null; then
+    echo "${UDEV_LINE}" | sudo tee "${UDEV_RULE}" >/dev/null && sudo udevadm control --reload-rules \
+        && sudo udevadm trigger --subsystem-match=usb && echo "      [OK] Installed USB camera autosuspend rule."
+    for d in /sys/bus/usb/devices/*; do
+        [[ -f "$d/bInterfaceClass" ]] && grep -q "^0e$" "$d/bInterfaceClass" 2>/dev/null \
+            && echo on | sudo tee "$d/../power/control" >/dev/null || true
+    done
+else
+    echo "      [ACTION] Run once with sudo to stop the USB camera from autosuspending:"
+    echo "               echo '${UDEV_LINE}' | sudo tee ${UDEV_RULE}"
+    echo "               sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb"
+fi
 
 # Make launcher and field benchmark scripts executable
 chmod +x "${PROJECT_ROOT}/scripts/run_sentinel.sh" \

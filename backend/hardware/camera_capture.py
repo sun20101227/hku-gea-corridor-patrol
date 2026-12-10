@@ -36,6 +36,8 @@ logger = logging.getLogger(__name__)
 
 # V4L2 driver buffers for USBCameraStream (see _configure_capture for why not 1).
 V4L2_BUFFER_COUNT = 2
+# Max time one grab() may block before we treat the camera as stalled.
+V4L2_READ_TIMEOUT_MS = 1500
 
 # Sensor mode requested from the USB camera, independent of the 640x480 output.
 # The kit camera (SIGMA-W420) has no 640x480 mode; asking for it negotiates
@@ -310,6 +312,14 @@ class USBCameraStream(BaseCamera):
         cap.set(cv2.CAP_PROP_FPS, float(self._target_fps))
         # Re-assert buffer size after resolution/FourCC negotiation (required by V4L2)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, V4L2_BUFFER_COUNT)
+        # A wedged/unplugged camera otherwise blocks grab() for OpenCV's 10 s V4L2
+        # select timeout per call (5 failures = ~50 s before any reconnect attempt).
+        timeout_prop = getattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC", None)
+        if timeout_prop is not None:
+            try:
+                cap.set(timeout_prop, float(V4L2_READ_TIMEOUT_MS))
+            except Exception:
+                pass
 
     def _candidate_indices(self) -> list[int]:
         """Return ordered device indices: active/requested, Linux by-id, then 0..15."""
@@ -476,7 +486,13 @@ class USBCameraStream(BaseCamera):
             frame = np.clip(frame, 0, 255).astype(np.uint8)
         return np.ascontiguousarray(frame)
 
-    def start(self) -> bool:
+    def start(self, wait_for_device: bool = False) -> bool:
+        """Open the camera and start the capture thread.
+
+        With ``wait_for_device=True`` a missing camera is not an error: the thread
+        starts anyway and keeps re-probing (the UI shows "camera disconnected")
+        until the camera appears. There is no simulated-camera fallback.
+        """
         if cv2 is None:
             logger.warning("OpenCV (cv2) is unavailable; USBCameraStream cannot start.")
             return False
@@ -488,10 +504,21 @@ class USBCameraStream(BaseCamera):
             self._stop_event.clear()
             cap, initial_frame = self._open_capture()
             if cap is None or initial_frame is None:
-                logger.info("USB camera index %d unavailable.", self._index)
                 self._connected = False
-                self._running = False
-                return False
+                if not wait_for_device:
+                    logger.info("USB camera index %d unavailable.", self._index)
+                    self._running = False
+                    return False
+                logger.warning(
+                    "USB camera index %d not available yet; retrying in the background "
+                    "(no simulated fallback).", self._index,
+                )
+                self._running = True
+                self._thread = threading.Thread(
+                    target=self._capture_loop, name=f"usb-camera-{self._index}", daemon=True
+                )
+                self._thread.start()
+                return True
 
             self._cap = cap
             self._connected = True
@@ -2774,7 +2801,12 @@ def create_camera(
     force_sim: bool = False,
     fps: int = 30,
 ) -> BaseCamera:
-    """Create and start a live USB camera stream, falling back seamlessly to simulation.
+    """Create and start the camera.
+
+    Real mode (``force_sim=False``) always returns a ``USBCameraStream``: if the
+    camera is missing at start-up it keeps re-probing in the background and the
+    UI shows "camera disconnected" until it appears. It never silently switches
+    to the simulated corridor (that hid real faults behind fake video).
 
     Parameters
     ----------
@@ -2783,23 +2815,18 @@ def create_camera(
     width, height:
         Target frame resolution in pixels (default ``640x480``).
     force_sim:
-        When ``True``, bypasses physical camera probing and immediately returns a
-        started ``SyntheticCorridorCamera``.
+        When ``True`` (``--sim``), returns a started ``SyntheticCorridorCamera``.
     """
-    if not force_sim and cv2 is not None:
+    if not force_sim:
+        if cv2 is None:
+            raise RuntimeError("OpenCV (cv2) is required for the real USB camera; use --sim to simulate.")
         usb_cam = USBCameraStream(index=index, width=width, height=height, target_fps=fps)
-        if usb_cam.start():
-            logger.info("Camera initialized in REAL USB hardware mode (index=%d).", index)
-            return usb_cam
-        usb_cam.stop()
-        logger.warning(
-            "USB camera index=%d unavailable; falling back to SyntheticCorridorCamera.",
-            index,
+        usb_cam.start(wait_for_device=True)
+        logger.info(
+            "Camera initialized in REAL USB hardware mode (index=%d, %s).",
+            index, "streaming" if usb_cam.is_connected else "waiting for device",
         )
-    elif not force_sim and cv2 is None:
-        logger.warning(
-            "OpenCV (cv2) unavailable; falling back to SyntheticCorridorCamera (NumPy mode)."
-        )
+        return usb_cam
 
     sim_cam = SyntheticCorridorCamera(width=width, height=height)
     sim_cam.start()

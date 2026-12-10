@@ -1137,6 +1137,84 @@ def _capture_when_settled(client: TestClient, spot_id: str, timeout: float = 5.0
         time.sleep(0.1)
 
 
+class _StubPhotoDetector:
+    """One flammable box covering 50% of the photo, one non-flammable 10%, one person."""
+
+    is_simulated = False
+
+    def detect(self, frame_bgr: Any, conf: float = 0.4) -> list[Any]:
+        from backend.vision.baseline_diff import Detection
+
+        return [
+            Detection("Flammable", 0.9, (0.0, 0.0, 0.5, 1.0), "flammable"),
+            Detection("Non-Flammable", 0.8, (0.6, 0.0, 0.8, 0.5), "non_flammable"),
+            Detection("Person", 0.9, (0.8, 0.0, 1.0, 1.0), "person"),
+        ]
+
+
+class TestPhotoAnalysis(unittest.TestCase):
+    """Stand-alone upload analysis: §5.3 score per item, full frame, no login, no state."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        cfg = Settings(data_dir=Path(self._tmp.name) / "data", force_sim=True)  # auth on, no password
+        cfg.ensure_data_dirs()
+        self.engine = FakePatrolEngine(alerts_dir=cfg.alerts_dir)
+        self.engine.detector = _StubPhotoDetector()
+        self.app = create_app(settings=cfg, engine=self.engine)
+        self.ctx = TestClient(self.app)
+        self.client = self.ctx.__enter__()
+
+    def tearDown(self) -> None:
+        self.ctx.__exit__(None, None, None)
+        self._tmp.cleanup()
+
+    def _png(self) -> bytes:
+        import cv2
+        import numpy as np
+
+        ok, enc = cv2.imencode(".png", np.full((240, 320, 3), 200, dtype=np.uint8))
+        self.assertTrue(ok)
+        return enc.tobytes()
+
+    def test_scores_items_with_unchanged_formula_and_needs_no_login(self) -> None:
+        r = self.client.post(
+            "/api/analyze/image",
+            files={"file": ("corridor.png", self._png(), "image/png")},
+            data={"location_coeff": "3.0"},
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual([it["category"] for it in body["items"]], ["flammable", "non_flammable"])
+        flam, non = body["items"]
+        # 2.0 * 50% * 3.0 * 1.0 / 10 = 30.0 ; 0.2 * 10% * 3.0 / 10 = 0.6
+        self.assertAlmostEqual(flam["occupancy_pct"], 50.0, places=1)
+        self.assertAlmostEqual(flam["hazard_score"], 30.0, places=1)
+        self.assertAlmostEqual(non["hazard_score"], 0.6, places=1)
+        self.assertTrue(flam["obstruction"])  # >= 15% at an exit
+        self.assertFalse(non["obstruction"])
+        self.assertEqual(body["people_excluded"], 1)
+        self.assertEqual(body["summary"]["level"], "high")
+        self.assertAlmostEqual(body["summary"]["occupied_pct"], 60.0, delta=1.0)
+        self.assertTrue(all(0.0 <= v <= 1.0 for it in body["items"] for v in it["bbox"]))
+        self.assertTrue(body["annotated_jpeg_base64"])
+
+    def test_corridor_location_uses_30_percent_obstruction_threshold(self) -> None:
+        r = self.client.post(
+            "/api/analyze/image",
+            files={"file": ("c.png", self._png(), "image/png")},
+            data={"location_coeff": "1.0"},
+        )
+        body = r.json()
+        self.assertEqual(body["summary"]["obstruction_threshold_pct"], 30.0)
+        self.assertAlmostEqual(body["items"][0]["hazard_score"], 10.0, places=1)
+
+    def test_rejects_non_image(self) -> None:
+        r = self.client.post("/api/analyze/image", files={"file": ("x.txt", b"hello", "text/plain")})
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(r.json()["ok"])
+
+
 class TestAdminAuth(unittest.TestCase):
     """Gate 3 P0-8: control endpoints need the admin login; viewing stays public."""
 
