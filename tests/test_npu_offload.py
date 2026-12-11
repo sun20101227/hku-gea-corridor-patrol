@@ -233,3 +233,61 @@ class TestNpuServerHandler(unittest.TestCase):
             self.assertEqual(h["requests"], 2)
         finally:
             srv.shutdown()
+
+
+class TestComputePreference(unittest.TestCase):
+    def test_cpu_pin_and_route_pins(self):
+        from backend.vision.npu_link import USB_URL, NpuLink
+
+        link = NpuLink([USB_URL, "http://10.0.0.5:9000"], start=False)
+        healthy = {"ok": True, "models": [{"key": "m", "nc": 2}]}
+        link._health = {USB_URL: dict(healthy), "http://10.0.0.5:9000": dict(healthy)}
+        self.assertEqual(link.current("m", 2), USB_URL)
+        link.set_prefer("wifi")
+        self.assertEqual(link.current("m", 2), "http://10.0.0.5:9000")
+        link.set_prefer("cpu")
+        self.assertIsNone(link.current("m", 2))
+        with self.assertRaises(ValueError):
+            link.set_prefer("gpu")
+
+    def test_choice_survives_restart(self):
+        import tempfile
+        from pathlib import Path
+
+        from backend.vision.npu_link import NpuLink
+
+        with tempfile.TemporaryDirectory() as d:
+            f = str(Path(d) / "prefer.txt")
+            a = NpuLink(["http://x:9000"], start=False)
+            a.load_prefer(f)
+            a.set_prefer("cpu")
+            b = NpuLink(["http://x:9000"], start=False)
+            b.load_prefer(f)
+            self.assertEqual(b.prefer, "cpu")
+
+
+class TestFeedbackDataset(unittest.TestCase):
+    def test_review_writes_yolo_labels(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from backend.core.feedback_dataset import FeedbackDataset
+
+        with tempfile.TemporaryDirectory() as d:
+            fd = FeedbackDataset(d)
+            frame = np.full((100, 200, 3), 128, np.uint8)
+            target = ("flammable", (0.1, 0.1, 0.5, 0.5))
+            others = [("flammable", (0.1, 0.1, 0.5, 0.5)), ("non_flammable", (0.6, 0.6, 0.9, 0.9))]
+            sid = fd.add_review(frame, "mark_wrong", target, others)
+            rows = (Path(d) / "training_feedback" / "labels" / f"{sid}.txt").read_text().split()
+            # the wrong box is left out (hard negative); the other box stays
+            self.assertEqual(rows[0], "1")
+            self.assertEqual(len(rows), 5)
+            sid2 = fd.add_review(frame, "confirm_correct", target, others)
+            lines = (Path(d) / "training_feedback" / "labels" / f"{sid2}.txt").read_text().strip().splitlines()
+            self.assertEqual(sorted(l.split()[0] for l in lines), ["0", "1"])
+            self.assertEqual(fd.stats(), {"total": 2, "by_action": {"mark_wrong": 1, "confirm_correct": 1}})
+            entry = json.loads((Path(d) / "training_feedback" / "manifest.jsonl").read_text().splitlines()[0])
+            self.assertEqual(entry["source"], "patrol")
+            self.assertGreater(len(fd.export_zip()), 100)

@@ -603,16 +603,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         application = create_app(settings=settings)
         listen_sock = _low_latency_listen_socket(settings.host, settings.port)
+        # Video gets a second port (default port+1): a browser allows 6 connections
+        # per address across all its tabs, and every open MJPEG stream holds one.
+        stream_port = int(os.environ.get("SENTINEL_STREAM_PORT", str(settings.port + 1)) or 0)
+        stream_sock = _low_latency_listen_socket(settings.host, stream_port) if (listen_sock and stream_port) else None
+        if stream_sock is not None:
+            os.environ["SENTINEL_STREAM_PORT"] = str(stream_port)
+        else:
+            os.environ.pop("SENTINEL_STREAM_PORT", None)
         # Open MJPEG streams and telemetry sockets never close on their own, so a
         # graceful shutdown would wait forever (seen on the Pi: a restart hung in
         # "Waiting for connections to close"). Give them 3 s, then exit.
         if listen_sock is not None:
-            uvicorn.run(
-                application,
-                fd=listen_sock.fileno(),
-                log_level=args.log_level,
-                timeout_graceful_shutdown=3,
-            )
+            config = uvicorn.Config(application, log_level=args.log_level, timeout_graceful_shutdown=3)
+            server = uvicorn.Server(config)
+            server.run(sockets=[s for s in (listen_sock, stream_sock) if s is not None])
         else:
             uvicorn.run(
                 application,

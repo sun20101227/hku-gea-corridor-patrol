@@ -6,6 +6,7 @@ import { LocaleProvider } from './i18n';
 import { AuthProvider } from './contexts/AuthContext';
 import { startViewTransitionSafe } from './motion';
 import App from './App';
+import { initStreamOrigin } from './services/api';
 
 type PhotoAnalysisModule = typeof import('./components/PhotoAnalysisPage');
 
@@ -134,10 +135,12 @@ function Root() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <LocaleProvider>
-      <Root />
-    </LocaleProvider>
-  </StrictMode>
+void initStreamOrigin().finally(() =>
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <LocaleProvider>
+        <Root />
+      </LocaleProvider>
+    </StrictMode>
+  )
 );

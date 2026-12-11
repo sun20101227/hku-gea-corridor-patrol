@@ -33,7 +33,8 @@ import {
   type Locale,
 } from '../i18n';
 import { useReducedMotion } from '../motion';
-import { analyzeImage, ApiError } from '../services/api';
+import { analyzeImage, ApiError, postFeedbackPhoto } from '../services/api';
+import { useAuth } from '../contexts/AuthContext';
 import type {
   PhotoAnalysisItem,
   PhotoAnalysisResult,
@@ -434,6 +435,10 @@ export function PhotoAnalysisPage() {
   const [hovered, setHovered] = useState<number | null>(null);
   const [pinned, setPinned] = useState<number | null>(null);
   const [expandedFormula, setExpandedFormula] = useState<number | null>(null);
+  // Photo report -> training data: the operator confirms the analysis is right.
+  const { isWriteLocked, openSignIn } = useAuth();
+  const [savedFor, setSavedFor] = useState<PhotoAnalysisResult | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const themeMaskId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -1119,6 +1124,40 @@ export function PhotoAnalysisPage() {
                       className="cursor-pointer text-[11px] font-medium text-[var(--text-secondary)] underline decoration-[var(--border-strong)] underline-offset-2 hover:text-[var(--text-primary)]"
                     >
                       {t('取消聚焦', 'Unpin')}
+                    </button>
+                  )}
+                  {result && file && (
+                    <button
+                      type="button"
+                      disabled={saving || savedFor === result}
+                      onClick={async () => {
+                        if (isWriteLocked) return openSignIn();
+                        setSaving(true);
+                        try {
+                          await postFeedbackPhoto(
+                            file,
+                            result.items
+                              .filter((it) => it.category === 'flammable' || it.category === 'non_flammable')
+                              .map((it) => ({ category: it.category as 'flammable' | 'non_flammable', bbox: it.bbox }))
+                          );
+                          setSavedFor(result);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setSaving(false);
+                        }
+                      }}
+                      title={t(
+                        '标注确认无误后，把这张照片和标注存入复核数据集，用于训练下一代 A 系统',
+                        'Save this photo and its labels to the review dataset for the next System A model'
+                      )}
+                      className="cursor-pointer rounded-full border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-60"
+                    >
+                      {savedFor === result
+                        ? t('已存入训练数据', 'Saved to training data')
+                        : saving
+                          ? t('保存中…', 'Saving…')
+                          : t('标注无误，存为训练数据', 'Labels correct: save as training data')}
                     </button>
                   )}
                   {result && (

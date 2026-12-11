@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { RefreshCw, VideoOff } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { streamIsCrossOrigin } from '../services/api';
 import { localizeBackendError, useLocale } from '../i18n';
 import { useReducedMotion } from '../motion';
 import type {
@@ -33,7 +34,13 @@ import { ViewportTelemetryRail } from './viewport/ViewportTelemetryRail';
 const LazyCorridorCanvas = lazy(() => import('./CorridorCanvas'));
 
 /** How long a background tab keeps its MJPEG stream before closing it. */
-const STREAM_HIDDEN_GRACE_MS = 60_000;
+// Chrome allows only 6 HTTP connections per address, shared by every tab: a stream
+// left open in a background tab (or an old <img> Chrome forgot to abort) holds one
+// for good, and after a few of them gimbal commands queue for ages. So the stream
+// closes 3 s after the tab is hidden (the last frame stays on screen) and every
+// replaced stream element is explicitly aborted.
+const STREAM_HIDDEN_GRACE_MS = 3_000;
+const BLANK_IMG = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
 
 export interface VisionViewportProps {
   data: SentinelState;
@@ -215,6 +222,13 @@ export const VisionViewport = memo(function VisionViewport({
     };
   }, []);
 
+  // Every stream <img> ever mounted: when the stream URL changes or closes, all but
+  // the current one get a blank src, which makes Chrome abort their connection.
+  const streamEls = useRef(new Set<HTMLImageElement>());
+  const trackStreamImg = useCallback((el: HTMLImageElement | null) => {
+    streamImgRef.current = el;
+    if (el) streamEls.current.add(el);
+  }, []);
   // The last real camera frame, shown while the stream is closed or reopening instead of
   // the simulated corridor drawing (which made a real camera look like a demo).
   const [lastFrame, setLastFrame] = useState<string | null>(null);
@@ -319,6 +333,24 @@ export const VisionViewport = memo(function VisionViewport({
   useEffect(() => {
     setStreamError(false);
   }, [streamUrl, overlay, streamRetryNonce]);
+
+  useEffect(() => {
+    const els = streamEls.current;
+    for (const el of els) {
+      if (el !== streamImgRef.current || !el.isConnected || !effectiveStreamSrc) {
+        if (!el.src.startsWith('data:')) el.src = BLANK_IMG;
+        els.delete(el);
+      }
+    }
+  }, [effectiveStreamSrc]);
+
+  useEffect(
+    () => () => {
+      for (const el of streamEls.current) el.src = BLANK_IMG;
+      streamEls.current.clear();
+    },
+    []
+  );
 
   // Preserve 2.5s MJPEG auto-reconnect until live frames resume
   useEffect(() => {
@@ -604,8 +636,9 @@ export const VisionViewport = memo(function VisionViewport({
               >
                 {/* Transparent until its first frame arrives: the last frame shows through. */}
                 <img
-                  ref={streamImgRef}
+                  ref={trackStreamImg}
                   key={effectiveStreamSrc}
+                  crossOrigin={streamIsCrossOrigin() ? 'anonymous' : undefined}
                   src={effectiveStreamSrc}
                   alt={t(
                     `楼道易燃物巡检实时画面（${data.active_spot_id}）`,

@@ -351,8 +351,33 @@ export async function postLogout(): Promise<{ ok: boolean }> {
   }
 }
 
+// Video comes from the backend's separate stream port when it has one, so open
+// streams never take the 6 connections per address that control requests use.
+let streamOrigin = '';
+
+/** Ask the backend for its video port (once, before the first render). */
+export async function initStreamOrigin(): Promise<void> {
+  try {
+    const ctrl = new AbortController();
+    const t = window.setTimeout(() => ctrl.abort(), 1500);
+    const res = await fetch('/api/health', { signal: ctrl.signal });
+    window.clearTimeout(t);
+    const port = (await res.json())?.stream_port;
+    if (typeof port === 'number' && port > 0 && String(port) !== window.location.port) {
+      streamOrigin = `${window.location.protocol}//${window.location.hostname}:${port}`;
+    }
+  } catch {
+    streamOrigin = '';
+  }
+}
+
+/** True when the stream comes from another origin (needs crossOrigin on <img>). */
+export function streamIsCrossOrigin(): boolean {
+  return streamOrigin !== '';
+}
+
 export function getStreamUrl(overlay: OverlayMode): string {
-  return `/api/stream?overlay=${encodeURIComponent(overlay)}`;
+  return `${streamOrigin}/api/stream?overlay=${encodeURIComponent(overlay)}`;
 }
 
 export function getTelemetryWsUrl(): string {
@@ -414,9 +439,80 @@ export interface LiveModelInfo {
   size_mb: number;
 }
 
+export interface DetectionSystemInfo {
+  id: 'A' | 'B';
+  file: string;
+  available: boolean;
+  name_zh: string;
+  name_en: string;
+  desc_zh: string;
+  desc_en: string;
+}
+
 /** Detection models on the device; `active` is the live one. */
-export function getModels(): Promise<{ active: string; models: LiveModelInfo[]; npu_url: string | null }> {
+export function getModels(): Promise<{
+  active: string;
+  models: LiveModelInfo[];
+  systems?: DetectionSystemInfo[];
+  active_system?: 'A' | 'B' | null;
+  npu_url: string | null;
+}> {
   return requestJson('/api/models');
+}
+
+export type ComputePrefer = 'auto' | 'cpu' | 'usb' | 'wifi';
+
+export interface ComputeState {
+  running_on: 'raspberrypi' | 'orangepi';
+  via: 'usb' | 'wifi' | null;
+  remote_ms: number | null;
+  prefer: ComputePrefer;
+  orangepi_present: boolean;
+  configured: boolean;
+  routes: { url: string; via: 'usb' | 'wifi'; ok: boolean; ms: number | null }[];
+}
+
+/** Where inference is running right now, and the operator's choice. */
+export function getCompute(): Promise<ComputeState> {
+  return requestJson('/api/compute');
+}
+
+/** Pin inference to the Pi CPU / Orange Pi, or let it choose (admin). */
+export function postCompute(prefer: ComputePrefer): Promise<ComputeState> {
+  return requestJson('/api/compute', { method: 'POST', body: { prefer } });
+}
+
+/** Operator-reviewed samples stored for the next training run. */
+export function getFeedbackStats(): Promise<{ total: number; by_action: Record<string, number> }> {
+  return requestJson('/api/feedback/stats');
+}
+
+export const FEEDBACK_EXPORT_URL = '/api/feedback/export';
+
+/** Save a corrected photo analysis as a training sample (admin). */
+export async function postFeedbackPhoto(
+  file: Blob,
+  items: { category: 'flammable' | 'non_flammable'; bbox: number[] }[]
+): Promise<{ ok: boolean; id: string | null; stats: { total: number } }> {
+  const form = new FormData();
+  form.append('file', file, 'photo.jpg');
+  form.append('items', JSON.stringify(items));
+  const res = await fetch('/api/feedback/photo', { method: 'POST', body: form, credentials: 'same-origin' });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      detail = (await res.json()).detail ?? detail;
+    } catch {
+      /* keep status */
+    }
+    throw Object.assign(new Error(detail), { status: res.status });
+  }
+  return res.json();
+}
+
+/** Switch between System A (team-trained) and System B (open-source) (admin). */
+export function postSelectSystem(system: 'A' | 'B'): Promise<{ ok: boolean; active: string; active_system: 'A' | 'B' }> {
+  return requestJson('/api/system/select', { method: 'POST', body: { system }, timeoutMs: 90_000 });
 }
 
 /** Hot-swap the live detection model (admin). Loading a big model takes a while. */
@@ -434,8 +530,11 @@ export function postTestNotification(): Promise<{ ok: boolean }> {
 }
 
 /** 360° scan: sweep the gimbal and auto-add spots where flammables pile up (admin). */
-export function postStartScan(yawStepDeg = 30): Promise<{ ok: boolean; total: number }> {
-  return requestJson('/api/scan/start', { method: 'POST', body: { yaw_step_deg: yawStepDeg, add_spots: true } });
+export function postStartScan(yawStepDeg = 30, replace = false): Promise<{ ok: boolean; total: number }> {
+  return requestJson('/api/scan/start', {
+    method: 'POST',
+    body: { yaw_step_deg: yawStepDeg, add_spots: true, replace },
+  });
 }
 
 export function postStopScan(): Promise<{ ok: boolean }> {
@@ -865,6 +964,7 @@ export const sentinelApi = {
   deletePreset,
   getModels,
   postSelectModel,
+  postSelectSystem,
   postStartScan,
   postStopScan,
   postUpdateZone,

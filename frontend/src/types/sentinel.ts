@@ -385,6 +385,9 @@ export interface AreaScanStatus {
   skipped_full: number;
   message: string | null;
   finished_at: string | null;
+  /** "Scan and replace": old spots removed when the sweep found hot directions. */
+  replace?: boolean;
+  removed?: string[];
 }
 
 export interface SentinelState {

@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Cpu, Radar, Square } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocale } from '../../i18n';
 import {
   getModels,
-  postSelectModel,
+  postSelectSystem,
   postStartScan,
   postStopScan,
-  type LiveModelInfo,
+  type DetectionSystemInfo,
 } from '../../services/api';
 import type { AreaScanStatus } from '../../types/sentinel';
+import { ComputeDevicePanel } from './ComputeDevicePanel';
+import { FeedbackDatasetRow } from './FeedbackDatasetRow';
 
 function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -56,8 +59,8 @@ export function AreaScanPanel({ scan, spotCount }: { scan?: AreaScanStatus; spot
   const { t, locale } = useLocale();
   const { isWriteLocked, openSignIn } = useAuth();
   const [error, setError] = useState<string | null>(null);
-  const [models, setModels] = useState<LiveModelInfo[]>([]);
-  const [active, setActive] = useState('');
+  const [systems, setSystems] = useState<DetectionSystemInfo[]>([]);
+  const [activeSystem, setActiveSystem] = useState<'A' | 'B' | null>(null);
   const [npuUrl, setNpuUrl] = useState<string | null>(null);
   const [switching, setSwitching] = useState<string | null>(null);
   const [stopClicked, setStopClicked] = useState(false);
@@ -65,8 +68,8 @@ export function AreaScanPanel({ scan, spotCount }: { scan?: AreaScanStatus; spot
   const refreshModels = useCallback(async () => {
     try {
       const res = await getModels();
-      setModels(res.models);
-      setActive(res.active);
+      setSystems(res.systems ?? []);
+      setActiveSystem(res.active_system ?? null);
       setNpuUrl(res.npu_url);
     } catch {
       /* simulator / offline: keep the old list */
@@ -83,11 +86,13 @@ export function AreaScanPanel({ scan, spotCount }: { scan?: AreaScanStatus; spot
     if (!running) setStopClicked(false);
   }, [running]);
 
-  const startScan = async () => {
+  const [confirmReplace, setConfirmReplace] = useState(false);
+  const startScan = async (replace = false) => {
     if (isWriteLocked) return openSignIn();
     setError(null);
+    setConfirmReplace(false);
     try {
-      await postStartScan(30);
+      await postStartScan(30, replace);
     } catch (err) {
       setError(errText(err));
     }
@@ -104,14 +109,14 @@ export function AreaScanPanel({ scan, spotCount }: { scan?: AreaScanStatus; spot
     }
   };
 
-  const chooseModel = async (file: string) => {
+  const chooseSystem = async (id: 'A' | 'B') => {
     if (isWriteLocked) return openSignIn();
-    if (!file || file === active) return;
+    if (id === activeSystem) return;
     setError(null);
-    setSwitching(file);
+    setSwitching(id);
     try {
-      const res = await postSelectModel(file);
-      setActive(res.active);
+      const res = await postSelectSystem(id);
+      setActiveSystem(res.active_system);
     } catch (err) {
       setError(errText(err));
     } finally {
@@ -124,6 +129,13 @@ export function AreaScanPanel({ scan, spotCount }: { scan?: AreaScanStatus; spot
     if (!scan || running || !scan.finished_at) return null;
     if (scan.message === 'stopped') return t('扫描已手动停止，未新增点位。', 'Scan stopped; no spots added.');
     if (scan.message?.startsWith('error')) return t(`扫描出错：${scan.message}`, `Scan failed: ${scan.message}`);
+    if (scan.replace && scan.added.length > 0)
+      return t(
+        `扫描完成：已删除旧点位 ${(scan.removed ?? []).join('、')}，换成 ${scan.added.length} 个新点位：${scan.added.map((a) => a.id).join('、')}`,
+        `Scan done: removed ${(scan.removed ?? []).join(', ')}, replaced by ${scan.added.length} new spot(s): ${scan.added.map((a) => a.id).join(', ')}`
+      );
+    if (scan.replace && scan.added.length === 0)
+      return t('扫描完成：没有发现危险方向，旧点位保留不变。', 'Scan done: no hot direction found, old spots kept.');
     if (scan.added.length > 0)
       return t(
         `扫描完成，新增 ${scan.added.length} 个点位：${scan.added.map((a) => a.id).join('、')}`,
@@ -188,47 +200,104 @@ export function AreaScanPanel({ scan, spotCount }: { scan?: AreaScanStatus; spot
             </div>
           </div>
         )}
+        {!running && (
+          <div className="mt-2 flex items-center gap-2">
+            {confirmReplace ? (
+              <>
+                <span className="flex-1 text-[11.5px] text-[#C26A00]">
+                  {t(
+                    '扫描后会删除现在所有点位，只保留这次扫到的危险方向（没扫到就保留旧点位）。确定？',
+                    'All current spots are removed and only the hot directions found are kept (old ones stay if none are found). Continue?'
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReplace(false)}
+                  className="rounded-full border border-[var(--border-subtle)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--text-secondary)]"
+                >
+                  {t('取消', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void startScan(true)}
+                  className="rounded-full bg-[#FF9500] px-2.5 py-1 text-[11.5px] font-semibold text-white"
+                >
+                  {t('确定替换', 'Replace')}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => (isWriteLocked ? openSignIn() : setConfirmReplace(true))}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] px-3 py-1 text-[11.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-2,rgba(0,0,0,0.05))]"
+              >
+                <Radar className="h-3.5 w-3.5" />
+                {t('扫描并替换全部点位', 'Scan and replace all spots')}
+              </button>
+            )}
+          </div>
+        )}
         {scan && <ScanStrip scan={scan} />}
         {finishedNote && <div className="mt-1.5 text-[11.5px] text-[var(--text-secondary)]">{finishedNote}</div>}
       </div>
 
-      {/* ---- live model picker ---- */}
-      {models.length > 0 && (
+      {/* ---- System A / System B ---- */}
+      {systems.length > 0 && (
         <div className="border-t border-[var(--border-subtle)] pt-3">
-          <label className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]" htmlFor="live-model">
+          <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
             <Cpu className="h-4 w-4" />
-            {t('实时识别模型', 'Live detection model')}
-          </label>
-          <select
-            id="live-model"
-            className="mt-1.5 w-full rounded-[8px] border border-[var(--border-subtle)] bg-transparent px-2 py-1.5 text-[12.5px] text-[var(--text-primary)]"
-            value={switching ?? active}
-            disabled={Boolean(switching)}
-            onChange={(e) => void chooseModel(e.target.value)}
-          >
-            {models.map((m) => (
-              <option key={m.file} value={m.file}>
-                {locale === 'zh' ? m.label_zh : m.label_en} · {m.size_mb} MB
-              </option>
-            ))}
-          </select>
+            {t('识别系统', 'Detection system')}
+          </div>
+          <div className="mt-1.5 grid grid-cols-2 gap-2" role="radiogroup" aria-label={t('识别系统', 'Detection system')}>
+            {systems.map((sys) => {
+              const on = (switching ?? activeSystem) === sys.id;
+              return (
+                <button
+                  key={sys.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  disabled={Boolean(switching) || !sys.available}
+                  onClick={() => void chooseSystem(sys.id)}
+                  className={`rounded-[10px] border px-3 py-2 text-left transition-colors disabled:opacity-50 ${
+                    on
+                      ? 'border-[var(--accent,#0A84FF)] bg-[color-mix(in_srgb,var(--accent,#0A84FF)_10%,transparent)]'
+                      : 'border-[var(--border-subtle)] hover:bg-[var(--surface-2,rgba(0,0,0,0.03))]'
+                  }`}
+                >
+                  <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                    {locale === 'zh' ? sys.name_zh : sys.name_en}
+                    {switching === sys.id ? t(' · 加载中…', ' · loading…') : ''}
+                  </div>
+                  <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-tertiary)]">
+                    {sys.available
+                      ? locale === 'zh'
+                        ? sys.desc_zh
+                        : sys.desc_en
+                      : t(`设备上缺少模型文件 ${sys.file}`, `Model file ${sys.file} is missing on the device`)}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
           <div className="mt-1 text-[11px] text-[var(--text-tertiary)]">
             {switching
               ? t('正在加载模型，大模型要十几秒…', 'Loading the model; a big one takes ~10 s…')
-              : npuUrl
-                ? t(
-                    '已接香橙派 NPU：香橙派上有同名模型时用 NPU 计算，否则树莓派 CPU 计算。',
-                    'Orange Pi NPU attached: used when it serves the same model, otherwise the Pi CPU runs it.'
-                  )
-                : t('由树莓派 CPU 计算。', 'Runs on the Pi CPU.')}
+              : activeSystem === null
+                ? t('当前用的模型不属于 A / B 系统，选一个即可切换。', 'The current model is neither A nor B; pick one.')
+                : t('实时巡查和照片分析都用这里选的系统。', 'Live patrol and photo analysis both use this system.')}
+            {npuUrl && !switching ? t(' 香橙派 NPU 上有对应模型时由 NPU 计算。', ' Runs on the Orange Pi NPU when it serves the model.') : ''}
           </div>
         </div>
       )}
 
+      <ComputeDevicePanel />
+      <FeedbackDatasetRow />
+
       {error && <div className="text-[11.5px] text-[#FF3B30]">{error}</div>}
 
       {/* Always-visible bar while scanning, wherever the page is scrolled */}
-      {running && scan && (
+      {running && scan && createPortal(
         <div className="fixed bottom-5 left-1/2 z-[950] flex -translate-x-1/2 items-center gap-3 rounded-full bg-[#1C1C1E] px-4 py-2 text-[12.5px] text-white shadow-2xl">
           <Radar className="h-4 w-4 animate-pulse" />
           <span className="tabular-nums">
@@ -244,7 +313,8 @@ export function AreaScanPanel({ scan, spotCount }: { scan?: AreaScanStatus; spot
           >
             {t('停止', 'Stop')}
           </button>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

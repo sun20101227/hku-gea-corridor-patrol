@@ -921,7 +921,28 @@ class TestGate3PatrolSchedule(unittest.TestCase):
             self.assertFalse(any(a == b for a, b in zip(cyc, cyc[1:])), msg=f"consecutive repeat in {sched}")
             for p in presets:
                 if p.repeat_dumping and len(presets) > 2:
-                    self.assertEqual(sched.count(p.id), 2, msg=str(sched))
+                    self.assertGreaterEqual(sched.count(p.id), 2, msg=str(sched))
+
+    def test_route_follows_the_gimbal_rotation(self) -> None:
+        from backend.core.patrol_engine import _sweep_schedule
+        from backend.core.storage import PresetSpot
+
+        def spot(sid: str, yaw: int, repeat: bool = False) -> PresetSpot:
+            return PresetSpot(id=sid, name=sid, floor="3F", yaw=yaw, pitch=2048, location_coeff=1.0, repeat_dumping=repeat)
+
+        # Spots created in a scrambled order (E far left, B far right ...)
+        presets = [spot("E", 300), spot("A", 1200), spot("B", 3800, True), spot("C", 2600), spot("D", 400, True)]
+        sched = _sweep_schedule(presets)
+        self.assertEqual(sched[:5], ["E", "D", "A", "C", "B"])  # one sweep left -> right
+        yaw = {p.id: p.yaw for p in presets}
+        moves = [yaw[b] - yaw[a] for a, b in zip(sched, sched[1:])]
+        # direction changes only at the ends of the sweep (plus the one-step end detour)
+        flips = sum(1 for x, y in zip(moves, moves[1:]) if (x > 0) != (y > 0))
+        self.assertLessEqual(flips, 3, msg=str(sched))
+        cyc = sched + sched[:1]
+        self.assertFalse(any(a == b for a, b in zip(cyc, cyc[1:])), msg=str(sched))
+        self.assertGreaterEqual(sched.count("B"), 2)
+        self.assertGreaterEqual(sched.count("D"), 2)
 
 
     def test_pitch_sweep_tilts_up_then_down_then_moves_on(self) -> None:

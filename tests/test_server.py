@@ -1820,7 +1820,7 @@ class TestAutoRecheck(unittest.TestCase):
             with TestClient(app) as client:
                 self.assertEqual(client.post("/api/recheck", json={"after_sec": 120}).status_code, 401)
                 _login_admin(app, client)
-                self.assertEqual(client.post("/api/recheck", json={"after_sec": 5}).status_code, 400)
+                self.assertEqual(client.post("/api/recheck", json={"after_sec": 3}).status_code, 400)
                 self.assertEqual(client.post("/api/recheck", json={"webhook_url": "ftp://x"}).status_code, 400)
                 res = client.post("/api/recheck", json={"after_sec": 120, "webhook_url": ""})
                 self.assertEqual(res.status_code, 200, res.text)

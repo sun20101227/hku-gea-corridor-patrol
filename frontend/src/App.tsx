@@ -204,7 +204,7 @@ function isAuthError(res: ActionResult): boolean {
  * Plays a crisp two-tone local alert chime via Web Audio API
  * (100% offline, zero external media files).
  */
-function playTwoToneAlertChime(ctxRef: { current: AudioContext | null }): void {
+function playAlarmSiren(ctxRef: { current: AudioContext | null }): void {
   try {
     const AudioCtx =
       window.AudioContext ||
@@ -219,45 +219,67 @@ function playTwoToneAlertChime(ctxRef: { current: AudioContext | null }): void {
       void ctx.resume().catch(() => {});
     }
 
-    const now = ctx.currentTime;
-    const scheduleTone = (
-      freq: number,
-      overtoneFreq: number,
-      startOffset: number,
-      duration: number,
-      peakGain: number
-    ) => {
-      const start = now + startOffset;
-      const stop = start + duration;
+    // Fire-alarm style siren, ~3 s: three rising/falling "wails" (sawtooth through a
+    // low-pass for a horn-like body, plus a square an octave up for bite), then two
+    // sharp high beeps. Loud enough to notice across a corridor, short enough not to annoy.
+    const now = ctx.currentTime + 0.02;
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(0.0001, now);
+    out.gain.linearRampToValueAtTime(0.32, now + 0.05);
+    const tone = ctx.createBiquadFilter();
+    tone.type = 'lowpass';
+    tone.frequency.value = 3200;
+    tone.Q.value = 0.7;
+    tone.connect(out);
+    out.connect(ctx.destination);
 
-      const master = ctx.createGain();
-      master.gain.setValueAtTime(0.0001, start);
-      master.gain.linearRampToValueAtTime(peakGain, start + 0.014);
-      master.gain.exponentialRampToValueAtTime(0.0001, stop);
-      master.connect(ctx.destination);
+    const WAILS = 3;
+    const WAIL_SEC = 0.75;
+    const lo = 620;
+    const hi = 1320;
+    const body = ctx.createOscillator();
+    body.type = 'sawtooth';
+    const bite = ctx.createOscillator();
+    bite.type = 'square';
+    const biteGain = ctx.createGain();
+    biteGain.gain.value = 0.18;
+    body.connect(tone);
+    bite.connect(biteGain).connect(tone);
+    for (let i = 0; i < WAILS; i += 1) {
+      const t0 = now + i * WAIL_SEC;
+      body.frequency.setValueAtTime(lo, t0);
+      body.frequency.linearRampToValueAtTime(hi, t0 + WAIL_SEC * 0.55);
+      body.frequency.linearRampToValueAtTime(lo, t0 + WAIL_SEC);
+      bite.frequency.setValueAtTime(lo * 2, t0);
+      bite.frequency.linearRampToValueAtTime(hi * 2, t0 + WAIL_SEC * 0.55);
+      bite.frequency.linearRampToValueAtTime(lo * 2, t0 + WAIL_SEC);
+    }
+    const sirenEnd = now + WAILS * WAIL_SEC;
+    body.start(now);
+    bite.start(now);
+    body.stop(sirenEnd);
+    bite.stop(sirenEnd);
 
-      const fundamental = ctx.createOscillator();
-      fundamental.type = 'sine';
-      fundamental.frequency.setValueAtTime(freq, start);
-      fundamental.connect(master);
-      fundamental.start(start);
-      fundamental.stop(stop + 0.02);
-
-      const harmonicGain = ctx.createGain();
-      harmonicGain.gain.setValueAtTime(0.24, start);
-      harmonicGain.connect(master);
-
-      const overtone = ctx.createOscillator();
-      overtone.type = 'triangle';
-      overtone.frequency.setValueAtTime(overtoneFreq, start);
-      overtone.connect(harmonicGain);
-      overtone.start(start);
-      overtone.stop(stop + 0.02);
-    };
-
-    // Crisp E5 -> B5 ascending two-tone alert chime
-    scheduleTone(659.25, 1318.5, 0.01, 0.28, 0.13);
-    scheduleTone(987.77, 1975.53, 0.17, 0.44, 0.15);
+    // Two attention beeps after the siren.
+    for (const [offset, freq] of [
+      [0.08, 1760],
+      [0.3, 1760],
+    ] as const) {
+      const t0 = sirenEnd + offset;
+      const beep = ctx.createOscillator();
+      beep.type = 'square';
+      beep.frequency.setValueAtTime(freq, t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.5, t0 + 0.01);
+      g.gain.setValueAtTime(0.5, t0 + 0.13);
+      g.gain.linearRampToValueAtTime(0.0001, t0 + 0.16);
+      beep.connect(g).connect(tone);
+      beep.start(t0);
+      beep.stop(t0 + 0.18);
+    }
+    out.gain.setValueAtTime(0.32, sirenEnd + 0.5);
+    out.gain.linearRampToValueAtTime(0.0001, sirenEnd + 0.6);
   } catch {
     // Gracefully ignore audio errors in restricted / headless browsers
   }
@@ -620,7 +642,7 @@ export function App() {
     const roundEscalation = active && currentRound > prevAlertRoundRef.current;
 
     if ((risingEdge || roundEscalation) && !soundMuted) {
-      playTwoToneAlertChime(audioCtxRef);
+      playAlarmSiren(audioCtxRef);
       prevAlertRoundRef.current = currentRound;
     } else if (!active) {
       prevAlertRoundRef.current = 0;

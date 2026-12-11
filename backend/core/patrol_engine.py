@@ -372,6 +372,56 @@ def _union_pct(boxes: list[Any], grid: int = 100) -> float:
     return float(cells.mean() * 100.0)
 
 
+def _blur_heads(frame: np.ndarray, people: list[Detection]) -> np.ndarray:
+    """Privacy: blur the head area (top third of every person box) before saving."""
+    if cv2 is None or not people:
+        return frame
+    out = frame.copy()
+    h, w = out.shape[:2]
+    for d in people:
+        x1, y1, x2, y2 = d.bbox
+        px1, px2 = int(max(0.0, x1) * w), int(min(1.0, x2) * w)
+        py1 = int(max(0.0, y1) * h)
+        py2 = int(min(1.0, y1 + (y2 - y1) * 0.35) * h)
+        if px2 - px1 < 4 or py2 - py1 < 4:
+            continue
+        roi = out[py1:py2, px1:px2]
+        k = max(15, (min(roi.shape[:2]) // 3) | 1)
+        out[py1:py2, px1:px2] = cv2.GaussianBlur(roi, (k, k), 0)
+    return out
+
+
+def _sweep_schedule(presets: list[Any]) -> list[str]:
+    """Patrol route that follows the gimbal's rotation instead of jumping around.
+
+    Spots are visited in yaw order (left -> right, pitch breaks ties); on the way
+    back (right -> left) only the repeat-dumping spots are visited a second time.
+    An end spot that is a repeat-dumping spot gets its second visit as a one-step
+    detour to its neighbour. No spot is ever visited twice in a row (also across
+    the wrap from the end of the route to its start).
+    """
+    order = sorted(presets, key=lambda p: (int(p.yaw), int(p.pitch), p.id))
+    ids = [p.id for p in order]
+    rep = {p.id for p in order if p.repeat_dumping}
+    if len(ids) < 2:
+        return ids
+    route = list(ids)
+    if ids[-1] in rep:  # right end: ...D, E, D, E
+        route += [ids[-2], ids[-1]]
+    back = [i for i in reversed(ids[1:-1]) if i in rep]
+    if ids[0] in rep:  # left end: come back to A then step to B before the next sweep
+        back += [ids[0], ids[1]]
+    route += back
+    # Drop any back-to-back duplicate (cyclic) the detours may create.
+    out: list[str] = []
+    for i in route:
+        if not out or out[-1] != i:
+            out.append(i)
+    while len(out) > 1 and out[-1] == out[0]:
+        out.pop()
+    return out
+
+
 class PatrolEngine:
     """Thread-safe V3 Flammable Corridor Patrol, Spot Recognition & Gimbal Engine."""
 
@@ -741,22 +791,8 @@ class PatrolEngine:
             self._patrol_schedule, self._schedule_cursor, self._next_spot_id = ["A", "B", "C"], 0, "A"
             return
 
-        repeat_spots = sorted(
-            [p for p in presets if p.repeat_dumping],
-            key=lambda p: (-p.redump_count, -p.location_coeff, p.id),
-        )
-        normal_spots = sorted(
-            [p for p in presets if not p.repeat_dumping],
-            key=lambda p: (-p.location_coeff, p.id),
-        )
-        # Repeat-dumping spots are visited twice per cycle, but never twice in a row:
-        # R + first half of normal spots + R + second half (e.g. B, A, B, C).
-        rids, nids = [p.id for p in repeat_spots], [p.id for p in normal_spots]
-        half = (len(nids) + 1) // 2
-        schedule = rids + nids[:half] + rids + nids[half:] if (rids and nids) else rids + nids
-        cyclic = schedule + schedule[:1]
-        if any(a == b for a, b in zip(cyclic, cyclic[1:])):
-            schedule = rids + nids
+        self._patrol_schedule = _sweep_schedule(presets)
+        schedule = self._patrol_schedule
         self._patrol_schedule = schedule or [presets[0].id]
 
         if reset_cursor or self._schedule_cursor >= len(self._patrol_schedule):
@@ -956,9 +992,26 @@ class PatrolEngine:
             with self._lock:
                 quality = self._quality
             res = AnalysisResult("CLEAR", "NONE", "", 0.0, quality, people, None, None, 0.0)
-            img = self._render_frame(frame, res, FULL_FRAME_ZONE, mode="hud")
+            img = self._render_frame(_blur_heads(frame, people), res, FULL_FRAME_ZONE, mode="hud")
             _, url = self.storage.save_alert_snapshot(f"{spot_id}_person", img)
+            self._purge_old_person_snaps()
             return url
+        return None
+
+    PERSON_SNAP_KEEP_DAYS = float(os.environ.get("SENTINEL_PERSON_SNAP_DAYS", "7"))
+
+    def _purge_old_person_snaps(self) -> None:
+        """Privacy: "possible placer" photos are deleted after PERSON_SNAP_KEEP_DAYS."""
+        cutoff = time.time() - self.PERSON_SNAP_KEEP_DAYS * 86400.0
+        try:
+            alerts = getattr(self.storage, "alerts_dir", None)
+            if alerts is None:
+                return
+            for f in Path(alerts).glob("alert_*_person*.jpg"):
+                if f.stat().st_mtime < cutoff:
+                    f.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.debug("Person-photo purge failed: %s", exc)
         return None
 
     def _live_snapshot_locked(self) -> tuple[list[Detection] | None, float, float]:
@@ -2091,6 +2144,22 @@ class PatrolEngine:
                     "cleanup_queue": [item.to_dict() for item in self._cleanup_queue],
                 }
 
+    def _record_feedback(self, action: str, tracked: Any, frame: Any, item_id: str, spot_id: str) -> None:
+        try:
+            if getattr(self, "feedback", None) is None:
+                from backend.core.feedback_dataset import FeedbackDataset
+
+                self.feedback = FeedbackDataset(self.storage.data_dir)
+            with self._lock:
+                others = [(d.category, d.bbox) for d in self._live_dets if d.category in ("flammable", "non_flammable")]
+            target = (tracked.category, tracked.bbox) if tracked is not None and tracked.category in ("flammable", "non_flammable") else None
+            self.feedback.add_review(frame, action, target, others, meta={
+                "item": item_id, "spot": spot_id,
+                "model": Path(str(getattr(self.detector, "_ebike_model_path", "") or "")).name,
+            })
+        except Exception as exc:  # noqa: BLE001 - a failed sample never blocks a review
+            logger.warning("Could not store the review as a training sample: %s", exc)
+
     def review_cleanup_item(self, item_id: str, action: str) -> dict[str, Any]:
         """Apply §5.6 4-action review (`confirm_correct`, `mark_wrong`, `new_facility`, `mark_cleared`)."""
         if action not in VALID_CLEANUP_ACTIONS:
@@ -2107,6 +2176,9 @@ class PatrolEngine:
 
             ref_refreshed, is_sim = False, bool(self.camera.is_simulated)
             self.storage.set_cleanup_item_review(item_id, action, active=(action == "confirm_correct"))
+            # The "learn" step: what the operator decided becomes a labelled training sample.
+            if action in ("confirm_correct", "mark_wrong", "new_facility") and is_active and not is_sim:
+                self._record_feedback(action, tracked_match, latest_frame, item_id, spot_id)
 
             if action == "confirm_correct":
                 with self._lock:
@@ -2332,7 +2404,7 @@ class PatrolEngine:
     # ------------------------------------------------------------------ #
     # Item locations + automatic recheck
     # ------------------------------------------------------------------ #
-    RECHECK_MIN_SEC = 30.0
+    RECHECK_MIN_SEC = 5.0
     RECHECK_MANUAL_QUIET_SEC = 60.0  # never grab the gimbal right after an operator used it
     RECHECK_TIMEOUT_SEC = 30.0
 
@@ -2508,11 +2580,14 @@ class PatrolEngine:
                     break
             self._stop_event.wait(0.3)
 
-        spot_label = f"{preset.id} {preset.name}"
+        # Spot names may be "中文 / English": each message gets its own language only.
+        zh_name, _, en_name = str(preset.name).partition(" / ")
+        spot_label = f"{preset.id} {zh_name.strip()}"
+        spot_label_en = f"{preset.id} {(en_name or zh_name).strip()}"
         if readable == 0:
             self.notifier.send("recheck_failed",
                                f"复查 {spot_label} 失败：画面看不清或认不出点位，{len(items)} 件物品状态未知。",
-                               f"Recheck of {spot_label} failed (unreadable / spot not recognised).",
+                               f"Recheck of {spot_label_en} failed (unreadable / spot not recognised).",
                                spot_id=preset.id)
             result = "failed"
             with self._lock:  # wait a full interval before trying again
@@ -2531,7 +2606,7 @@ class PatrolEngine:
             if gone:
                 self.notifier.send("removed",
                                    f"复查 {spot_label}：{len(gone)} 件物品已被移走，已从清理列表删除。",
-                                   f"Recheck {spot_label}: {len(gone)} item(s) removed, deleted from the list.",
+                                   f"Recheck {spot_label_en}: {len(gone)} item(s) removed, deleted from the list.",
                                    spot_id=preset.id, items=[it.object_id for it in gone])
             if still:
                 def _name(it: TrackedHazard) -> str:
@@ -2539,7 +2614,7 @@ class PatrolEngine:
                 parts = "、".join(f"{_name(it)}（占画面 {it.occupancy_pct:.0f}%）" for it in still[:4])
                 self.notifier.send("still_there",
                                    f"复查 {spot_label}：仍有 {len(still)} 件物品未清理：{parts}。请尽快处理。",
-                                   f"Recheck {spot_label}: {len(still)} item(s) still there, please clear them.",
+                                   f"Recheck {spot_label_en}: {len(still)} item(s) still there, please clear them.",
                                    spot_id=preset.id, items=[it.object_id for it in still])
             result = "removed" if not still else ("still_there" if not gone else "partly_removed")
         with self._lock:
@@ -2566,8 +2641,12 @@ class PatrolEngine:
         }
 
     def start_area_scan(self, yaw_step_deg: float = 30.0, pitch_offsets_deg: tuple[float, ...] = (-12.0, 0.0, 12.0),
-                        add_spots: bool = True) -> dict[str, Any]:
-        """Sweep the gimbal over its whole range and add spots where flammables pile up."""
+                        add_spots: bool = True, replace: bool = False) -> dict[str, Any]:
+        """Sweep the gimbal over its whole range and add spots where flammables pile up.
+
+        ``replace``: when the sweep finds hot directions, the old spots are all
+        removed and the hot directions become the new spot list (old ones are kept
+        if nothing hot is found, so there is never zero spots)."""
         if self._scan_thread is not None and self._scan_thread.is_alive():
             raise RuntimeError("A scan is already running.")
         self._require_gimbal()
@@ -2594,7 +2673,9 @@ class PatrolEngine:
             self._sweeping = False
             self._sweep_plan = None
             self._scan_state = {"running": True, "done": 0, "total": len(grid), "stops": [], "added": [],
-                                "skipped_full": 0, "message": None, "finished_at": None}
+                                "skipped_full": 0, "message": None, "finished_at": None,
+                                "replace": bool(replace), "removed": []}
+        self._scan_replace = bool(replace)
         self._scan_abort.clear()
         self._scan_abort_reason = ""
         self._scan_thread = threading.Thread(target=self._area_scan_worker, args=(grid, bool(add_spots)),
@@ -2676,9 +2757,13 @@ class PatrolEngine:
                     self._scan_state["done"] = len(stops)
                     self._updated_at = _utc_now_iso()
                 self._notify_listeners()
-            added, skipped_full = (self._add_scan_hotspots(stops) if add_spots and message != "stopped" else ([], 0))
+            removed: list[str] = []
+            if add_spots and message != "stopped" and getattr(self, "_scan_replace", False):
+                added, skipped_full, removed = self._replace_with_scan_hotspots(stops)
+            else:
+                added, skipped_full = (self._add_scan_hotspots(stops) if add_spots and message != "stopped" else ([], 0))
             with self._lock:
-                self._scan_state.update({"added": added, "skipped_full": skipped_full})
+                self._scan_state.update({"added": added, "skipped_full": skipped_full, "removed": removed})
         except Exception as exc:  # noqa: BLE001 - report, never kill the engine
             logger.exception("Area scan failed")
             message = f"error: {exc}"
@@ -2700,21 +2785,51 @@ class PatrolEngine:
                 self._updated_at = _utc_now_iso()
             self._notify_listeners()
 
-    def _add_scan_hotspots(self, stops: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    def _replace_with_scan_hotspots(
+        self, stops: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], int, list[str]]:
+        """Drop every old spot and keep only the hot directions this sweep found."""
+        hot = [s for s in stops if s["flammable_pct"] >= SCAN_MIN_FLAMMABLE_PCT or s["score"] >= SCAN_MIN_SCORE]
+        if not hot:
+            return [], 0, []  # nothing hot: keep the old spots rather than end with none
+        old = [pp.id for pp in self.storage.list_presets()]
+        removed: list[str] = []
+        # Storage keeps at least one spot: remove all but one, add, then remove the last.
+        for sid in old[:-1]:
+            self.delete_spot(sid)
+            removed.append(sid)
+        added, skipped = self._add_scan_hotspots(stops, ignore_taken=True)
+        if added and old:
+            self.delete_spot(old[-1])
+            removed.append(old[-1])
+            more, skipped = self._add_scan_hotspots(stops, ignore_taken=False)
+            added += more
+        with self._lock:
+            if self._presets_cache:
+                self._active_spot_id = self._presets_cache[0].id
+        return added, skipped, removed
+
+    def _add_scan_hotspots(
+        self, stops: list[dict[str, Any]], ignore_taken: bool = False
+    ) -> tuple[list[dict[str, Any]], int]:
         from backend.core.storage import MAX_PRESETS
 
         hot = [s for s in stops if s["flammable_pct"] >= SCAN_MIN_FLAMMABLE_PCT or s["score"] >= SCAN_MIN_SCORE]
         mid = float(np.median([s["pitch"] for s in stops])) if stops else 2048.0
         # Highest score first; on a tie prefer the middle pitch row (the pile is centred there).
         hot.sort(key=lambda s: (-s["score"], abs(s["pitch"] - mid)))
-        taken = [(pp.yaw, pp.pitch) for pp in self.storage.list_presets()]
+        existing = [(pp.yaw, pp.pitch) for pp in self.storage.list_presets()]
+        # ignore_taken: the remaining old spot is about to go, so it neither blocks a
+        # nearby hot direction nor counts against the limit (it still holds a slot).
+        taken = [] if ignore_taken else list(existing)
+        slots = MAX_PRESETS - (len(existing) if ignore_taken else 0)
         dy, dp = (SCAN_SAME_PLACE_DEG[0] * SCAN_TICKS_PER_DEG, SCAN_SAME_PLACE_DEG[1] * SCAN_TICKS_PER_DEG)
         added: list[dict[str, Any]] = []
         skipped_full = 0
         for s in hot:
             if any(abs(s["yaw"] - y) < dy and abs(s["pitch"] - p) < dp for y, p in taken):
                 continue
-            if len(taken) >= MAX_PRESETS:
+            if len(taken) >= (slots if ignore_taken else MAX_PRESETS):
                 skipped_full += 1
                 continue
             name = f"扫描热点 {s['yaw_deg']:+.0f}° / Scan hotspot {s['yaw_deg']:+.0f}°"

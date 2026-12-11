@@ -58,6 +58,9 @@ class NpuLink:
         self._health: dict[str, dict[str, Any]] = {}  # url -> last /health (+ "ok", "ms", "at")
         self._failed_until: dict[str, float] = {}
         self._adb_state = "off" if not adb else "unknown"
+        # Operator choice of where inference runs: auto | cpu | usb | wifi.
+        self.prefer = "auto"
+        self.prefer_file: str | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         if start:
@@ -82,8 +85,14 @@ class NpuLink:
     def current(self, key: str | None = None, nc: int | None = None) -> str | None:
         """First healthy route serving ``key`` (with ``nc`` classes), or None."""
         now = time.monotonic()
+        if self.prefer == "cpu":
+            return None
         with self._lock:
             for url in self.candidates():
+                if self.prefer == "usb" and url != USB_URL:
+                    continue
+                if self.prefer == "wifi" and url == USB_URL:
+                    continue
                 if self._failed_until.get(url, 0.0) > now:
                     continue
                 h = self._health.get(url)
@@ -162,7 +171,29 @@ class NpuLink:
                 }
                 for url in self.candidates()
             ]
-        return {"routes": routes, "adb": self._adb_state}
+        return {"routes": routes, "adb": self._adb_state, "prefer": self.prefer}
+
+    def set_prefer(self, mode: str) -> str:
+        mode = str(mode).strip().lower()
+        if mode not in ("auto", "cpu", "usb", "wifi"):
+            raise ValueError("mode must be auto, cpu, usb or wifi")
+        self.prefer = mode
+        if self.prefer_file:
+            try:
+                Path(self.prefer_file).write_text(mode, encoding="utf-8")
+            except OSError as exc:
+                logger.warning("Could not save the compute choice: %s", exc)
+        logger.info("Inference device preference set to %s.", mode)
+        return mode
+
+    def load_prefer(self, path: str) -> None:
+        self.prefer_file = path
+        try:
+            mode = Path(path).read_text(encoding="utf-8").strip().lower()
+        except OSError:
+            return
+        if mode in ("auto", "cpu", "usb", "wifi"):
+            self.prefer = mode
 
 
 def _serves(health: dict[str, Any], key: str, nc: int | None) -> bool:

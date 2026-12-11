@@ -19,6 +19,7 @@ import logging
 import mimetypes
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
@@ -35,7 +36,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.config import Settings, get_settings
@@ -178,6 +179,55 @@ MODEL_LABELS: dict[str, tuple[str, str]] = {
     "monster_fireguard_g2_416": ("第 2 代（团队自训 + 公开数据）", "Gen 2 (team + public data)"),
     "monster_fireguard_g3_416": ("第 3 代（X 蒸馏，团队训练）", "Gen 3 (distilled from X, team-trained)"),
 }
+
+
+# The two detection systems the UI offers. A = the team's best self-trained model,
+# B = the strongest open-source (open-vocabulary, pretrained) model. Both honest about
+# where they come from; files are configurable for when a better generation lands.
+SYSTEMS: dict[str, dict[str, str]] = {
+    "A": {
+        "env": "SENTINEL_SYSTEM_A_MODEL",
+        "default": "monster_fireguard_g2_416_int8.onnx",
+        "name_zh": "A 系统",
+        "name_en": "System A",
+        "desc_zh": "团队自研模型：我们自己的数据集训练（第 2 代，YOLO11s 起步，Open Images 预训练），只分易燃 / 不易燃",
+        "desc_en": "Team-trained model: our own dataset (gen 2, YOLO11s from Open Images pretraining), flammable / non-flammable",
+    },
+    "B": {
+        "env": "SENTINEL_SYSTEM_B_MODEL",
+        "default": "yolo_world_x_416_v2.onnx",
+        "name_zh": "B 系统",
+        "name_en": "System B",
+        "desc_zh": "开源大模型：YOLO-World-X 开放词汇预训练（Ultralytics），逐件认出物品，并融合团队的杂物堆模型",
+        "desc_en": "Open-source model: YOLO-World-X open-vocabulary (Ultralytics), per-item, fused with the team's pile model",
+    },
+}
+
+
+def _system_file(settings: Any, system: str) -> Path:
+    spec = SYSTEMS[system]
+    name = Path(os.environ.get(spec["env"], "").strip() or spec["default"]).name
+    return _model_dir(settings) / name
+
+
+def _system_of(settings: Any, model_path: str) -> str | None:
+    name = Path(str(model_path or "")).name
+    for sid in SYSTEMS:
+        if name and name == _system_file(settings, sid).name:
+            return sid
+    return None
+
+
+def _list_systems(settings: Any) -> list[dict[str, Any]]:
+    out = []
+    for sid, spec in SYSTEMS.items():
+        f = _system_file(settings, sid)
+        out.append({
+            "id": sid, "file": f.name, "available": f.is_file(),
+            "name_zh": spec["name_zh"], "name_en": spec["name_en"],
+            "desc_zh": spec["desc_zh"], "desc_en": spec["desc_en"],
+        })
+    return out
 
 
 def _model_dir(settings: Any) -> Path:
@@ -740,6 +790,9 @@ def create_app(
             "ok": eng is not None,
             "service": "corridor-sentinel",
             "version": "1.0.0",
+            # Video is also served on its own port, so open streams never use up the
+            # browser's 6 connections per address that control requests need.
+            "stream_port": int(os.environ.get("SENTINEL_STREAM_PORT", "0") or 0) or None,
         }
 
     @fastapi_app.get("/api/status", tags=["telemetry"])
@@ -807,6 +860,9 @@ def create_app(
             media_type="multipart/x-mixed-replace; boundary=frame",
             headers={
                 "Cache-Control": "no-cache, no-store, must-revalidate",
+                # Read-only public stream, fetched from the video port: lets the page
+                # sample frames (stall watchdog) across the two ports.
+                "Access-Control-Allow-Origin": "*",
                 "Pragma": "no-cache",
                 "Expires": "0",
                 "X-Accel-Buffering": "no",
@@ -964,7 +1020,8 @@ def create_app(
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail="yaw_step_deg must be a number") from exc
         try:
-            res = await asyncio.to_thread(eng.start_area_scan, step, (-12.0, 0.0, 12.0), bool(body.get("add_spots", True)))
+            res = await asyncio.to_thread(eng.start_area_scan, step, (-12.0, 0.0, 12.0),
+                                          bool(body.get("add_spots", True)), bool(body.get("replace", False)))
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         hub.notify_change()
@@ -1016,7 +1073,23 @@ def create_app(
         active = os.path.basename(str(getattr(getattr(eng, "detector", None), "_ebike_model_path", "") or ""))
         models = await asyncio.to_thread(_list_live_models, cfg)
         return JSONResponse(content={"active": active, "models": models,
+                                     "systems": _list_systems(cfg),
+                                     "active_system": _system_of(cfg, active),
                                      "npu_url": os.environ.get("SENTINEL_NPU_URL") or None})
+
+    @fastapi_app.post("/api/system/select", tags=["vision"])
+    async def select_system(body: dict[str, Any]) -> JSONResponse:
+        """Switch between System A (team-trained) and System B (open-source) (admin)."""
+        sid = str(body.get("system", "")).strip().upper()
+        if sid not in SYSTEMS:
+            raise HTTPException(status_code=400, detail="system must be 'A' or 'B'")
+        f = _system_file(cfg, sid)
+        if not f.is_file():
+            raise HTTPException(status_code=404, detail=f"{SYSTEMS[sid]['name_zh']} 的模型文件不在设备上：{f.name}")
+        res = await select_model({"file": f.name})
+        payload = json.loads(res.body)
+        payload["active_system"] = sid
+        return JSONResponse(content=payload)
 
     @fastapi_app.post("/api/models/select", tags=["vision"])
     async def select_model(body: dict[str, Any]) -> JSONResponse:
@@ -1141,6 +1214,9 @@ def create_app(
         path = os.environ.get("SENTINEL_PHOTO_MODEL", "").strip()
         if not path or getattr(live, "is_simulated", False):
             return live
+        # System A analyses photos with the team's own model, like live patrol does.
+        if _system_of(cfg, str(getattr(live, "_ebike_model_path", "") or "")) == "A":
+            return live
         with _photo_det_lock:
             if path not in _photo_det_cache:
                 try:
@@ -1157,6 +1233,105 @@ def create_app(
                     det = None
                 _photo_det_cache[path] = det
             return _photo_det_cache[path] or live
+
+    # ---- where inference runs: Raspberry Pi CPU or Orange Pi NPU ------ #
+    def _link() -> Any:
+        from backend.vision.npu_link import shared_link
+
+        link = shared_link()
+        if link is not None and link.prefer_file is None:
+            link.load_prefer(str(Path(cfg.data_dir) / "compute_prefer.txt"))
+        return link
+
+    def _compute_state() -> dict[str, Any]:
+        eng = _require_engine()
+        link = _link()
+        det_status = {}
+        try:
+            det_status = eng.detector.status() if getattr(eng, "detector", None) is not None else {}
+        except Exception:  # noqa: BLE001
+            det_status = {}
+        npu = det_status.get("npu") or {}
+        running = "orangepi" if npu.get("active") else "raspberrypi"
+        routes = link.status()["routes"] if link is not None else []
+        return {
+            "running_on": running,
+            "via": npu.get("via") if running == "orangepi" else None,
+            "remote_ms": npu.get("remote_ms") if running == "orangepi" else None,
+            "prefer": link.prefer if link is not None else "cpu",
+            "orangepi_present": any(r["ok"] for r in routes),
+            "routes": routes,
+            "configured": link is not None,
+        }
+
+    _link()  # load the saved choice at start-up
+
+    @fastapi_app.get("/api/compute", tags=["vision"])
+    async def get_compute() -> JSONResponse:
+        return JSONResponse(content=await asyncio.to_thread(_compute_state))
+
+    @fastapi_app.post("/api/compute", tags=["vision"])
+    async def set_compute(body: dict[str, Any]) -> JSONResponse:
+        """Pin inference to the Pi CPU / Orange Pi (USB / Wi-Fi), or auto (admin)."""
+        link = _link()
+        if link is None:
+            raise HTTPException(status_code=409, detail="No Orange Pi NPU is configured on this device.")
+        try:
+            link.set_prefer(str(body.get("prefer", "")))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        hub.notify_change()
+        return JSONResponse(content=await asyncio.to_thread(_compute_state))
+
+    # ---- human review -> training data (the "learn" step) ------------- #
+    def _feedback() -> Any:
+        from backend.core.feedback_dataset import FeedbackDataset
+
+        eng = _require_engine()
+        if getattr(eng, "feedback", None) is None:
+            eng.feedback = FeedbackDataset(cfg.data_dir)
+        return eng.feedback
+
+    def _admin_ok(request: Request) -> bool:
+        return (not auth.enabled) or bool(auth.validate(request.cookies.get(SESSION_COOKIE)))
+
+    @fastapi_app.get("/api/feedback/stats", tags=["feedback"])
+    async def feedback_stats() -> JSONResponse:
+        return JSONResponse(content=await asyncio.to_thread(lambda: _feedback().stats()))
+
+    @fastapi_app.get("/api/feedback/export", tags=["feedback"])
+    async def feedback_export(request: Request) -> Response:
+        """Download the reviewed samples (YOLO format) for the next training run (admin)."""
+        if not _admin_ok(request):
+            return JSONResponse(status_code=401, content={"detail": "Admin login required.", "code": "login_required"})
+        data = await asyncio.to_thread(lambda: _feedback().export_zip())
+        name = f"training_feedback_{time.strftime('%Y%m%d_%H%M')}.zip"
+        return Response(content=data, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @fastapi_app.post("/api/feedback/photo", tags=["feedback"])
+    async def feedback_photo(
+        file: UploadFile = File(...),
+        items: str = Form("[]", description='JSON list of {"category": "flammable"|"non_flammable", "bbox": [x1,y1,x2,y2]}'),
+    ) -> JSONResponse:
+        """Store an operator-corrected photo analysis as a training sample (admin)."""
+        raw = await file.read()
+        if not raw or len(raw) > 25 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Empty or oversized image.")
+        import cv2
+        import numpy as np
+
+        frame = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        if frame is None:
+            raise HTTPException(status_code=400, detail="Not an image.")
+        try:
+            boxes = [(str(i["category"]), [float(v) for v in i["bbox"]]) for i in json.loads(items)]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=f"Bad items: {exc}") from exc
+        sid = await asyncio.to_thread(
+            lambda: _feedback().add(frame, boxes, source="photo", action="photo_report",
+                                    meta={"filename": file.filename, "items": len(boxes)}))
+        return JSONResponse(content={"ok": bool(sid), "id": sid, "stats": _feedback().stats()})
 
     @fastapi_app.post("/api/analyze/image", tags=["vision"])
     async def analyze_uploaded_image(

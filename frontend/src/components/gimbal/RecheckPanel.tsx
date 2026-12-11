@@ -1,11 +1,77 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { BellRing, CheckCircle2, AlertTriangle, RotateCcw } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocale } from '../../i18n';
 import { postRecheckConfig, postTestNotification } from '../../services/api';
 import type { OperatorMessage, RecheckStatus } from '../../types/sentinel';
 
-const INTERVALS = [0, 60, 120, 300, 600, 1800];
+const MIN_RECHECK_SEC = 5;
+
+/** Free-entry interval in seconds (0 or empty = off), saved on Enter / leaving the box. */
+function RecheckIntervalInput({
+  seconds,
+  busy,
+  onCommit,
+}: {
+  seconds: number;
+  busy: boolean;
+  onCommit: (sec: number) => void;
+}) {
+  const { t } = useLocale();
+  const [text, setText] = useState(seconds > 0 ? String(seconds) : '');
+  const [bad, setBad] = useState(false);
+  useEffect(() => {
+    setText(seconds > 0 ? String(seconds) : '');
+  }, [seconds]);
+  const commit = () => {
+    const raw = text.trim();
+    const sec = raw === '' ? 0 : Math.round(Number(raw));
+    if (!Number.isFinite(sec) || sec < 0 || (sec > 0 && sec < MIN_RECHECK_SEC) || sec > 86400) {
+      setBad(true);
+      return;
+    }
+    setBad(false);
+    if (sec !== seconds) onCommit(sec);
+  };
+  return (
+    <div className="flex shrink-0 flex-col items-end gap-0.5">
+      <div
+        className={`flex items-center gap-1 rounded-[8px] border px-2 py-1 ${
+          bad ? 'border-[#FF3B30]' : 'border-[var(--border-subtle)]'
+        }`}
+      >
+        <input
+          type="number"
+          inputMode="numeric"
+          min={0}
+          step={1}
+          aria-label={t('复查间隔（秒）', 'Recheck interval (seconds)')}
+          placeholder={t('关', 'off')}
+          className="w-16 bg-transparent text-right text-[12.5px] tabular-nums text-[var(--text-primary)] outline-none"
+          value={text}
+          disabled={busy}
+          onChange={(e) => {
+            setText(e.target.value);
+            setBad(false);
+          }}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+          }}
+        />
+        <span className="text-[12px] text-[var(--text-secondary)]">{t('秒', 's')}</span>
+      </div>
+      <span className={`text-[10.5px] ${bad ? 'text-[#FF3B30]' : 'text-[var(--text-tertiary)]'}`}>
+        {bad
+          ? t(`请填 0（关闭）或 ≥ ${MIN_RECHECK_SEC} 秒`, `Enter 0 (off) or ≥ ${MIN_RECHECK_SEC} s`)
+          : seconds > 0
+            ? t('回车保存，清空即关闭', 'Enter to save; empty = off')
+            : t('已关闭，填秒数即开启', 'Off; type seconds to enable')}
+      </span>
+    </div>
+  );
+}
 
 function intervalLabel(sec: number, t: (zh: string, en: string) => string): string {
   if (sec <= 0) return t('关闭', 'Off');
@@ -95,20 +161,11 @@ export function RecheckPanel({ recheck, messages }: { recheck?: RecheckStatus; m
             )}
           </div>
         </div>
-        <select
-          aria-label={t('复查间隔', 'Recheck interval')}
-          className="shrink-0 rounded-[8px] border border-[var(--border-subtle)] bg-transparent px-2 py-1 text-[12.5px] text-[var(--text-primary)]"
-          value={INTERVALS.includes(after) ? after : 'custom'}
-          disabled={busy}
-          onChange={(e) => void guard(() => postRecheckConfig({ after_sec: Number(e.target.value) }).then(() => undefined))()}
-        >
-          {!INTERVALS.includes(after) && <option value="custom">{intervalLabel(after, t)}</option>}
-          {INTERVALS.map((s) => (
-            <option key={s} value={s}>
-              {intervalLabel(s, t)}
-            </option>
-          ))}
-        </select>
+        <RecheckIntervalInput
+          seconds={after}
+          busy={busy}
+          onCommit={(sec) => void guard(() => postRecheckConfig({ after_sec: sec }).then(() => undefined))()}
+        />
       </div>
 
       {result && recheck?.last && (
@@ -213,10 +270,12 @@ export function RecheckPanel({ recheck, messages }: { recheck?: RecheckStatus; m
       )}
       {error && <div className="text-[11.5px] text-[#FF3B30]">{error}</div>}
 
-      {toast && (
+      {/* Portalled to <body>: a glass/transformed ancestor would otherwise pin this
+          "fixed" toast inside its panel instead of the page's bottom-left corner. */}
+      {toast && createPortal(
         <div
           role="status"
-          className="fixed bottom-5 right-5 z-[900] flex max-w-[min(380px,90vw)] items-start gap-2 rounded-[14px] bg-[var(--surface-elevated,#1C1C1E)] px-4 py-3 text-[12.5px] text-white shadow-2xl"
+          className="fixed bottom-5 left-5 z-[900] flex max-w-[min(380px,90vw)] items-start gap-2 rounded-[14px] bg-[var(--surface-elevated,#1C1C1E)] px-4 py-3 text-[12.5px] text-white shadow-2xl"
           style={{ background: toast.kind === 'still_there' ? '#C26A00' : toast.kind === 'removed' ? '#248A3D' : '#1C1C1E' }}
         >
           <BellRing className="mt-0.5 h-4 w-4 shrink-0" />
@@ -224,7 +283,8 @@ export function RecheckPanel({ recheck, messages }: { recheck?: RecheckStatus; m
           <button type="button" className="ml-1 opacity-80" onClick={() => setToast(null)} aria-label={t('关闭', 'Close')}>
             ×
           </button>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

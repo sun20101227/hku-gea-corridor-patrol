@@ -66,7 +66,7 @@ export const ViewportTelemetryRail = memo(function ViewportTelemetryRail({
             )
       }
     >
-      {npu.active ? (npu.via === 'usb' ? 'NPU·USB' : 'NPU·Wi-Fi') : 'CPU'}
+      {npu.active ? t(`香橙派 NPU·${npu.via === 'usb' ? 'USB' : 'Wi-Fi'}`, `Orange Pi NPU·${npu.via === 'usb' ? 'USB' : 'Wi-Fi'}`) : t('树莓派 CPU', 'Pi CPU')}
     </span>
   ) : null;
   const liveDets = live?.detections ?? [];
