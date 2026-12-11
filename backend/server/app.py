@@ -171,7 +171,7 @@ def _call_optional_kwargs(
 # Live-model choice (web UI)
 # ---------------------------------------------------------------------- #
 MODEL_LABELS: dict[str, tuple[str, str]] = {
-    "yolo_world_x_416_v2": ("YOLO-World-X 词表 v2（开放词汇预训练，最强；塑料桶/泡沫箱等）", "YOLO-World-X vocabulary v2 (open-vocabulary, strongest)"),
+    "yolo_world_x_416_v2": ("B 系统：YOLO-World-X + 团队词表 v2", "System B: YOLO-World-X + team vocabulary v2"),
     "yolo_world_x_416": ("YOLO-World-X 词表 v1（开放词汇预训练）", "YOLO-World-X vocabulary v1 (open-vocabulary)"),
     "open_vocab": ("YOLO-World-S（开放词汇预训练，快）", "YOLO-World-S (open-vocabulary, fast)"),
     "blockage": ("第 0 代 blockage（组员自训，只认「杂物」，分不出易燃）", "Gen 0 blockage (team, clutter only)"),
@@ -190,16 +190,16 @@ SYSTEMS: dict[str, dict[str, str]] = {
         "default": "monster_fireguard_g2_416_int8.onnx",
         "name_zh": "A 系统",
         "name_en": "System A",
-        "desc_zh": "团队自研模型：我们自己的数据集训练（第 2 代，YOLO11s 起步，Open Images 预训练），只分易燃 / 不易燃",
-        "desc_en": "Team-trained model: our own dataset (gen 2, YOLO11s from Open Images pretraining), flammable / non-flammable",
+        "desc_zh": "团队自研模型：用我们自己的数据集训练，只分易燃 / 不易燃",
+        "desc_en": "Team-trained model: trained on our own dataset, flammable / non-flammable only",
     },
     "B": {
         "env": "SENTINEL_SYSTEM_B_MODEL",
         "default": "yolo_world_x_416_v2.onnx",
-        "name_zh": "B 系统",
-        "name_en": "System B",
-        "desc_zh": "开源大模型：YOLO-World-X 开放词汇预训练（Ultralytics），逐件认出物品，并融合团队的杂物堆模型",
-        "desc_en": "Open-source model: YOLO-World-X open-vocabulary (Ultralytics), per-item, fused with the team's pile model",
+        "name_zh": "B 系统（增强识别）",
+        "name_en": "System B (enhanced)",
+        "desc_zh": "以 YOLO-World-X 预训练模型为基础，融合团队自研的杂物堆模型，配合团队设计的 45 类易燃 / 不易燃词表、§5.3 隐患评分和巡查调度，能逐件认出具体物品",
+        "desc_en": "Built on the YOLO-World-X pretrained model, fused with the team's own pile model, with the team's 45-class flammable / non-flammable vocabulary, §5.3 hazard scoring and patrol scheduling; recognises individual items",
     },
 }
 
