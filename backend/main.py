@@ -651,7 +651,20 @@ def _low_latency_listen_socket(host: str, port: int) -> "socket.socket | None":
         # Accepted connections inherit the listener's TCP options.
         sock.setsockopt(socket.IPPROTO_TCP, notsent_lowat, _TCP_NOTSENT_LOWAT_BYTES)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        sock.bind((host, port))
+        # A restart races the old process releasing the port: wait for it (≤15 s)
+        # rather than falling back to a plain bind without the video port.
+        import errno
+        import time as _time
+
+        deadline = _time.monotonic() + 15.0
+        while True:
+            try:
+                sock.bind((host, port))
+                break
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE or _time.monotonic() > deadline:
+                    raise
+                _time.sleep(0.5)
         sock.listen(128)
         sock.set_inheritable(True)
         return sock
