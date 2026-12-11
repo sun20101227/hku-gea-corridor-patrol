@@ -570,7 +570,8 @@ class PatrolEngine:
 
         # Mode, patrol & V3 scheduling state
         self._mode: str = "patrol"
-        self._patrol_running: bool = True
+        # Auto patrol is off at start-up: the operator turns it on (SENTINEL_AUTO_PATROL=1 restores the old behaviour).
+        self._patrol_running: bool = os.environ.get("SENTINEL_AUTO_PATROL", "0").strip().lower() in ("1", "true", "yes", "on")
         self._torque_enabled: bool = True
         presets = self.storage.list_presets()
         self._active_spot_id: str = presets[0].id if presets else "A"
