@@ -7,9 +7,9 @@
     <meta name="theme-color" content="#e6edf6" />
     <meta
       name="description"
-      content="楼道易燃物巡检 · monster maker · HKU GEA — 本地边缘火灾隐患评分与历史自适应巡查控制台"
+      content="Burn List · 楼道易燃物巡检 · monster maker · HKU GEA — 本地边缘火灾隐患评分与历史自适应巡查控制台"
     />
-    <title>楼道易燃物巡检 · HKU GEA</title>
+    <title>Burn List · 楼道易燃物巡检</title>
     <link
       rel="icon"
       type="image/svg+xml"
@@ -36,13 +36,13 @@
           root.lang = locale === 'zh' ? 'zh-CN' : 'en';
           document.title =
             locale === 'en'
-              ? 'Corridor Flammable Patrol · HKU GEA'
-              : '楼道易燃物巡检 · HKU GEA';
+              ? 'Burn List · Corridor Flammable Patrol'
+              : 'Burn List · 楼道易燃物巡检';
           var metaDesc = document.querySelector('meta[name="description"]');
           if (metaDesc && locale === 'en') {
             metaDesc.setAttribute(
               'content',
-              'Corridor Flammable Patrol · monster maker · HKU GEA — Local edge fire-hazard scoring and history-driven patrol console'
+              'Burn List · Corridor Flammable Patrol · monster maker · HKU GEA — Local edge fire-hazard scoring and history-driven patrol console'
             );
           }
         } catch (e) {}

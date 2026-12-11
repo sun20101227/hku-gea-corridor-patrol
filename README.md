@@ -1,4 +1,4 @@
-# 楼道易燃物巡检 · Corridor Flammable Patrol (`monster maker` 组)
+# Burn List · 楼道易燃物巡检 / Corridor Flammable Patrol (`monster maker` 组)
 
 > **AI 协作与工程交接入口 / For AI Agents & Contributors**：先读 [`AGENTS.md`](./AGENTS.md)（架构地图、不可破坏红线与测试命令）、[`CONTRIBUTING.md`](./CONTRIBUTING.md) 与 [`docs/WORKFLOW.md`](./docs/WORKFLOW.md)。
 

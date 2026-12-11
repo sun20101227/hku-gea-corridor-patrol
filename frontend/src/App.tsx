@@ -454,8 +454,8 @@ export function App() {
   useEffect(() => {
     document.title =
       locale === 'zh'
-        ? '楼道易燃物巡检 · monster maker · HKU GEA'
-        : 'Corridor Flammable Patrol · monster maker · HKU GEA';
+        ? 'Burn List · 楼道易燃物巡检 · monster maker'
+        : 'Burn List · Corridor Flammable Patrol · monster maker';
   }, [locale]);
 
   // Sync theme to <html data-theme="..." class="dark?"> & <meta name="theme-color">

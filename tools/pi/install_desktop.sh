@@ -23,7 +23,7 @@ E
 console_entry() { cat <<E
 [Desktop Entry]
 Type=Application
-Name=楼道巡检控制台
+Name=Burn List 控制台
 Comment=Corridor flammable patrol management console
 Exec=$PY $REPO/tools/pi/sentinel_console.py
 Icon=$ICON

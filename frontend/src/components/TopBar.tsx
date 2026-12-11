@@ -190,7 +190,7 @@ export const TopBar = memo(function TopBar({
           <div className="flex min-w-0 items-center gap-2">
             <SentinelLogo isAlert={isHighRiskAlert} />
             <h1 className="truncate text-[15px] font-semibold leading-none tracking-[-0.025em] text-[var(--text-primary)]">
-              {t('楼道易燃物巡检', 'Corridor Flammable Patrol')}
+              Burn List
             </h1>
             <span className="hidden shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)]/60 px-2.5 py-0.5 text-[10.5px] font-medium tracking-[0.01em] text-[var(--text-secondary)] shadow-[inset_0_1px_0.5px_var(--glass-rim-top)] xl:inline-flex">
               monster maker

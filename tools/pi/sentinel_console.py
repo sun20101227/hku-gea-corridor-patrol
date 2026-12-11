@@ -25,11 +25,11 @@ from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QApplication, QMainWindow
 
 APP_ID = "hku-gea-sentinel-console"
-TITLE = "楼道易燃物巡检 · 管理控制台"
+TITLE = "Burn List · 管理控制台"
 WAIT_HTML = """
 <html><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;
 background:#F5F5F7;font-family:'Noto Sans CJK SC',sans-serif;color:#1d1d1f">
-<div style="text-align:center"><div style="font-size:28px;font-weight:700">楼道易燃物巡检</div>
+<div style="text-align:center"><div style="font-size:28px;font-weight:700">Burn List</div><div style="margin-top:4px;font-size:15px;color:#6e6e73">楼道易燃物巡检</div>
 <div style="margin-top:12px;font-size:16px;color:#6e6e73">正在等待巡检后端启动…（{n} 秒）</div>
 <div style="margin-top:6px;font-size:13px;color:#86868b">后端日志在「巡检后端」终端窗口里</div></div>
 </body></html>
