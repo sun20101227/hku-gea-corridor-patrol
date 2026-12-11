@@ -216,8 +216,9 @@ def make_handler(models: "dict[str, ModelPool]", stats: Stats | None = None):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--model", type=Path, action="append", required=True,
-                    help="repeat for several models; the first is pooled over the 3 NPU cores")
+    ap.add_argument("--model", action="append", required=True,
+                    help="repeat for several models; the first is pooled over the 3 NPU cores. "
+                         "PATH@SIZE sets that model's input size (else --imgsz / --imgsz-extra)")
     ap.add_argument("--imgsz", type=int, default=416, help="input size of the first model")
     ap.add_argument("--imgsz-extra", type=int, default=320, help="input size of the other models")
     ap.add_argument("--host", default="::", help="'::' listens on IPv4 and IPv6 (link-local works without config)")
@@ -226,8 +227,11 @@ def main() -> int:
                     help="pool = one model copy per NPU core (best throughput)")
     args = ap.parse_args()
     models: dict[str, ModelPool] = {}
-    for i, path in enumerate(args.model):
-        pool = ModelPool(path, args.imgsz if i == 0 else args.imgsz_extra, args.cores if i == 0 else "auto")
+    for i, spec in enumerate(args.model):
+        name, _, size = str(spec).rpartition("@") if "@" in str(spec) else (str(spec), "", "")
+        path = Path(name)
+        imgsz = int(size) if size.isdigit() else (args.imgsz if i == 0 else args.imgsz_extra)
+        pool = ModelPool(path, imgsz, args.cores if i == 0 else "auto")
         models[pool.key] = pool
         print(f"loaded {path.name}: key={pool.key} nc={pool.nc} imgsz={pool.imgsz} copies={len(pool.models)}", flush=True)
     ThreadingHTTPServer.address_family = __import__("socket").AF_INET6 if ":" in args.host else __import__("socket").AF_INET
