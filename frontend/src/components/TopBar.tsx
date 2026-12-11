@@ -1,5 +1,5 @@
 import { memo, useCallback, useId, useMemo, type MouseEvent } from 'react';
-import { ImageUp, Presentation, Radio, Volume2, VolumeX } from 'lucide-react';
+import { ImageUp, Presentation, Radio, Siren, Volume2, VolumeX } from 'lucide-react';
 import { formatFps, formatLatencyMs, useLocale, type Locale } from '../i18n';
 import type { ConnectionMode, SentinelState } from '../types/sentinel';
 import { AdminAuthButton } from './AdminAuth';
@@ -13,6 +13,8 @@ export interface TopBarProps {
   onToggleProjector: () => void;
   soundMuted?: boolean;
   onToggleSoundMuted?: () => void;
+  /** Play the alarm siren now (manual test / to get attention). */
+  onPlayAlarm?: () => void;
 }
 
 type WorkspaceRoute = 'patrol' | 'analyze';
@@ -112,6 +114,7 @@ export const TopBar = memo(function TopBar({
   onToggleProjector,
   soundMuted = false,
   onToggleSoundMuted,
+  onPlayAlarm,
 }: TopBarProps) {
   const { locale, setLocale, t } = useLocale();
   const themeMaskId = useId();
@@ -333,6 +336,25 @@ export const TopBar = memo(function TopBar({
                       ? t('响铃提醒', 'Chime On')
                       : t('响铃', 'Chime')}
                 </span>
+              </span>
+            </button>
+          )}
+
+          {/* Manual alarm: plays the siren once, even when the automatic chime is muted */}
+          {onPlayAlarm && (
+            <button
+              type="button"
+              onClick={onPlayAlarm}
+              aria-label={t('播放报警', 'Play alarm')}
+              title={t('手动播放一次报警声（静音时也会响）', 'Play the alarm siren once (even when muted)')}
+              data-glass="regular"
+              data-glass-host=""
+              className="relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full text-[12px] font-medium text-[var(--sem-danger-text,#C9302C)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] xl:w-auto"
+            >
+              <KitGlass kind="control" />
+              <span className="relative z-10 inline-flex items-center justify-center gap-1.5 xl:px-2.5">
+                <Siren className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+                <span className="hidden xl:inline">{t('播放报警', 'Alarm')}</span>
               </span>
             </button>
           )}

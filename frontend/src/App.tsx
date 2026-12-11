@@ -1483,6 +1483,7 @@ export function App() {
         onToggleProjector={handleToggleProjector}
         soundMuted={soundMuted}
         onToggleSoundMuted={handleToggleSoundMuted}
+        onPlayAlarm={() => playAlarmSiren(audioCtxRef)}
       />
 
       {/* Zero Pillar-Box Aspect-Coupled Persistent Bento Grid (never unmounts panels on P) */}
